@@ -28,7 +28,7 @@ To come back, run `keelbox attach acme` from any computer that has the box's con
 
 After `Ctrl-b` the status line lists these keys. The mouse works for windows, borders and scrolling. The status line shows this session's windows as tabs, with a blue dot for new output and a buff dot for a bell. Clicking the box name is `Ctrl-b w`.
 
-To have agents ring it: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
+To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
 
 ## The welcome
 
@@ -60,7 +60,7 @@ Every two minutes the box restarts the agent's tmux server if it has stopped. `k
 
 ## Your own tmux settings
 
-Put your settings in `~/.tmux.conf` after its `source-file` line, which loads keelbox's. Add hooks with `set-hook -ga`: a plain `set-hook -g` on an event keelbox hooks (`session-created`, `client-attached`, `window-layout-changed`) replaces keelbox's.
+Put your settings in `~/.tmux.conf` after its `source-file` line, which loads keelbox's. Add hooks with `set-hook -ga`: `set-hook -g` on `session-created`, `client-attached` or `window-layout-changed` replaces keelbox's. `set-hook -gu 'window-layout-changed[71]'` stops the pane titles.
 
 ## From a second computer
 

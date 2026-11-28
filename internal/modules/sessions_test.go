@@ -89,10 +89,6 @@ func TestAgentEnvironmentReachesARunningManagerAndTmux(t *testing.T) {
 }
 
 // tmuxOption is the value of a "set -g NAME" line in a tmux config.
-// placeholderRe finds a {name} statusLine meant to replace; a tmux format
-// is #{...}.
-var placeholderRe = regexp.MustCompile(`(^|[^#])\{[a-z]+\}`)
-
 func tmuxOption(conf, name string) string {
 	for _, l := range strings.Split(conf, "\n") {
 		if v, ok := strings.CutPrefix(l, "set -g "+name+" "); ok {
@@ -102,10 +98,14 @@ func tmuxOption(conf, name string) string {
 	return ""
 }
 
+// placeholderRe finds a {name} statusLine meant to replace; a tmux format
+// is #{...}.
+var placeholderRe = regexp.MustCompile(`(^|[^#])\{[a-z]+\}`)
+
 // The status line of the agent's sessions says where you are (the box, in
 // brass, and keelbox), which windows have news, and how to leave without
-// stopping anything; after Ctrl-b it lists the keys, and while scrolling
-// the way back. In the brand's colours on the bar's own ground. keelbox keeps the prefix as tmux
+// stopping anything; after Ctrl-b it lists the keys, and in copy mode the
+// way back. The colours are the brand's, on the bar's own ground. keelbox keeps the prefix as tmux
 // has it, and a second apply leaves the file alone.
 func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	s := newSim(t)
@@ -119,7 +119,7 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// At rest the box name is a brass chip, then keelbox; after Ctrl-b and
 	// while scrolling the chip says so.
 	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
-		!strings.Contains(left, ",#{?pane_in_mode,#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#[bg=#26303f]#[fg=#95a1b5] testbox ") ||
+		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#[bg=#26303f]#[fg=#95a1b5] testbox ") ||
 		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#[bg=#26303f]#[fg=#95a1b5] keelbox") {
 		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
@@ -131,14 +131,34 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold] #{?#{e|>=:#{client_width},80},leave#, everything keeps running,leave} ") {
 		t.Errorf("status-right lacks the way to leave: %s", right)
 	}
-	for _, k := range []string{"#[bold]d#[nobold]#[fg=#95a1b5] leave", "#[bold]g#[nobold]#[fg=#95a1b5] status", "#[bold][#[nobold]#[fg=#95a1b5] scroll", "#[bold]q#[nobold]#[fg=#95a1b5] back"} {
+	for _, k := range []string{"#[bold]d#[nobold]#[fg=#95a1b5] leave", "#[bold]g#[nobold]#[fg=#95a1b5] status", "#[bold][#[nobold]#[fg=#95a1b5] scroll",
+		// Copy mode in tmux's emacs table, keelbox's default, and in vi's.
+		"#{?#{==:#{mode-keys},vi},", "#[bold]/#[nobold]#[fg=#95a1b5] search", "#[bold]C-s#[nobold]#[fg=#95a1b5] search", "#[bold]M-w#[nobold]#[fg=#95a1b5] copy"} {
 		if !strings.Contains(right, k) {
 			t.Errorf("status-right lacks %q: %s", k, right)
 		}
 	}
-	// Every #{ is closed, and the three states are the top level.
-	if strings.Count(right, "#{") != strings.Count(right, "}") || !strings.HasPrefix(right, "#{?client_prefix,") || !strings.HasSuffix(right, "}}") {
+	// Scrolling means copy mode, not any mode (the session tree is one).
+	if strings.Contains(left+right, "pane_in_mode") || strings.Count(left, "#{?#{==:#{pane_mode},copy-mode},") != 1 || strings.Count(right, "#{?#{==:#{pane_mode},copy-mode},") != 1 {
+		t.Errorf("copy mode is not told apart from other modes:\n%s\n%s", left, right)
+	}
+	// Every #{ is closed in each format, and the states are the top level.
+	for _, o := range []string{"status-left", "status-right", "window-status-format", "window-status-current-format", "pane-border-format"} {
+		if v := tmuxOption(conf, o); v == "" || strings.Count(v, "#{") != strings.Count(v, "}") {
+			t.Errorf("%s is empty or has an unclosed #{: %s", o, v)
+		}
+	}
+	if !strings.HasPrefix(right, "#{?client_prefix,") || !strings.HasSuffix(right, "}}") {
 		t.Errorf("status-right is not one conditional per state: %s", right)
+	}
+	// New output marks the tab without ringing the terminal.
+	if tmuxOption(conf, "activity-action") != "none" || !strings.Contains(conf, "\nsetw -g monitor-activity on\n") {
+		t.Error("new output in another window rings the terminal, or is not marked")
+	}
+	// A pane's title is the one a program set, or the command when it is
+	// still the host name.
+	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}},#{pane_current_command},#{pane_title}}") {
+		t.Errorf("pane titles: %s", tmuxOption(conf, "pane-border-format"))
 	}
 	// Tabs carry news; a split window titles its panes, a single pane does not.
 	if !strings.Contains(tmuxOption(conf, "window-status-format"), "#{?window_bell_flag,#[fg=#efc98e] ●,#{?window_activity_flag,#[fg=#86a9d6] •,}}") {

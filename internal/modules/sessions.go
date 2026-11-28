@@ -214,8 +214,8 @@ const (
 // name and "keelbox" on the left (and the session, when it is not main),
 // each window as a tab with a dot when it has news, and how to leave on the
 // right. After Ctrl-b the right side lists the keys and the left says
-// Ctrl-b; while scrolling, the left says so and the right gives the way
-// back. Terminals under 80 columns get the keys and "leave" only, and the +
+// Ctrl-b; in copy mode, the left says Scrolling and the right gives the
+// way back, in the key table mode-keys picks (emacs unless set). Terminals under 80 columns get the keys and "leave" only, and the +
 // that opens a window, like the longer lists of keys, is drawn from 100
 // columns. A window split in panes titles each one. Ctrl-b g shows the
 // box's status in a popup. Commas in text inside #{?...} are written "#,";
@@ -233,15 +233,17 @@ func statusLine(box string) string {
 	wide := func(w, n string) string { return "#{?#{e|>=:#{client_width},100}," + w + "," + n + "}" }
 	left := "#{?client_prefix," +
 		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
-		"#{?pane_in_mode," +
+		"#{?#{==:#{pane_mode},copy-mode}," +
 		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#[bg={tab}]#[fg={text}] {box} #[bg={ground}] ," +
 		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#[bg={tab}]#[fg={text}] keelbox#{?#{==:#{session_name},main},, · #{session_name}} #[bg={ground}] }}"
 	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
 		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold] #{?#{e|>=:#{client_width},80},{hint},{short}} "
 	right := "#{?client_prefix," +
 		wide(keys("d", "leave", "c", "new", "%", "split", "z", "zoom", "w", "all", "g", "status", "[", "scroll"), keys("d", "leave", "c", "new", "g", "status")) + "," +
-		"#{?pane_in_mode," +
+		"#{?#{==:#{pane_mode},copy-mode}," +
+		"#{?#{==:#{mode-keys},vi}," +
 		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), keys("q", "back", "/", "search")) + "," +
+		wide(keys("q", "back", "C-s", "search", "C-Space", "select", "M-w", "copy"), keys("q", "back", "C-s", "search")) + "}," +
 		rest + "}}"
 	conf := `# The status line says where you are, which other windows have news and
 # how to leave; after Ctrl-b it lists the keys, and while scrolling, the way
@@ -258,7 +260,9 @@ set -g status-right-length 100
 # Each window is a tab: the one you are in filled, the others with a blue
 # dot for new output and a buff dot for a bell, which an agent CLI rings
 # when it finishes or asks (guides/sessions.md says how to turn that on).
+# New output marks the tab only; a bell also reaches your terminal.
 setw -g monitor-activity on
+set -g activity-action none
 setw -g monitor-bell on
 set -g visual-activity off
 set -g visual-bell off
@@ -267,13 +271,14 @@ setw -g window-status-bell-style none
 set -g window-status-separator " "
 set -g window-status-format "#[fg={text}]#[bg={tab}] #I #W#{?window_zoomed_flag, ⤢,}#{?window_bell_flag,#[fg={bell}] ●,#{?window_activity_flag,#[fg={here}] •,}} #[default]"
 set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #W#{?window_zoomed_flag, ⤢,} #[default]"
-# A window split in panes titles each one with what runs there; a single
-# pane keeps every row. The hook has its own index, so a hook of yours on
-# the same event stays.
+# A window split in panes titles each one: the title a program set, else
+# the command running there. A single pane keeps every row. Add hooks of
+# your own with "set-hook -ga"; "set-hook -g" replaces this one, and
+# set-hook -gu 'window-layout-changed[71]' removes it.
 set -g pane-border-lines heavy
 set -g pane-border-style "fg={rule}"
 set -g pane-active-border-style "fg={name}"
-set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{pane_title} "
+set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}},#{pane_current_command},#{pane_title}} "
 setw -g pane-border-status off
 set-hook -g window-layout-changed[71] 'setw -F pane-border-status "#{?#{==:#{window_panes},1},off,top}"'
 set -g message-style "fg={ground},bg={name},bold"
