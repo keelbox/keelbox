@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/keelbox/keelbox/compare/v0.2.2...v0.3.0) (2026-11-28)
+
+
+### Features
+
+* **sessions:** tabs, key hints, pane titles and Ctrl-b g in tmux ([#27](https://github.com/keelbox/keelbox/issues/27)) ([0e88a61](https://github.com/keelbox/keelbox/commit/0e88a61f688c1caf5be5940ef47af55d5ccae3d6))
+
 ## [0.2.2](https://github.com/keelbox/keelbox/compare/v0.2.1...v0.2.2) (2026-11-28)
 
 
