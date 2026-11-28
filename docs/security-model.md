@@ -255,7 +255,7 @@ Caddy runs as `keelbox-preview` without capabilities, with a read-only filesyste
 
 - `/var/lib/keelbox/status.json`: versions, times, unit states, the agent's tmux session names and the names and git state of its projects. No URL, nothing from a credential file, and nothing the agent cannot already see.
 - `/var/lib/keelbox/installs/`: the permissions mode, the agent's requests and reasons, what was installed, and root's reason for a refusal, with apt's error lines for a failed install.
-- The status line and welcome in the agent's tmux, drawn from files the agent can change. "An account without sudo" there repeats the config; it is not a check.
+- The status line, welcome and `Ctrl-b g` status in the agent's tmux, drawn from files and a `PATH` the agent can change. "An account without sudo" there repeats the config; it is not a check.
 
 Run logs in `/var/lib/keelbox/runs/` hold no secrets; root and the `sudo` group can read them, the agent cannot.
 

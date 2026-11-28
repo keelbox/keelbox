@@ -13,11 +13,17 @@ type StatusBar struct {
 	Text   string // mist: the hint, the other windows
 	Here   string // sounding blue: the window you are in
 	Rule   string // rope: separators and pane borders
+	Tab    string // a raised ground: the other windows' tabs
+	Bell   string // buff: a window that rang the bell
 }
 
 // barGround is a dark slate under the Night Chart: darker than every colour
 // drawn on it and a quiet grey (235) in 256 colours.
 var barGround = hex(0x1b2330)
+
+// barTab is a step lighter than the ground: the tabs of the windows you
+// are not in, and the session beside the box name.
+var barTab = hex(0x26303f)
 
 func (c rgb) tmux() string { return fmt.Sprintf("#%02x%02x%02x", c.r, c.g, c.b) }
 
@@ -29,5 +35,7 @@ func NightStatusBar() StatusBar {
 		Text:   night[roleDim].tmux(),
 		Here:   night[roleInfo].tmux(),
 		Rule:   night[roleFaint].tmux(),
+		Tab:    barTab.tmux(),
+		Bell:   night[roleWarn].tmux(),
 	}
 }

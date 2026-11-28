@@ -165,6 +165,9 @@ set -g renumber-windows on
 set -g set-titles on
 set -g set-titles-string "%[1]s:#S:#I:#W"
 setw -g automatic-rename on
+# A window at a shell prompt is named after its directory (~ for home); a
+# window running a program keeps the program's name.
+setw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},%[2]s},~,#{b:pane_current_path}},#{pane_current_command}}'
 
 %[3]s
 # Click a tab to select it; the + opens a new window. New windows and splits
@@ -210,35 +213,105 @@ const (
 	LeaveHint = "leave, everything keeps running"
 )
 
-// statusLine is the status line of the agent's sessions: the box name and
-// "keelbox" on the left (and the session, when it is not main), how to
-// leave on the right. Terminals under 80 columns get the keys and "leave"
-// only, and the + that opens a window is drawn from 100 columns, so the
-// window list keeps its room. Commas inside #{?...} are written "#,".
+// statusLine is the look of the agent's sessions (docs/adr/0098): the box
+// name and "keelbox" on the left (and the session, when it is not main),
+// each window as a tab with a dot when it has news, and how to leave on the
+// right. After Ctrl-b the right side lists the keys and the left says
+// Ctrl-b; in copy mode, the left says Scrolling and the right gives the
+// way back, in the key table mode-keys picks (emacs unless set). Widths:
+// under 70 columns, as on a phone, the left drops "keelbox" (and the box
+// name while scrolling) and Ctrl-b lists d and g only, so the tabs still
+// fit; the + that opens a window, the whole hint and the longer lists of
+// keys are drawn from 100 columns, and the hint is "leave" below that;
+// under 50, at rest, the left is the box name and the right the key alone,
+// and scrolling shows only q. A session other than main is named from 55
+// columns. Long box and session names are cut to 16 and 12 characters and
+// an ellipsis, 12 and 8 under 70 columns, so the tabs keep room. With
+// no client there is no width, so tmux draws the narrow form. A window
+// split in panes titles each one. Ctrl-b g shows the box's status in a
+// popup. Commas in text inside #{?...} are written "#,"; commas inside a
+// nested #{...} need nothing.
 func statusLine(box string) string {
 	c := ui.NightStatusBar()
-	return strings.NewReplacer(
-		"{box}", box, "{ground}", c.Ground, "{name}", c.Name, "{text}", c.Text, "{here}", c.Here, "{rule}", c.Rule,
-		"{keys}", LeaveKeys, "{hint}", strings.ReplaceAll(LeaveHint, ",", "#,"), "{short}", strings.SplitN(LeaveHint, ",", 2)[0],
-	).Replace(`# The status line says where you are and how to leave. The colours are
-# keelbox's (Night Chart) on the bar's own dark ground; a terminal with 256
-# colours gets the nearest of them. To change it, set status-left or
-# status-right in ~/.tmux.conf after the source-file line; "set -g status off"
-# there hides the line.
+	key := func(k, what string) string { return "#[fg={name}]#[bold]" + k + "#[nobold]#[fg={text}] " + what }
+	keys := func(pairs ...string) string {
+		var parts []string
+		for i := 0; i+1 < len(pairs); i += 2 {
+			parts = append(parts, key(pairs[i], pairs[i+1]))
+		}
+		return strings.Join(parts, "#[fg={rule}]  ") + " "
+	}
+	wide := func(w, n string) string { return "#{?#{e|>=:#{client_width},100}," + w + "," + n + "}" }
+	// Names are cut to fit, shorter under 70 columns, so long ones leave
+	// room for the tabs and the key; a session name is drawn as text.
+	fit := func(long, short int, name string) string {
+		return fmt.Sprintf("#{?#{e|>=:#{client_width},70},#{=|%d|…:%s},#{=|%d|…:%s}}", long, name, short, name)
+	}
+	boxFit := fit(16, 12, "#{l:{box}}")
+	sessionFit := fit(12, 8, "#{q/h:session_name}")
+	left := "#{?client_prefix," +
+		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
+		"#{?#{==:#{pane_mode},copy-mode}," +
+		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] #{=|16|…:#{l:{box}}} ,}#[bg={ground}] ," +
+		"#[bg={name}]#[fg={ground}]#[bold] " + boxFit + " #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · " + sessionFit + "} ,#{?#{||:#{e|<:#{client_width},55},#{==:#{session_name},main}},, " + sessionFit + " }}#[bg={ground}] }}"
+	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
+		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold]#{?#{e|>=:#{client_width},100}, {hint} ,#{?#{e|>=:#{client_width},50}, {short} ,}}"
+	right := "#{?client_prefix," +
+		wide(keys("d", "leave", "c", "new", "%", "split", "z", "zoom", "w", "all", "g", "status", "[", "scroll"),
+			"#{?#{e|>=:#{client_width},70},"+keys("d", "leave", "c", "new", "g", "status")+","+keys("d", "leave", "g", "status")+"}") + "," +
+		"#{?#{==:#{pane_mode},copy-mode}," +
+		"#{?#{==:#{mode-keys},vi}," +
+		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), "#{?#{e|>=:#{client_width},50},"+keys("q", "back", "/", "search")+","+keys("q", "back")+"}") + "," +
+		wide(keys("q", "back", "C-s", "search", "C-Space", "select", "M-w", "copy"), "#{?#{e|>=:#{client_width},50},"+keys("q", "back", "C-s", "search")+","+keys("q", "back")+"}") + "}," +
+		rest + "}}"
+	conf := `# The status line says where you are, which other windows have news and
+# how to leave; after Ctrl-b it lists the keys, and while scrolling, the way
+# back. The colours are keelbox's (Night Chart) on the bar's own dark
+# ground; a terminal with 256 colours gets the nearest of them. To change
+# it, set status-left or status-right in ~/.tmux.conf after the source-file
+# line; "set -g status off" there hides the line.
 set -g status-position bottom
 set -g status-style "bg={ground},fg={text}"
-set -g status-left "#[fg={name},bold] {box} #[fg={text},nobold]keelbox#{?#{==:#{session_name},main},, #[fg={rule}]· #[fg={text}]#{session_name}} "
+set -g status-left "` + left + `"
 set -g status-left-length 60
-set -g status-right "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bold] + #[norange]#[nobold],}#[fg={text}] #{?#{e|>=:#{client_width},80},{keys}  {hint},{keys}  {short}} "
-set -g status-right-length 60
-set -g window-status-separator ""
-set -g window-status-format "#[fg={text}] #I:#W#F "
-set -g window-status-current-format "#[fg={here},bold] #I:#W#F #[default]"
+set -g status-right "` + right + `"
+set -g status-right-length 100
+# Each window is a tab: the one you are in filled, the others with a blue
+# dot for new output and a buff dot for a bell, which an agent CLI rings
+# when it finishes or asks (guides/sessions.md says how to turn that on).
+# New output marks the tab only; a bell also reaches your terminal.
+setw -g monitor-activity on
+set -g activity-action none
+setw -g monitor-bell on
+set -g visual-activity off
+set -g visual-bell off
+setw -g window-status-activity-style none
+setw -g window-status-bell-style none
+set -g window-status-separator " "
+set -g window-status-format "#[fg={text}]#[bg={tab}] #I #{q/h:window_name}#{?window_zoomed_flag, ⤢,}#{?window_bell_flag,#[fg={bell}] ●,#{?window_activity_flag,#[fg={here}] •,}} #[default]"
+set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #{q/h:window_name}#{?window_zoomed_flag, ⤢,} #[default]"
+# A window split in panes titles each one: the title a program set, else
+# the command running there. A single pane keeps every row. Add hooks of
+# your own with "set-hook -ga"; "set-hook -g" replaces this one, and
+# set-hook -gu 'window-layout-changed[71]' removes it.
+set -g pane-border-lines heavy
 set -g pane-border-style "fg={rule}"
 set -g pane-active-border-style "fg={name}"
+set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{q/h:pane_current_command},#{q/h:pane_title}} "
+setw -g pane-border-status off
+set-hook -g window-layout-changed[71] 'setw -F pane-border-status "#{?#{==:#{window_panes},1},off,top}"'
 set -g message-style "fg={ground},bg={name},bold"
 setw -g mode-style "fg={ground},bg={here},bold"
-`)
+# Ctrl-b g: the box's status over the agent, until any key.
+set -g popup-border-lines rounded
+set -g popup-border-style "fg={name}"
+bind g display-popup -w 90% -h 90% -T "#[fg={name}]#[bold] {box} #[nobold]#[fg={text}]keelbox status " -E "sh -c 'keelbox status; echo; printf \"  Any key closes this.\"; stty raw -echo; head -c1 >/dev/null; stty sane'"
+`
+	return strings.NewReplacer(
+		"{box}", box, "{ground}", c.Ground, "{name}", c.Name, "{text}", c.Text, "{here}", c.Here, "{rule}", c.Rule,
+		"{tab}", c.Tab, "{bell}", c.Bell,
+		"{keys}", LeaveKeys, "{hint}", strings.ReplaceAll(LeaveHint, ",", "#,"), "{short}", strings.SplitN(LeaveHint, ",", 2)[0],
+	).Replace(conf)
 }
 
 // PaneOOMFile sets the default of every user manager on the box for what

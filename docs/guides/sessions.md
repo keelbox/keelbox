@@ -7,11 +7,11 @@ keelbox sessions acme                   # list the sessions
 keelbox ssh acme                        # a shell as the agent, outside tmux
 ```
 
-Agents work in tmux sessions on the box, as the agent: the account without sudo that the agent CLIs run as. Type `claude` or `codex` in a session to start one.
+Agents work in tmux sessions on the box, as the agent, the account without sudo. Type `claude` or `codex` to start one.
 
 ## Leave
 
-Press `Ctrl-b`, let go, then press `d`. The session keeps running on the box, as it does when you close the terminal or lose the connection. After a dropped connection, `keelbox attach` waits for the box and reopens the session.
+Press `Ctrl-b`, let go, then press `d`. The session keeps running, as when you close the terminal or lose the connection. After a dropped connection, `keelbox attach` waits for the box and reopens it.
 
 `exit` or `Ctrl-d` ends the shell, and the session with it if that was its last window.
 
@@ -22,9 +22,13 @@ To come back, run `keelbox attach acme` from any computer that has the box's con
 | `Ctrl-b c` | A new window |
 | `Ctrl-b "` / `Ctrl-b %` | Split below / beside |
 | `Ctrl-b w` | Every session and window, to pick one |
+| `Ctrl-b g` | The box's status, until any key |
+| `Ctrl-b [` | Scroll; `q` goes back |
 | `Ctrl-b r` | Reload `~/.tmux.conf` |
 
-The mouse works for windows, pane borders and scrolling. The status line lists only this session's windows. Click the box name at its left, or press `Ctrl-b w`, to see every session and window and pick one with the mouse or the arrow keys and Enter.
+After `Ctrl-b` the status line lists these keys, fewer when narrow. Tabs show the windows, named after the program or, at a prompt, the directory: a blue dot marks new output, a buff dot a bell. Clicking the box name is `Ctrl-b w`.
+
+To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
 
 ## The welcome
 
@@ -56,7 +60,7 @@ Every two minutes the box restarts the agent's tmux server if it has stopped. `k
 
 ## Your own tmux settings
 
-Put your settings in `~/.tmux.conf` after its `source-file` line, which loads keelbox's. Add hooks with `set-hook -ga`: a plain `set-hook -g` on `session-created` or `client-attached` replaces keelbox's hook and the welcome with it.
+Put your settings in `~/.tmux.conf` after its `source-file` line, which loads keelbox's. Add hooks with `set-hook -ga`: `set-hook -g` on `session-created`, `client-attached` or `window-layout-changed` replaces keelbox's. `set-hook -gu 'window-layout-changed[71]'` stops the pane titles.
 
 ## From a second computer
 
