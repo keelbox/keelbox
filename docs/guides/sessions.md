@@ -11,7 +11,7 @@ Agents work in tmux sessions on the box, as the agent, the account without sudo.
 
 ## Leave
 
-Press `Ctrl-b`, let go, then press `d`. The session keeps running, as when you close the terminal or lose the connection, after which `keelbox attach` waits for the box and reopens it.
+Press `Ctrl-b`, let go, then press `d`. The session keeps running, as when you close the terminal or lose the connection. After a dropped connection, `keelbox attach` waits for the box and reopens it.
 
 `exit` or `Ctrl-d` ends the shell, and the session with it if that was its last window.
 

@@ -275,8 +275,8 @@ set -g visual-bell off
 setw -g window-status-activity-style none
 setw -g window-status-bell-style none
 set -g window-status-separator " "
-set -g window-status-format "#[fg={text}]#[bg={tab}] #I #W#{?window_zoomed_flag, ⤢,}#{?window_bell_flag,#[fg={bell}] ●,#{?window_activity_flag,#[fg={here}] •,}} #[default]"
-set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #W#{?window_zoomed_flag, ⤢,} #[default]"
+set -g window-status-format "#[fg={text}]#[bg={tab}] #I #{q/h:window_name}#{?window_zoomed_flag, ⤢,}#{?window_bell_flag,#[fg={bell}] ●,#{?window_activity_flag,#[fg={here}] •,}} #[default]"
+set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #{q/h:window_name}#{?window_zoomed_flag, ⤢,} #[default]"
 # A window split in panes titles each one: the title a program set, else
 # the command running there. A single pane keeps every row. Add hooks of
 # your own with "set-hook -ga"; "set-hook -g" replaces this one, and
@@ -284,7 +284,7 @@ set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #W#{?w
 set -g pane-border-lines heavy
 set -g pane-border-style "fg={rule}"
 set -g pane-active-border-style "fg={name}"
-set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}},#{pane_current_command},#{pane_title}} "
+set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{pane_current_command},#{q/h:pane_title}} "
 setw -g pane-border-status off
 set-hook -g window-layout-changed[71] 'setw -F pane-border-status "#{?#{==:#{window_panes},1},off,top}"'
 set -g message-style "fg={ground},bg={name},bold"

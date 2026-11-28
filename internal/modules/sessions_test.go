@@ -105,8 +105,8 @@ var placeholderRe = regexp.MustCompile(`(^|[^#])\{[a-z]+\}`)
 // The status line of the agent's sessions says where you are (the box, in
 // brass, and keelbox), which windows have news, and how to leave without
 // stopping anything; after Ctrl-b it lists the keys, and in copy mode the
-// way back. The colours are the brand's, on the bar's own ground. keelbox keeps the prefix as tmux
-// has it, and a second apply leaves the file alone.
+// way back. The colours are the brand's, on the bar's own ground. keelbox
+// keeps the prefix as tmux has it, and a second apply leaves the file alone.
 func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
@@ -166,10 +166,16 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	}
 	// A pane's title is the one a program set, or the command when it is
 	// still the host name.
-	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}},#{pane_current_command},#{pane_title}}") {
+	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{pane_current_command},#{q/h:pane_title}}") {
 		t.Errorf("pane titles: %s", tmuxOption(conf, "pane-border-format"))
 	}
 	// Tabs carry news; a split window titles its panes, a single pane does not.
+	// Names are drawn as text: a directory called a#[fg=red] does not restyle its tab.
+	for _, o := range []string{"window-status-format", "window-status-current-format"} {
+		if f := tmuxOption(conf, o); !strings.Contains(f, " #I #{q/h:window_name}") || strings.Contains(f, "#W") {
+			t.Errorf("%s draws the window name unescaped: %s", o, f)
+		}
+	}
 	if !strings.Contains(tmuxOption(conf, "window-status-format"), "#{?window_bell_flag,#[fg=#efc98e] ●,#{?window_activity_flag,#[fg=#86a9d6] •,}}") {
 		t.Errorf("the tabs do not mark a bell or new output: %s", tmuxOption(conf, "window-status-format"))
 	}
