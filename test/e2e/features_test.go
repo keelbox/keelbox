@@ -417,7 +417,7 @@ func statusLineChecks(t *testing.T, host, box string) {
 	// The options as set: the right side has the whole hint for 100 columns
 	// and more ("#," is a comma inside a tmux conditional).
 	must(t, host, "agent", "tmux show-options -gv status-left; tmux show-options -gv status-right",
-		" "+box+" ", "keelbox", " Ctrl-b d ", "leave#, everything keeps running", " Scrolling ", "scroll")
+		"#{l:"+box+"}", "keelbox", " Ctrl-b d ", "leave#, everything keeps running", " Scrolling ", "scroll")
 	// As tmux draws it for session main, for whichever client is attached or
 	// none (no width: the narrowest form). Either way it names the box (cut
 	// to 12 or 16 characters) and shows the key.
@@ -462,7 +462,7 @@ func statusLineChecks(t *testing.T, host, box string) {
 		`printf 'source-file -q /tmp/kb-base.conf\nset -g status-right "mine"\n' > /tmp/kb-tmux.conf; `+
 		`tmux -L kb-own -f /tmp/kb-tmux.conf new-session -d -s own; tmux -L kb-own show-options -gv status-right; tmux -L kb-own show-options -gv status-left; `+
 		`tmux -L kb-own kill-server; rm -f /tmp/kb-tmux.conf /tmp/kb-base.conf`)
-	if err != nil || !strings.HasPrefix(out, "mine\n") || !strings.Contains(out, " "+box+" ") {
+	if err != nil || !strings.HasPrefix(out, "mine\n") || !strings.Contains(out, "#{l:"+box+"}") {
 		t.Errorf("a status-right set after keelbox's config does not replace keelbox's, or took status-left with it: %v\n%s", err, out)
 	} else {
 		logf(t, "PASS a tmux setting after keelbox's source-file line replaces keelbox's")

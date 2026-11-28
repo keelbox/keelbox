@@ -119,8 +119,8 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// At rest the box name is a brass chip, then keelbox; after Ctrl-b and
 	// while scrolling the chip says so.
 	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
-		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] #{?#{e|>=:#{client_width},70},#{=|16|…:#{l:testbox}},#{=|12|…:#{l:testbox}}} ,}") ||
-		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] #{?#{e|>=:#{client_width},70},#{=|16|…:#{l:testbox}},#{=|12|…:#{l:testbox}}} #[nobold]#[bg=#26303f]#[fg=#95a1b5]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}} }}#[bg=#1b2330] }}") {
+		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] #{=|16|…:#{l:testbox}} ,}") ||
+		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] #{?#{e|>=:#{client_width},70},#{=|16|…:#{l:testbox}},#{=|12|…:#{l:testbox}}} #[nobold]#[bg=#26303f]#[fg=#95a1b5]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}}} ,#{?#{||:#{e|<:#{client_width},55},#{==:#{session_name},main}},, #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}} }}#[bg=#1b2330] }}") {
 		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
 	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{=|12|…:#{q/h:session_name}}") {

@@ -224,8 +224,9 @@ const (
 // fit; the + that opens a window, the whole hint and the longer lists of
 // keys are drawn from 100 columns, and the hint is "leave" below that;
 // under 50, at rest, the left is the box name and the right the key alone,
-// and scrolling shows only q. Long box and session names are cut (16 and
-// 12 characters, 12 and 8 under 70 columns) so the tabs keep room. With
+// and scrolling shows only q. A session other than main is named from 55
+// columns. Long box and session names are cut to 16 and 12 characters and
+// an ellipsis, 12 and 8 under 70 columns, so the tabs keep room. With
 // no client there is no width, so tmux draws the narrow form. A window
 // split in panes titles each one. Ctrl-b g shows the box's status in a
 // popup. Commas in text inside #{?...} are written "#,"; commas inside a
@@ -251,8 +252,8 @@ func statusLine(box string) string {
 	left := "#{?client_prefix," +
 		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
-		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] " + boxFit + " ,}#[bg={ground}] ," +
-		"#[bg={name}]#[fg={ground}]#[bold] " + boxFit + " #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · " + sessionFit + "} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, " + sessionFit + " }}#[bg={ground}] }}"
+		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] #{=|16|…:#{l:{box}}} ,}#[bg={ground}] ," +
+		"#[bg={name}]#[fg={ground}]#[bold] " + boxFit + " #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · " + sessionFit + "} ,#{?#{||:#{e|<:#{client_width},55},#{==:#{session_name},main}},, " + sessionFit + " }}#[bg={ground}] }}"
 	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
 		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold]#{?#{e|>=:#{client_width},100}, {hint} ,#{?#{e|>=:#{client_width},50}, {short} ,}}"
 	right := "#{?client_prefix," +
