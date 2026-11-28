@@ -218,9 +218,11 @@ const (
 // each window as a tab with a dot when it has news, and how to leave on the
 // right. After Ctrl-b the right side lists the keys and the left says
 // Ctrl-b; in copy mode, the left says Scrolling and the right gives the
-// way back, in the key table mode-keys picks (emacs unless set). Terminals under 80 columns get the keys and "leave" only, and the +
-// that opens a window, like the longer lists of keys, is drawn from 100
-// columns. A window split in panes titles each one. Ctrl-b g shows the
+// way back, in the key table mode-keys picks (emacs unless set). Widths:
+// under 70 columns the left is the box name alone, so a phone keeps its
+// tabs; under 60 Ctrl-b lists d and g only; the + that opens a window, the
+// whole hint and the longer lists of keys are drawn from 100 columns, and
+// the hint is "leave" alone below that. A window split in panes titles each one. Ctrl-b g shows the
 // box's status in a popup. Commas in text inside #{?...} are written "#,";
 // commas inside a nested #{...} need nothing.
 func statusLine(box string) string {
@@ -238,11 +240,12 @@ func statusLine(box string) string {
 		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
 		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#[bg={tab}]#[fg={text}] {box} #[bg={ground}] ," +
-		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#[bg={tab}]#[fg={text}] keelbox#{?#{==:#{session_name},main},, · #{session_name}} #[bg={ground}] }}"
+		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,}#[bg={ground}] }}"
 	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
-		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold] #{?#{e|>=:#{client_width},80},{hint},{short}} "
+		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold] #{?#{e|>=:#{client_width},100},{hint},{short}} "
 	right := "#{?client_prefix," +
-		wide(keys("d", "leave", "c", "new", "%", "split", "z", "zoom", "w", "all", "g", "status", "[", "scroll"), keys("d", "leave", "c", "new", "g", "status")) + "," +
+		wide(keys("d", "leave", "c", "new", "%", "split", "z", "zoom", "w", "all", "g", "status", "[", "scroll"),
+			"#{?#{e|>=:#{client_width},60},"+keys("d", "leave", "c", "new", "g", "status")+","+keys("d", "leave", "g", "status")+"}") + "," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
 		"#{?#{==:#{mode-keys},vi}," +
 		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), keys("q", "back", "/", "search")) + "," +

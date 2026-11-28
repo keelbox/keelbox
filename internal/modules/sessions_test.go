@@ -120,7 +120,7 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// while scrolling the chip says so.
 	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
 		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#[bg=#26303f]#[fg=#95a1b5] testbox ") ||
-		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#[bg=#26303f]#[fg=#95a1b5] keelbox") {
+		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] keelbox") {
 		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
 	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{session_name}} ") {
@@ -128,7 +128,7 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	}
 	// At rest: the key cap, then the whole hint from 80 columns and "leave"
 	// under that. After Ctrl-b: the keys. Scrolling: the way back.
-	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold] #{?#{e|>=:#{client_width},80},leave#, everything keeps running,leave} ") {
+	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold] #{?#{e|>=:#{client_width},100},leave#, everything keeps running,leave} ") {
 		t.Errorf("status-right lacks the way to leave: %s", right)
 	}
 	for _, k := range []string{"#[bold]d#[nobold]#[fg=#95a1b5] leave", "#[bold]g#[nobold]#[fg=#95a1b5] status", "#[bold][#[nobold]#[fg=#95a1b5] scroll",
@@ -154,6 +154,11 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// New output marks the tab without ringing the terminal.
 	if tmuxOption(conf, "activity-action") != "none" || !strings.Contains(conf, "\nsetw -g monitor-activity on\n") {
 		t.Error("new output in another window rings the terminal, or is not marked")
+	}
+	// A phone-width terminal keeps its tabs: the label goes under 70 columns
+	// and Ctrl-b lists two keys under 60.
+	if !strings.Contains(right, "#{?#{e|>=:#{client_width},60},") || !regexp.MustCompile(`leave#\[fg=#[0-9a-f]{6}\]  #\[fg=#e0a458\]#\[bold\]g#`).MatchString(right) {
+		t.Error("Ctrl-b does not list fewer keys under 60 columns")
 	}
 	// A tab at a shell prompt shows its directory, ~ at home.
 	if !strings.Contains(conf, "\nsetw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},/home/agent},~,#{b:pane_current_path}},#{pane_current_command}}'\n") {
