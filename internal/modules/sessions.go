@@ -165,6 +165,9 @@ set -g renumber-windows on
 set -g set-titles on
 set -g set-titles-string "%[1]s:#S:#I:#W"
 setw -g automatic-rename on
+# A window at a shell prompt is named after its directory (~ for home); a
+# window running a program keeps the program's name.
+setw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},%[2]s},~,#{b:pane_current_path}},#{pane_current_command}}'
 
 %[3]s
 # Click a tab to select it; the + opens a new window. New windows and splits

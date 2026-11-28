@@ -439,6 +439,16 @@ func statusLineChecks(t *testing.T, host, box string) {
 	} else {
 		logf(t, "PASS a split window titles its panes and a single pane gives up no row")
 	}
+	// A window at a shell prompt is named after its directory, ~ at home.
+	out, err = sshRun(t, host, "agent", nil, `set -e; grep -v run-shell ~/.config/tmux/keelbox.conf > /tmp/kb-base.conf; `+
+		`tmux -L kb-names -f /tmp/kb-base.conf new-session -d -s n -c /tmp bash; tmux -L kb-names new-window -d -t n -c ~ bash; sleep 1; `+
+		`tmux -L kb-names send-keys -t n:1 Enter; tmux -L kb-names send-keys -t n:2 Enter; sleep 3; `+
+		`tmux -L kb-names list-windows -t n -F '#W'; tmux -L kb-names kill-server; rm -f /tmp/kb-base.conf`)
+	if err != nil || strings.Join(strings.Fields(out), " ") != "tmp ~" {
+		t.Errorf("windows at a shell are not named after their directory (want tmp ~): %v\n%s", err, out)
+	} else {
+		logf(t, "PASS a window at a shell prompt is named after its directory")
+	}
 	// What the user sets after keelbox's source-file line wins: a server on
 	// its own socket reads keelbox's config as ~/.tmux.conf does, then one
 	// line of the user's. The plugins are left out, so Continuum in this

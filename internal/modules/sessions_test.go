@@ -155,6 +155,10 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	if tmuxOption(conf, "activity-action") != "none" || !strings.Contains(conf, "\nsetw -g monitor-activity on\n") {
 		t.Error("new output in another window rings the terminal, or is not marked")
 	}
+	// A tab at a shell prompt shows its directory, ~ at home.
+	if !strings.Contains(conf, "\nsetw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},/home/agent},~,#{b:pane_current_path}},#{pane_current_command}}'\n") {
+		t.Error("a window at a shell is not named after its directory")
+	}
 	// A pane's title is the one a program set, or the command when it is
 	// still the host name.
 	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}},#{pane_current_command},#{pane_title}}") {
