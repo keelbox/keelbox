@@ -119,16 +119,16 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// At rest the box name is a brass chip, then keelbox; after Ctrl-b and
 	// while scrolling the chip says so.
 	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
-		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#[bg=#26303f]#[fg=#95a1b5] testbox ") ||
-		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] keelbox") {
+		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] testbox ,}") ||
+		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#[bg=#26303f]#[fg=#95a1b5]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{session_name} }}#[bg=#1b2330] }}") {
 		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
 	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{session_name}} ") {
 		t.Errorf("status-left names session main, or no other session: %s", left)
 	}
-	// At rest: the key cap, then the whole hint from 80 columns and "leave"
-	// under that. After Ctrl-b: the keys. Scrolling: the way back.
-	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold] #{?#{e|>=:#{client_width},100},leave#, everything keeps running,leave} ") {
+	// At rest: the key cap, then the whole hint from 100 columns, "leave"
+	// under that and nothing under 50. After Ctrl-b: the keys. Scrolling: the way back.
+	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold]#{?#{e|>=:#{client_width},100}, leave#, everything keeps running ,#{?#{e|>=:#{client_width},50}, leave ,}}") {
 		t.Errorf("status-right lacks the way to leave: %s", right)
 	}
 	for _, k := range []string{"#[bold]d#[nobold]#[fg=#95a1b5] leave", "#[bold]g#[nobold]#[fg=#95a1b5] status", "#[bold][#[nobold]#[fg=#95a1b5] scroll",
@@ -155,18 +155,19 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	if tmuxOption(conf, "activity-action") != "none" || !strings.Contains(conf, "\nsetw -g monitor-activity on\n") {
 		t.Error("new output in another window rings the terminal, or is not marked")
 	}
-	// A phone-width terminal keeps its tabs: the label goes under 70 columns
-	// and Ctrl-b lists two keys under 60.
-	if !strings.Contains(right, "#{?#{e|>=:#{client_width},60},") || !regexp.MustCompile(`leave#\[fg=#[0-9a-f]{6}\]  #\[fg=#e0a458\]#\[bold\]g#`).MatchString(right) {
-		t.Error("Ctrl-b does not list fewer keys under 60 columns")
+	// A phone-width terminal keeps its tabs: under 70 columns the left drops
+	// "keelbox" (above) and the prefix branch lists d, c and g, else d and g.
+	if !strings.Contains(right, " scroll ,#{?#{e|>=:#{client_width},70},") ||
+		!strings.Contains(right, " status ,#[fg=#e0a458]#[bold]d#[nobold]#[fg=#95a1b5] leave#[fg=#4a5a73]  #[fg=#e0a458]#[bold]g#[nobold]#[fg=#95a1b5] status }},") {
+		t.Errorf("after Ctrl-b, under 70 columns the keys are not d and g alone: %s", right)
 	}
 	// A tab at a shell prompt shows its directory, ~ at home.
 	if !strings.Contains(conf, "\nsetw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},/home/agent},~,#{b:pane_current_path}},#{pane_current_command}}'\n") {
 		t.Error("a window at a shell is not named after its directory")
 	}
-	// A pane's title is the one a program set, or the command when it is
-	// still the host name.
-	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{pane_current_command},#{q/h:pane_title}}") {
+	// A pane's title is the one a program set, or the command when the pane
+	// is at a shell or the title is still the host name; both drawn as text.
+	if !strings.Contains(tmuxOption(conf, "pane-border-format"), "#{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{q/h:pane_current_command},#{q/h:pane_title}}") {
 		t.Errorf("pane titles: %s", tmuxOption(conf, "pane-border-format"))
 	}
 	// Tabs carry news; a split window titles its panes, a single pane does not.

@@ -414,14 +414,15 @@ func terminfoChecks(t *testing.T, host string) {
 // the right, and the prefix and the user's own settings as they were.
 func statusLineChecks(t *testing.T, host, box string) {
 	t.Helper()
-	// The options as set: the right side has the whole hint for 80 columns
+	// The options as set: the right side has the whole hint for 100 columns
 	// and more ("#," is a comma inside a tmux conditional).
 	must(t, host, "agent", "tmux show-options -gv status-left; tmux show-options -gv status-right",
 		" "+box+" ", "keelbox", " Ctrl-b d ", "leave#, everything keeps running", " Scrolling ", "scroll")
 	// As tmux draws it for session main. No client is attached, so there
-	// is no prefix, no width and the right side is the short form.
-	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", box, "keelbox", "Ctrl-b d", "leave")
-	if strings.Contains(drawn, "#{") || strings.Contains(drawn, "Scrolling") {
+	// is no prefix and no width: both sides take the narrowest form, the box
+	// name and the key alone.
+	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", " "+box+" ", " Ctrl-b d ")
+	if strings.Contains(drawn, "#{") || strings.Contains(drawn, "Scrolling") || strings.Contains(drawn, "keelbox") {
 		t.Errorf("the status line has a format tmux did not expand, or a state it is not in:\n%s", drawn)
 	}
 	must(t, host, "agent", "tmux show-options -gv prefix", "C-b")

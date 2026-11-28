@@ -219,12 +219,15 @@ const (
 // right. After Ctrl-b the right side lists the keys and the left says
 // Ctrl-b; in copy mode, the left says Scrolling and the right gives the
 // way back, in the key table mode-keys picks (emacs unless set). Widths:
-// under 70 columns the left is the box name alone, so a phone keeps its
-// tabs; under 60 Ctrl-b lists d and g only; the + that opens a window, the
-// whole hint and the longer lists of keys are drawn from 100 columns, and
-// the hint is "leave" alone below that. A window split in panes titles each one. Ctrl-b g shows the
-// box's status in a popup. Commas in text inside #{?...} are written "#,";
-// commas inside a nested #{...} need nothing.
+// under 70 columns, as on a phone, the left drops "keelbox" (and the box
+// name while scrolling) and Ctrl-b lists d and g only, so the tabs still
+// fit; the + that opens a window, the whole hint and the longer lists of
+// keys are drawn from 100 columns, and the hint is "leave" below that;
+// under 50 the left is the box name and the right the key alone. With
+// no client there is no width, so tmux draws the narrow form. A window
+// split in panes titles each one. Ctrl-b g shows the box's status in a
+// popup. Commas in text inside #{?...} are written "#,"; commas inside a
+// nested #{...} need nothing.
 func statusLine(box string) string {
 	c := ui.NightStatusBar()
 	key := func(k, what string) string { return "#[fg={name}]#[bold]" + k + "#[nobold]#[fg={text}] " + what }
@@ -239,13 +242,13 @@ func statusLine(box string) string {
 	left := "#{?client_prefix," +
 		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
-		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#[bg={tab}]#[fg={text}] {box} #[bg={ground}] ," +
-		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,}#[bg={ground}] }}"
+		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] {box} ,}#[bg={ground}] ," +
+		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{session_name} }}#[bg={ground}] }}"
 	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
-		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold] #{?#{e|>=:#{client_width},100},{hint},{short}} "
+		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold]#{?#{e|>=:#{client_width},100}, {hint} ,#{?#{e|>=:#{client_width},50}, {short} ,}}"
 	right := "#{?client_prefix," +
 		wide(keys("d", "leave", "c", "new", "%", "split", "z", "zoom", "w", "all", "g", "status", "[", "scroll"),
-			"#{?#{e|>=:#{client_width},60},"+keys("d", "leave", "c", "new", "g", "status")+","+keys("d", "leave", "g", "status")+"}") + "," +
+			"#{?#{e|>=:#{client_width},70},"+keys("d", "leave", "c", "new", "g", "status")+","+keys("d", "leave", "g", "status")+"}") + "," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
 		"#{?#{==:#{mode-keys},vi}," +
 		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), keys("q", "back", "/", "search")) + "," +
@@ -284,7 +287,7 @@ set -g window-status-current-format "#[fg={ground}]#[bg={here}]#[bold] #I #{q/h:
 set -g pane-border-lines heavy
 set -g pane-border-style "fg={rule}"
 set -g pane-active-border-style "fg={name}"
-set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{pane_current_command},#{q/h:pane_title}} "
+set -g pane-border-format "#{?pane_active,#[fg={name}]#[bold],#[fg={rule}]} #{pane_index} #{?#{||:#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}}},#{q/h:pane_current_command},#{q/h:pane_title}} "
 setw -g pane-border-status off
 set-hook -g window-layout-changed[71] 'setw -F pane-border-status "#{?#{==:#{window_panes},1},off,top}"'
 set -g message-style "fg={ground},bg={name},bold"

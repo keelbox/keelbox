@@ -26,7 +26,7 @@ To come back, run `keelbox attach acme` from any computer that has the box's con
 | `Ctrl-b [` | Scroll; `q` goes back |
 | `Ctrl-b r` | Reload `~/.tmux.conf` |
 
-After `Ctrl-b` the status line lists these keys. The mouse works too. Tabs show this session's windows, named after the program or, at a prompt, the directory: a blue dot marks new output, a buff dot a bell. Clicking the box name is `Ctrl-b w`.
+After `Ctrl-b` the status line lists these keys, fewer when narrow. Tabs show the windows, named after the program or, at a prompt, the directory: a blue dot marks new output, a buff dot a bell. Clicking the box name is `Ctrl-b w`.
 
 To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
 
