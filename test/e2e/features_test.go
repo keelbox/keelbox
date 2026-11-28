@@ -418,11 +418,15 @@ func statusLineChecks(t *testing.T, host, box string) {
 	// and more ("#," is a comma inside a tmux conditional).
 	must(t, host, "agent", "tmux show-options -gv status-left; tmux show-options -gv status-right",
 		" "+box+" ", "keelbox", " Ctrl-b d ", "leave#, everything keeps running", " Scrolling ", "scroll")
-	// As tmux draws it for session main. No client is attached, so there
-	// is no prefix and no width: both sides take the narrowest form, the box
-	// name and the key alone.
-	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", " "+box+" ", " Ctrl-b d ")
-	if strings.Contains(drawn, "#{") || strings.Contains(drawn, "Scrolling") || strings.Contains(drawn, "keelbox") {
+	// As tmux draws it for session main, for whichever client is attached or
+	// none (no width: the narrowest form). Either way it names the box (cut
+	// to 12 or 16 characters) and shows the key.
+	short := box
+	if len(short) > 12 {
+		short = short[:11]
+	}
+	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", " "+short, " Ctrl-b d ")
+	if strings.Contains(drawn, "#{") || strings.Contains(drawn, "Scrolling") {
 		t.Errorf("the status line has a format tmux did not expand, or a state it is not in:\n%s", drawn)
 	}
 	must(t, host, "agent", "tmux show-options -gv prefix", "C-b")

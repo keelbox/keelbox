@@ -223,7 +223,9 @@ const (
 // name while scrolling) and Ctrl-b lists d and g only, so the tabs still
 // fit; the + that opens a window, the whole hint and the longer lists of
 // keys are drawn from 100 columns, and the hint is "leave" below that;
-// under 50 the left is the box name and the right the key alone. With
+// under 50, at rest, the left is the box name and the right the key alone,
+// and scrolling shows only q. Long box and session names are cut (16 and
+// 12 characters, 12 and 8 under 70 columns) so the tabs keep room. With
 // no client there is no width, so tmux draws the narrow form. A window
 // split in panes titles each one. Ctrl-b g shows the box's status in a
 // popup. Commas in text inside #{?...} are written "#,"; commas inside a
@@ -239,11 +241,18 @@ func statusLine(box string) string {
 		return strings.Join(parts, "#[fg={rule}]  ") + " "
 	}
 	wide := func(w, n string) string { return "#{?#{e|>=:#{client_width},100}," + w + "," + n + "}" }
+	// Names are cut to fit, shorter under 70 columns, so long ones leave
+	// room for the tabs and the key; a session name is drawn as text.
+	fit := func(long, short int, name string) string {
+		return fmt.Sprintf("#{?#{e|>=:#{client_width},70},#{=|%d|…:%s},#{=|%d|…:%s}}", long, name, short, name)
+	}
+	boxFit := fit(16, 12, "#{l:{box}}")
+	sessionFit := fit(12, 8, "#{q/h:session_name}")
 	left := "#{?client_prefix," +
 		"#[bg={here}]#[fg={ground}]#[bold] Ctrl-b #[nobold]#[bg={ground}] ," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
-		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] {box} ,}#[bg={ground}] ," +
-		"#[bg={name}]#[fg={ground}]#[bold] {box} #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{session_name} }}#[bg={ground}] }}"
+		"#[bg={bell}]#[fg={ground}]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg={tab}]#[fg={text}] " + boxFit + " ,}#[bg={ground}] ," +
+		"#[bg={name}]#[fg={ground}]#[bold] " + boxFit + " #[nobold]#[bg={tab}]#[fg={text}]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · " + sessionFit + "} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, " + sessionFit + " }}#[bg={ground}] }}"
 	rest := "#{?#{e|>=:#{client_width},100},#[range=user|new]#[fg={here}]#[bg={tab}]#[bold] + #[norange]#[bg={ground}]#[nobold] ,}" +
 		"#[fg={ground}]#[bg={text}]#[bold] {keys} #[fg={text}]#[bg={ground}]#[nobold]#{?#{e|>=:#{client_width},100}, {hint} ,#{?#{e|>=:#{client_width},50}, {short} ,}}"
 	right := "#{?client_prefix," +
@@ -251,8 +260,8 @@ func statusLine(box string) string {
 			"#{?#{e|>=:#{client_width},70},"+keys("d", "leave", "c", "new", "g", "status")+","+keys("d", "leave", "g", "status")+"}") + "," +
 		"#{?#{==:#{pane_mode},copy-mode}," +
 		"#{?#{==:#{mode-keys},vi}," +
-		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), keys("q", "back", "/", "search")) + "," +
-		wide(keys("q", "back", "C-s", "search", "C-Space", "select", "M-w", "copy"), keys("q", "back", "C-s", "search")) + "}," +
+		wide(keys("q", "back", "/", "search", "Space", "select", "Enter", "copy"), "#{?#{e|>=:#{client_width},50},"+keys("q", "back", "/", "search")+","+keys("q", "back")+"}") + "," +
+		wide(keys("q", "back", "C-s", "search", "C-Space", "select", "M-w", "copy"), "#{?#{e|>=:#{client_width},50},"+keys("q", "back", "C-s", "search")+","+keys("q", "back")+"}") + "}," +
 		rest + "}}"
 	conf := `# The status line says where you are, which other windows have news and
 # how to leave; after Ctrl-b it lists the keys, and while scrolling, the way

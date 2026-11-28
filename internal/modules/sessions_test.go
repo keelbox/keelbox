@@ -119,11 +119,11 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	// At rest the box name is a brass chip, then keelbox; after Ctrl-b and
 	// while scrolling the chip says so.
 	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
-		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] testbox ,}") ||
-		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#[bg=#26303f]#[fg=#95a1b5]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{session_name}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{session_name} }}#[bg=#1b2330] }}") {
+		!strings.Contains(left, ",#{?#{==:#{pane_mode},copy-mode},#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#{?#{e|>=:#{client_width},70},#[bg=#26303f]#[fg=#95a1b5] #{?#{e|>=:#{client_width},70},#{=|16|…:#{l:testbox}},#{=|12|…:#{l:testbox}}} ,}") ||
+		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] #{?#{e|>=:#{client_width},70},#{=|16|…:#{l:testbox}},#{=|12|…:#{l:testbox}}} #[nobold]#[bg=#26303f]#[fg=#95a1b5]#{?#{e|>=:#{client_width},70}, keelbox#{?#{==:#{session_name},main},, · #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}}} ,#{?#{||:#{e|<:#{client_width},50},#{==:#{session_name},main}},, #{?#{e|>=:#{client_width},70},#{=|12|…:#{q/h:session_name}},#{=|8|…:#{q/h:session_name}}} }}#[bg=#1b2330] }}") {
 		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
-	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{session_name}} ") {
+	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{=|12|…:#{q/h:session_name}}") {
 		t.Errorf("status-left names session main, or no other session: %s", left)
 	}
 	// At rest: the key cap, then the whole hint from 100 columns, "leave"
@@ -156,10 +156,14 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 		t.Error("new output in another window rings the terminal, or is not marked")
 	}
 	// A phone-width terminal keeps its tabs: under 70 columns the left drops
-	// "keelbox" (above) and the prefix branch lists d, c and g, else d and g.
+	// "keelbox" (above) and after Ctrl-b the keys are d and g; from 70 they
+	// are d, c and g. Under 50, scrolling lists q alone.
 	if !strings.Contains(right, " scroll ,#{?#{e|>=:#{client_width},70},") ||
 		!strings.Contains(right, " status ,#[fg=#e0a458]#[bold]d#[nobold]#[fg=#95a1b5] leave#[fg=#4a5a73]  #[fg=#e0a458]#[bold]g#[nobold]#[fg=#95a1b5] status }},") {
 		t.Errorf("after Ctrl-b, under 70 columns the keys are not d and g alone: %s", right)
+	}
+	if !strings.Contains(right, "#{?#{e|>=:#{client_width},50},#[fg=#e0a458]#[bold]q#[nobold]#[fg=#95a1b5] back#[fg=#4a5a73]  #[fg=#e0a458]#[bold]C-s#[nobold]#[fg=#95a1b5] search ,#[fg=#e0a458]#[bold]q#[nobold]#[fg=#95a1b5] back }") {
+		t.Errorf("under 50 columns, scrolling does not list q alone: %s", right)
 	}
 	// A tab at a shell prompt shows its directory, ~ at home.
 	if !strings.Contains(conf, "\nsetw -g automatic-rename-format '#{?#{m/r:^(ba|z|fi|da|k)?sh$,#{pane_current_command}},#{?#{==:#{pane_current_path},/home/agent},~,#{b:pane_current_path}},#{pane_current_command}}'\n") {
