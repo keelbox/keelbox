@@ -200,7 +200,7 @@ Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker
 | `~/.config/docker/daemon.json` | The rootless daemon's log limits; other keys kept. |
 | `~/.config/systemd/user/docker.service` | The agent's rootless Docker daemon, enabled. |
 | `~/.config/mise/config.toml` | The release's Node and pnpm, installed under `~/.local/share/mise`. A repository's own `mise.toml` pins versions per project. |
-| `~/.config/tmux/keelbox.conf`, a `source-file` line in `~/.tmux.conf` | The tmux config, with the status line: the box name on the left, `Ctrl-b d` to leave on the right. Your overrides go in `~/.tmux.conf` after that line. |
+| `~/.config/tmux/keelbox.conf`, a `source-file` line in `~/.tmux.conf` | The tmux config: the status line (the box name, the windows as tabs, `Ctrl-b d` to leave, the keys after `Ctrl-b`), pane titles in a split window and `Ctrl-b g` for the box's status. Your overrides go in `~/.tmux.conf` after that line. |
 | `~/.tmux/plugins/tmux-resurrect`, `~/.tmux/plugins/tmux-continuum` | Git checkouts at pinned commits. |
 | `~/.config/systemd/user/keelbox-tmux.service` | Starts the tmux server with session `main` at boot; the watchdog starts it again when the server is gone. Its stop saves the sessions. A change takes effect at the next start: apply never restarts it. |
 | `~/.config/systemd/user/keelbox-claude-remote-control.service` | With `sessions.remote_control.enabled`: Claude Code Remote Control in server mode, in `~/projects` or the configured directory. Skipped until Claude Code is signed in. |

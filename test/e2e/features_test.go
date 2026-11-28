@@ -417,20 +417,33 @@ func statusLineChecks(t *testing.T, host, box string) {
 	// The options as set: the right side has the whole hint for 80 columns
 	// and more ("#," is a comma inside a tmux conditional).
 	must(t, host, "agent", "tmux show-options -gv status-left; tmux show-options -gv status-right",
-		" "+box+" ", "keelbox", "Ctrl-b d  leave#, everything keeps running")
+		" "+box+" ", "keelbox", " Ctrl-b d ", "leave#, everything keeps running", " Scrolling ", "scroll")
 	// As tmux draws it for session main. No client is attached, so there
-	// is no width and the right side is the short form.
-	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", box, "keelbox", "Ctrl-b d  leave")
-	if strings.Contains(drawn, "#{") {
-		t.Errorf("the status line has a format tmux did not expand:\n%s", drawn)
+	// is no prefix, no width and the right side is the short form.
+	drawn := must(t, host, "agent", "tmux display-message -p -t main '#{T:status-left}|#{T:status-right}'", box, "keelbox", "Ctrl-b d", "leave")
+	if strings.Contains(drawn, "#{") || strings.Contains(drawn, "Scrolling") {
+		t.Errorf("the status line has a format tmux did not expand, or a state it is not in:\n%s", drawn)
 	}
 	must(t, host, "agent", "tmux show-options -gv prefix", "C-b")
-	logf(t, "PASS the tmux status line names the box and says how to leave (Ctrl-b d), and the prefix is tmux's own")
+	must(t, host, "agent", "tmux list-keys -T prefix g", "display-popup", "keelbox status")
+	logf(t, "PASS the tmux status line names the box and says how to leave (Ctrl-b d), lists the keys and scrolling, Ctrl-b g shows the status, and the prefix is tmux's own")
+	// Pane titles follow the number of panes, in a server on its own socket
+	// with keelbox's config, so the agent's sessions are not touched.
+	out, err := sshRun(t, host, "agent", nil, `set -e; grep -v run-shell ~/.config/tmux/keelbox.conf > /tmp/kb-base.conf; `+
+		`tmux -L kb-panes -f /tmp/kb-base.conf new-session -d -s p -x 100 -y 30; tmux -L kb-panes display-message -p -t p '#{pane-border-status}'; `+
+		`tmux -L kb-panes split-window -t p; tmux -L kb-panes display-message -p -t p '#{pane-border-status}'; `+
+		`tmux -L kb-panes kill-pane -t p.1; tmux -L kb-panes display-message -p -t p '#{pane-border-status}'; `+
+		`tmux -L kb-panes kill-server; rm -f /tmp/kb-base.conf`)
+	if err != nil || strings.Fields(out) == nil || strings.Join(strings.Fields(out), " ") != "off top off" {
+		t.Errorf("pane titles do not show only in a split window (want off top off): %v\n%s", err, out)
+	} else {
+		logf(t, "PASS a split window titles its panes and a single pane gives up no row")
+	}
 	// What the user sets after keelbox's source-file line wins: a server on
 	// its own socket reads keelbox's config as ~/.tmux.conf does, then one
 	// line of the user's. The plugins are left out, so Continuum in this
 	// second server neither saves nor restores the agent's real sessions.
-	out, err := sshRun(t, host, "agent", nil, `set -e; grep -v run-shell ~/.config/tmux/keelbox.conf > /tmp/kb-base.conf; `+
+	out, err = sshRun(t, host, "agent", nil, `set -e; grep -v run-shell ~/.config/tmux/keelbox.conf > /tmp/kb-base.conf; `+
 		`printf 'source-file -q /tmp/kb-base.conf\nset -g status-right "mine"\n' > /tmp/kb-tmux.conf; `+
 		`tmux -L kb-own -f /tmp/kb-tmux.conf new-session -d -s own; tmux -L kb-own show-options -gv status-right; tmux -L kb-own show-options -gv status-left; `+
 		`tmux -L kb-own kill-server; rm -f /tmp/kb-tmux.conf /tmp/kb-base.conf`)

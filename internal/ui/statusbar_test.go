@@ -57,3 +57,32 @@ func TestStatusBarReadsInTruecolorAndIn256(t *testing.T) {
 		t.Errorf("status bar colours: %+v", b)
 	}
 }
+
+// The chips and tabs read too: the bar's ground as text on the brass box
+// name, the blue window you are in, the mist key cap and the buff
+// Scrolling label; mist text and the two news dots on a tab.
+func TestStatusBarChipsAndTabsRead(t *testing.T) {
+	pairs := []struct {
+		what   string
+		fg, bg rgb
+	}{
+		{"the box name chip", barGround, night[roleAccent]},
+		{"the current window", barGround, night[roleInfo]},
+		{"the Ctrl-b d key cap", barGround, night[roleDim]},
+		{"the Scrolling chip", barGround, night[roleWarn]},
+		{"a tab's name", night[roleDim], barTab},
+		{"the new-output dot", night[roleInfo], barTab},
+		{"the bell dot", night[roleWarn], barTab},
+	}
+	for _, p := range pairs {
+		if c := contrast(p.fg, p.bg); c < 4.5 {
+			t.Errorf("%s: contrast %.1f, want at least 4.5", p.what, c)
+		}
+		if c := contrast(xterm256(nearest256(p.fg)), xterm256(nearest256(p.bg))); c < 4.5 {
+			t.Errorf("%s in 256 colours: contrast %.1f, want at least 4.5", p.what, c)
+		}
+	}
+	if b := NightStatusBar(); b.Tab != "#26303f" || b.Bell != "#efc98e" {
+		t.Errorf("tab and bell colours: %+v", b)
+	}
+}

@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -88,6 +89,10 @@ func TestAgentEnvironmentReachesARunningManagerAndTmux(t *testing.T) {
 }
 
 // tmuxOption is the value of a "set -g NAME" line in a tmux config.
+// placeholderRe finds a {name} statusLine meant to replace; a tmux format
+// is #{...}.
+var placeholderRe = regexp.MustCompile(`(^|[^#])\{[a-z]+\}`)
+
 func tmuxOption(conf, name string) string {
 	for _, l := range strings.Split(conf, "\n") {
 		if v, ok := strings.CutPrefix(l, "set -g "+name+" "); ok {
@@ -98,8 +103,9 @@ func tmuxOption(conf, name string) string {
 }
 
 // The status line of the agent's sessions says where you are (the box, in
-// brass, and keelbox) and how to leave without stopping anything, in the
-// brand's colours on the bar's own ground. keelbox keeps the prefix as tmux
+// brass, and keelbox), which windows have news, and how to leave without
+// stopping anything; after Ctrl-b it lists the keys, and while scrolling
+// the way back. In the brand's colours on the bar's own ground. keelbox keeps the prefix as tmux
 // has it, and a second apply leaves the file alone.
 func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	s := newSim(t)
@@ -110,15 +116,39 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 	}
 	conf := s.content("/home/agent/.config/tmux/keelbox.conf")
 	left, right := tmuxOption(conf, "status-left"), tmuxOption(conf, "status-right")
-	if !strings.HasPrefix(left, "#[fg=#e0a458,bold] testbox #[fg=#95a1b5,nobold]keelbox") {
-		t.Errorf("status-left does not start with the box name in brass, then keelbox: %s", left)
+	// At rest the box name is a brass chip, then keelbox; after Ctrl-b and
+	// while scrolling the chip says so.
+	if !strings.HasPrefix(left, "#{?client_prefix,#[bg=#86a9d6]#[fg=#1b2330]#[bold] Ctrl-b #[nobold]") ||
+		!strings.Contains(left, ",#{?pane_in_mode,#[bg=#efc98e]#[fg=#1b2330]#[bold] Scrolling #[nobold]#[bg=#26303f]#[fg=#95a1b5] testbox ") ||
+		!strings.Contains(left, ",#[bg=#e0a458]#[fg=#1b2330]#[bold] testbox #[nobold]#[bg=#26303f]#[fg=#95a1b5] keelbox") {
+		t.Errorf("status-left does not name the box in brass, or Ctrl-b, or scrolling: %s", left)
 	}
 	if !strings.Contains(left, "#{?#{==:#{session_name},main},,") || !strings.Contains(left, "#{session_name}} ") {
 		t.Errorf("status-left names session main, or no other session: %s", left)
 	}
-	// In mist: whole from 80 columns, the keys and "leave" under that.
-	if !strings.Contains(right, "#[fg=#95a1b5] #{?#{e|>=:#{client_width},80},Ctrl-b d  leave#, everything keeps running,Ctrl-b d  leave} ") {
+	// At rest: the key cap, then the whole hint from 80 columns and "leave"
+	// under that. After Ctrl-b: the keys. Scrolling: the way back.
+	if !strings.Contains(right, "#[bold] Ctrl-b d #[fg=#95a1b5]#[bg=#1b2330]#[nobold] #{?#{e|>=:#{client_width},80},leave#, everything keeps running,leave} ") {
 		t.Errorf("status-right lacks the way to leave: %s", right)
+	}
+	for _, k := range []string{"#[bold]d#[nobold]#[fg=#95a1b5] leave", "#[bold]g#[nobold]#[fg=#95a1b5] status", "#[bold][#[nobold]#[fg=#95a1b5] scroll", "#[bold]q#[nobold]#[fg=#95a1b5] back"} {
+		if !strings.Contains(right, k) {
+			t.Errorf("status-right lacks %q: %s", k, right)
+		}
+	}
+	// Every #{ is closed, and the three states are the top level.
+	if strings.Count(right, "#{") != strings.Count(right, "}") || !strings.HasPrefix(right, "#{?client_prefix,") || !strings.HasSuffix(right, "}}") {
+		t.Errorf("status-right is not one conditional per state: %s", right)
+	}
+	// Tabs carry news; a split window titles its panes, a single pane does not.
+	if !strings.Contains(tmuxOption(conf, "window-status-format"), "#{?window_bell_flag,#[fg=#efc98e] ●,#{?window_activity_flag,#[fg=#86a9d6] •,}}") {
+		t.Errorf("the tabs do not mark a bell or new output: %s", tmuxOption(conf, "window-status-format"))
+	}
+	if !strings.Contains(conf, "\nset-hook -g window-layout-changed[71] 'setw -F pane-border-status \"#{?#{==:#{window_panes},1},off,top}\"'\n") {
+		t.Error("pane titles do not follow the number of panes")
+	}
+	if !strings.Contains(conf, "\nbind g display-popup ") || !strings.Contains(conf, "-E \"sh -c 'keelbox status; ") {
+		t.Error("Ctrl-b g does not show the box's status")
 	}
 	// The box name opens every session and window, however narrow the bar.
 	if !strings.Contains(conf, "\nbind -Troot MouseDown1StatusLeft choose-tree -Zw\n") {
@@ -132,7 +162,7 @@ func TestTmuxStatusLineNamesTheBoxAndHowToLeave(t *testing.T) {
 		if len(f) > 2 && strings.HasPrefix(f[0], "set") && (f[1] == "prefix" || f[2] == "prefix") || len(f) > 1 && f[0] == "unbind" && f[1] == "C-b" {
 			t.Errorf("the tmux prefix is changed: %s", l)
 		}
-		if strings.Contains(l, "{box}") || strings.Contains(l, "{keys}") || strings.Contains(l, "{hint}") || strings.Contains(l, "{ground}") {
+		if placeholderRe.MatchString(l) {
 			t.Errorf("a placeholder was left in the config: %s", l)
 		}
 	}
@@ -232,7 +262,7 @@ func TestSessionWelcomeIsWiredAndTurnsOff(t *testing.T) {
 		t.Errorf("turning the welcome off changed: %s", got)
 	}
 	conf, block = s.content("/home/agent/.config/tmux/keelbox.conf"), sessionsBlock(t, s)
-	if strings.Contains(conf, "keelbox-welcome") || strings.Contains(conf, "set-hook") || strings.Contains(conf, "respawn-pane") {
+	if strings.Contains(conf, "keelbox-welcome") || strings.Contains(conf, "session-created[90]") || strings.Contains(conf, "client-attached[90]") || strings.Contains(conf, "respawn-pane") {
 		t.Errorf("tmux config still marks sessions for the welcome:\n%s", conf)
 	}
 	if strings.Contains(block, "welcome") || !strings.Contains(block, "tmux list-sessions") {
