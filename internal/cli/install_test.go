@@ -634,7 +634,8 @@ func TestStatusAndApplyNameAgentPackages(t *testing.T) {
 
 	out.Reset()
 	applyPackagesNote(ctx, e, &out)
-	note := "Installed for the agent and not in host.packages: sl. A box rebuilt from the config would not have them; to keep them, acme's config should read:\n" +
+	note := "keelbox: the agent installed 1 package that acme's config does not list: sl. A box rebuilt from the config would not have them unless host.packages lists them.\n" +
+		"To keep them, acme's config should read:\n" +
 		"    host:\n      packages:\n        - htop\n        - libpq-dev\n        - sl\n"
 	if out.String() != note {
 		t.Errorf("after apply:\n%s\nwant:\n%s", out.String(), note)
@@ -645,7 +646,7 @@ func TestStatusAndApplyNameAgentPackages(t *testing.T) {
 	}
 	// Another package installed since: said again, once.
 	b.asks(t, e, "", "tree")
-	if applyPackagesNote(ctx, e, &out); !strings.Contains(out.String(), "not in host.packages: sl, tree.") {
+	if applyPackagesNote(ctx, e, &out); !strings.Contains(out.String(), "does not list: sl, tree.") {
 		t.Errorf("after another install: %q", out.String())
 	}
 	// A package keelbox installs on every box needs no line in the config.

@@ -29,6 +29,9 @@ const (
 // a URL and an option all hold a character outside it, or start with '-'.
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+$`)
 
+// ValidName reports whether s is a Debian package name.
+func ValidName(s string) bool { return nameRe.MatchString(s) }
+
 // Refusal is why a request is not installed. Msg is for the agent and the
 // owner and may quote, escaped, what the agent wrote. Code is a few fixed
 // words for the logbook, which holds nothing the agent wrote besides

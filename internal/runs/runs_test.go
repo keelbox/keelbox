@@ -275,3 +275,33 @@ func TestStateScriptCallsARunThatEndedOver(t *testing.T) {
 		t.Errorf("a run that wrote its end: %s", st)
 	}
 }
+
+// The keep line apply prints in a run is a keep record, never shown as a
+// line, and written even once the log is full.
+func TestKeepLineIsARecord(t *testing.T) {
+	x := system.NewFake()
+	l := begin(t, x)
+	l.full = true
+	fmt.Fprintln(l.Stdout(), "dropped once full")
+	fmt.Fprintln(l.Stdout(), KeepMarker+" libgbm1  libxrandr2")
+	_ = l.End(Record{Result: ResultOK})
+	recs, err := Read(x, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep *Record
+	for i, r := range recs {
+		if r.Kind == KindOut {
+			t.Errorf("an out record once full: %+v", r)
+		}
+		if r.Kind == KindKeep {
+			keep = &recs[i]
+		}
+	}
+	if keep == nil || strings.Join(keep.Packages, " ") != "libgbm1 libxrandr2" {
+		t.Fatalf("keep record: %+v", keep)
+	}
+	if _, _, ok := keep.Line(); ok {
+		t.Error("a keep record renders as a line")
+	}
+}

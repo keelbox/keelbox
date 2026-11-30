@@ -130,6 +130,7 @@ func startUnit(ctx context.Context, x system.Executor, cfg *config.Config, exe s
 // nobody follows at the end notifies the owner, when channels are set up.
 func detachedRun(ctx context.Context, id string, cfg *config.Config, o options, stdout, stderr io.Writer) int {
 	_ = os.Unsetenv(envRun)
+	inRun.Store(true)
 	x := &system.Real{}
 	l, err := runs.Resume(x, id)
 	if err != nil {
