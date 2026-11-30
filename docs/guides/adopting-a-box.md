@@ -15,7 +15,9 @@ A virtual machine works as it is. An LXC container (Proxmox, LXD or Incus) needs
 
 ## A server you reach over SSH
 
-At step 2, give the address you `ssh` to now and the account you log in as: `root`, or one with sudo such as `ubuntu`. The host key fingerprint is optional (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server shows it). Without it, keelbox shows the keys at the first connection and asks `Trust and pin these host keys?`, with No preselected. It refuses the server later if the key changes.
+At step 2, give the address you `ssh` to now and the account you log in as: `root`, or one with sudo such as `ubuntu`. `keelbox up acme --host ADDRESS` skips the first question. keelbox reaches the server as your `ssh` does, so a server behind a jump host (`ProxyJump` in `~/.ssh/config`) works too.
+
+At the first connection keelbox pins the server's host key without asking when your `~/.ssh/known_hosts` already has it, or when the address is a machine on your tailnet, which Tailscale has already authenticated. Otherwise it shows the ed25519 fingerprint and asks `Does it match? Trust it from now on?`, with No preselected: run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server itself to compare. It refuses the server later if the key changes.
 
 keelbox then connects once, changes nothing, and checks the Ubuntu release and sudo. If the server does not take your SSH key, it offers `ssh-copy-id` or a line to paste in the provider's console. If sudo needs a password, sudo asks on your terminal at step 4 and again at Set up; keelbox never reads it.
 

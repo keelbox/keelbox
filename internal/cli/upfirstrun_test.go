@@ -43,7 +43,6 @@ func TestUpPutsANewKeyOnTheServerByConsole(t *testing.T) {
 		"1",         // where: existing server
 		"10.0.0.5",  // address
 		"2",         // ubuntu
-		"",          // no fingerprint
 		"2",         // the key: the provider's console
 		"",          // Enter once it has run
 		"",          // name: the hostname
@@ -185,9 +184,9 @@ func TestUpTakesTheAccountTheImageNames(t *testing.T) {
 	home := isolate(t)
 	key := laptopKey(t, home)
 	r := &fakeRunner{probe: srvProbe, signed: true, inspectErrs: []error{&wrongAccount{host: "10.0.0.5", user: "root", want: "ubuntu"}}}
-	// An existing server, its address, root, no fingerprint, the hostname
-	// as the box name, go ahead.
-	code, out := upWith(t, r, script("1", "10.0.0.5", "1", "", "", ""), "up", "--ssh-key", key, "--agents", "codex", "--gh=false", "--tailscale=false", "--skip-sign-in")
+	// An existing server, its address, root, the hostname as the box
+	// name, go ahead.
+	code, out := upWith(t, r, script("1", "10.0.0.5", "1", "", ""), "up", "--ssh-key", key, "--agents", "codex", "--gh=false", "--tailscale=false", "--skip-sign-in")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -333,7 +332,7 @@ func TestUpAsksBeforeRenaming(t *testing.T) {
 	home := isolate(t)
 	key := laptopKey(t, home)
 	r := &fakeRunner{probe: srvProbe, signed: true}
-	in := script("1", "203.0.113.7", "2", "", "acme", "n", "4", "", "", "")
+	in := script("1", "203.0.113.7", "2", "acme", "n", "4", "", "", "")
 	code, out := upWith(t, r, in, "up", "--ssh-key", key)
 	if code != 0 || !strings.Contains(out, "Rename the machine from kb-srv to acme as well (its hostname)? [y/N]") ||
 		!strings.Contains(out, "It keeps its hostname, kb-srv; keelbox calls the box acme.") {
@@ -607,5 +606,21 @@ func TestForgetAndBoxNameTypos(t *testing.T) {
 func TestBoxNamesNeedALetter(t *testing.T) {
 	if validBoxName("1") == nil || validBoxName("devbox-2") != nil || suggestName("42") != "devbox" {
 		t.Error("digit-only names")
+	}
+}
+
+// An address on the command line names a server that is already there:
+// keelbox up does not ask where the box runs.
+func TestUpHostMeansAnExistingServer(t *testing.T) {
+	home := isolate(t)
+	key := laptopKey(t, home)
+	r := &fakeRunner{probe: srvProbe, signed: true}
+	// account: ubuntu, name: the hostname, no agents, gh, Tailscale, go ahead.
+	code, out := upWith(t, r, script("2", "", "4", "", "", ""), "up", "--host", "203.0.113.7", "--ssh-key", key)
+	if code != 0 || strings.Contains(out, "Where should the box run?") || strings.Contains(out, "Host key fingerprint") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if cfg, _ := loadBox(t, "kb-srv"); cfg.Target.Provider != config.ProviderSSH || cfg.Target.SSH.Host != "203.0.113.7" {
+		t.Errorf("target %+v", cfg.Target)
 	}
 }

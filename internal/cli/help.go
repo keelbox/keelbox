@@ -63,7 +63,7 @@ var commands = []cmdDoc{
 			{"--provider WHERE", "ssh (an existing server), local (this machine), hetzner, aws, digitalocean or gcp (a new server) or cloud-init (one you create from the printed cloud-config)"},
 			{"--name NAME", "the box name (or give it as the argument)"},
 			{"--yes", "go ahead without asking"},
-			{"--host ADDRESS", "ssh, cloud-init: the server's address"},
+			{"--host ADDRESS", "ssh, cloud-init: the server's address; without --provider, ssh"},
 			{"--ssh-user NAME", "ssh: the account your key logs in as now (default root)"},
 			{"--host-key FPR", "ssh: the server's SHA256 host key fingerprint, pinned at first connection"},
 			{"--no-host-key", "cloud-init: leave the single-use host key out of the cloud-config"},

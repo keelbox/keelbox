@@ -89,7 +89,7 @@ dest=""; remote=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; remote="$*"; break ;;
-    -O) exit 0 ;;
+    -O|-G) exit 0 ;;
     -o|-p|-i) shift ;;
     -*) ;;
     *) [ -n "$dest" ] || dest="$1" ;;

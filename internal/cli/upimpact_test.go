@@ -73,7 +73,7 @@ func TestUpInUseAsksOnATerminal(t *testing.T) {
 	key := laptopKey(t, home)
 	args := []string{"up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--lan-ports", "none", "--ssh-key", key, "--gh=false", "--skip-sign-in"}
 	r := &fakeRunner{report: inUseReport(), probe: listeningProbe}
-	code, out := upWith(t, r, script("", "", "n"), args...) // the host key, limit the agent, go ahead
+	code, out := upWith(t, r, script("", "n"), args...) // limit the agent, go ahead
 	if code != 0 || !strings.Contains(out, "Go ahead, accepting the 2 items marked *? [y/N]") || strings.Contains(out, "Go ahead? [Y/n]") || strings.Contains(out, "Accept the items") ||
 		!strings.Contains(out, "nothing changed. Your answers are kept") || len(r.calls) != 0 {
 		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
@@ -156,7 +156,7 @@ func TestUpDeclinedKeepsTheLANAnswer(t *testing.T) {
 	rep.Items = rep.Items[:1]
 	args := []string{"up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", key, "--gh=false", "--skip-sign-in"}
 	r := &fakeRunner{report: rep, probe: listeningProbe}
-	code, out := upWith(t, r, script("", "8096", "", "n"), args...) // host key, LAN ports, limit, go ahead
+	code, out := upWith(t, r, script("8096", "", "n"), args...) // LAN ports, limit, go ahead
 	if code != 0 || !strings.Contains(out, "Ports to keep open on the LAN") || len(r.calls) != 0 {
 		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
 	}

@@ -600,9 +600,9 @@ func TestUpDeclinedChangesNothing(t *testing.T) {
 	home := isolate(t)
 	laptopKey(t, home)
 	r := &fakeRunner{}
-	// where, address, account, host key, name (the hostname), agents,
-	// gh, Tailscale, LAN SSH, go ahead: no.
-	code, out := upWith(t, r, script("1", "10.0.0.5", "1", "", "", "", "", "", "", "n"), "up")
+	// where, address, account, name (the hostname), agents, gh,
+	// Tailscale, LAN SSH, go ahead: no.
+	code, out := upWith(t, r, script("1", "10.0.0.5", "1", "", "", "", "", "", "n"), "up")
 	if code != 0 || !strings.Contains(out, "keelbox up: nothing changed. Your answers are kept; continue: keelbox up lab") || isRegistered("lab") || len(r.calls) != 0 {
 		t.Errorf("%d %v\n%s", code, r.calls, out)
 	}
@@ -771,7 +771,7 @@ func TestUpSSHPasswordSudo(t *testing.T) {
 	key = laptopKey(t, mustHomeT(t))
 	r = &fakeRunner{probe: "os=ubuntu 24.04\nhostname=nas\nuser=sam\nsudo=password\n"}
 	args := []string{"up", "nas", "--provider", "ssh", "--host", "192.168.1.20", "--ssh-user", "sam", "--ssh-key", key, "--agents", "none", "--gh=false", "--tailscale=false", "--skip-sign-in"}
-	code, out = upWith(t, r, script("", ""), args...) // host key, go ahead
+	code, out = upWith(t, r, script(""), args...) // go ahead
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}

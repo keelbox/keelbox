@@ -392,14 +392,20 @@ func cmdUp(ctx context.Context, o options, pos []string, p *prompt.Prompter, run
 	// On a terminal each outcome is one block: what happened, why, and the
 	// one command that continues.
 	est := errStyle(stderr)
+	// The box and the server's address keep their case where a message
+	// starts with one ("anvil does not answer on port 22").
+	names := []string{w.box, w.o.host}
+	if w.draft != nil {
+		names = append(names, w.draft.Box, w.draft.Answers["host"])
+	}
 	say := func(sev ui.Severity, text string) {
-		trouble(stderr, ui.Trouble{Severity: sev, Text: text, Prefix: "keelbox up: "})
+		trouble(stderr, ui.Trouble{Severity: sev, Text: text, Prefix: "keelbox up: ", Names: names})
 	}
 	// failed is the block for an error. Where the answers are kept, that
 	// is its last line, and the command that continues is its arrow unless
 	// the error names the one that fixes it.
 	failed := func(sev ui.Severity, err error, lead string) {
-		t := ui.Trouble{Severity: sev, Text: err.Error(), Prefix: "keelbox up: "}
+		t := ui.Trouble{Severity: sev, Text: err.Error(), Prefix: "keelbox up: ", Names: names}
 		if kept != "" {
 			t.Note, t.Next = "Nothing was changed."+kept, again
 		}
@@ -957,6 +963,13 @@ func (w *wizard) askWhere(ctx context.Context, a *answers) error {
 		w.remember("provider", p)
 		return nil
 	}
+	if w.o.host != "" {
+		// An address names a server that is already there; a kept answer
+		// (a cloud-config draft) came in as --provider, above.
+		a.via = viaSSH
+		w.remember("provider", viaSSH)
+		return nil
+	}
 	if !w.p.Interactive() {
 		return w.needFlag("where the box runs", "--provider "+providerNames(), "keelbox up acme --provider ssh --host 203.0.113.10 --host-key "+hostKeyPlaceholder+" --yes")
 	}
@@ -1303,24 +1316,15 @@ func (w *wizard) askSSH(a *answers) error {
 		w.o.sshUser = u
 	}
 	w.remember("ssh-user", w.o.sshUser)
-	pinned := (&provider.SSH{Host: s.SSHHost, Port: 22}).IsKnown()
-	switch {
-	case w.o.hostKey != "":
+	// The host key is not asked for here: at the first connection keelbox
+	// pins one the user's ssh or tailnet already vouches for, or shows the
+	// fingerprint to compare. --host-key still gives it, for a run with
+	// no terminal.
+	if w.o.hostKey != "" {
 		if err := validHostKey(w.o.hostKey); err != nil {
 			return fmt.Errorf("--host-key: %v", err)
 		}
 		s.HostKey = w.o.hostKey
-	case w.o.set["host-key"] || pinned || !w.p.Interactive():
-		// Skipped before, or pinned at an earlier connection.
-	default:
-		w.hint("The server's SSH host key fingerprint lets keelbox check it is talking to your server. " +
-			"Find it in the provider's console, or run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub there. " +
-			"Skipped, keelbox shows the fingerprints at the first connection for you to compare.")
-		k, err := w.p.AskOptional("Host key fingerprint", validHostKey)
-		if err != nil {
-			return err
-		}
-		s.HostKey = k
 	}
 	w.remember("host-key", s.HostKey)
 	return nil

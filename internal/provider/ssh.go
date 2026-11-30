@@ -82,6 +82,10 @@ type SSH struct {
 	// terminal is attached, so an unknown host key is refused. How they
 	// are shown and asked is the caller's: this package asks nothing.
 	ConfirmKeys func(host string, offered []HostKey) bool
+	// Vouched is told when TrustHost pins a key without asking, because
+	// something the user already trusts vouches for it (why), so the
+	// caller can say so. It is consulted only where ConfirmKeys would ask.
+	Vouched func(host string, keys []HostKey, why string)
 	// ConnectTimeout is ssh's, in seconds; 0 means 10.
 	ConnectTimeout int
 	// LostAfter is how long a session on the terminal goes without an
