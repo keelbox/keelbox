@@ -64,11 +64,10 @@ func displayPath(path string) string {
 }
 
 // addPackagesToConfig adds pkgs to host.packages in the config at path,
-// keeping every other byte of the file. The file changes only when the
-// edit took and the file still loads with every package it listed and
-// the new ones; otherwise it is as it was. The new file replaces the old
-// in one rename, beside the file a symlink points to, so a crash leaves
-// one or the other.
+// keeping every other byte of the file. The edited text must parse and
+// list every package the file listed and the new ones before anything is
+// written; it then replaces the file in one rename, beside the file a
+// symlink points to, synced first, with the file's mode and owner.
 func addPackagesToConfig(path string, pkgs []string) error {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -78,7 +77,7 @@ func addPackagesToConfig(path string, pkgs []string) error {
 	if err != nil {
 		return err
 	}
-	before, err := config.Load(real)
+	before, err := config.Parse(data, real)
 	if err != nil {
 		return err
 	}
@@ -86,46 +85,43 @@ func addPackagesToConfig(path string, pkgs []string) error {
 	if err != nil {
 		return err
 	}
+	next, err := config.Parse([]byte(out), real)
+	if err != nil {
+		return err
+	}
+	for _, p := range append(slices.Clone(before.Host.Packages), pkgs...) {
+		if !slices.Contains(next.Host.Packages, p) {
+			return errors.New("the edited file would not list " + p)
+		}
+	}
 	fi, err := os.Stat(real)
 	if err != nil {
 		return err
 	}
-	if err := replaceFile(real, []byte(out), fi.Mode().Perm()); err != nil {
-		return err
-	}
-	next, err := config.Load(real)
-	if err == nil {
-		for _, p := range append(slices.Clone(before.Host.Packages), pkgs...) {
-			if !slices.Contains(next.Host.Packages, p) {
-				err = errors.New("the edited file would not list " + p)
-				break
-			}
-		}
-	}
-	if err != nil {
-		_ = replaceFile(real, data, fi.Mode().Perm())
-		return err
-	}
-	return nil
+	return replaceFile(real, []byte(out), fi)
 }
 
-// replaceFile writes data to a new file beside path and renames it over
-// path.
-func replaceFile(path string, data []byte, mode os.FileMode) error {
+// replaceFile writes data to a new file beside path, with the mode and,
+// where this process may, the owner of fi, syncs it and renames it over
+// path, so a crash leaves the old file or the new one.
+func replaceFile(path string, data []byte, fi os.FileInfo) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	err = tmp.Chmod(fi.Mode().Perm())
+	if err == nil {
+		keepOwner(tmp, fi)
+		_, err = tmp.Write(data)
 	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
+	if err == nil {
+		err = tmp.Sync()
 	}
-	if err := tmp.Close(); err != nil {
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
