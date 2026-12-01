@@ -133,8 +133,8 @@ func (s *SSH) TrustHost(ctx context.Context) error {
 	if s.IsKnown() {
 		return nil
 	}
-	r := RouteTo(ctx, s.Host, s.Port)
-	if r.Host != s.Host || r.Alias != "" {
+	r := RouteTo(ctx, s.User, s.Host, s.Port)
+	if !strings.EqualFold(r.Host, s.Host) || r.Alias != "" {
 		return &RouteError{Host: s.Host, To: r.Host, Alias: r.Alias}
 	}
 	var offered []HostKey

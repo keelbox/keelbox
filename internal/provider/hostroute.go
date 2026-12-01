@@ -34,7 +34,7 @@ type Route struct {
 // connection keelbox makes itself (a port check, ssh-keyscan) reaches the
 // same server ssh does.
 func (r Route) Direct(host string, port int) bool {
-	return !r.Proxied && r.Host == host && r.Port == firstPort(port)
+	return !r.Proxied && strings.EqualFold(r.Host, host) && r.Port == firstPort(port)
 }
 
 func firstPort(p int) int {
@@ -44,11 +44,11 @@ func firstPort(p int) int {
 	return p
 }
 
-// RouteTo is the route ssh would take to host and port. When ssh -G
-// cannot say, it is the direct one, which is what keelbox assumed before
-// it asked.
-func RouteTo(ctx context.Context, host string, port int) Route {
-	r, err := sshRoute(ctx, host, port)
+// RouteTo is the route ssh would take to host and port as user ("" for
+// ssh's default). When ssh -G cannot say, it is the direct one, which is
+// what keelbox assumed before it asked.
+func RouteTo(ctx context.Context, user, host string, port int) Route {
+	r, err := sshRoute(ctx, user, host, port)
 	if err != nil || r.Host == "" {
 		return Route{Host: host, Port: firstPort(port)}
 	}
@@ -57,8 +57,12 @@ func RouteTo(ctx context.Context, host string, port int) Route {
 
 // sshRoute runs ssh -G, which prints the configuration ssh would use for
 // the destination and connects to nothing. Tests replace it.
-var sshRoute = func(ctx context.Context, host string, port int) (Route, error) {
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "-p", strconv.Itoa(firstPort(port)), host).Output()
+var sshRoute = func(ctx context.Context, user, host string, port int) (Route, error) {
+	args := []string{"-G", "-p", strconv.Itoa(firstPort(port))}
+	if user != "" {
+		args = append(args, "-l", user) // a Match user block applies as it will
+	}
+	out, err := exec.CommandContext(ctx, "ssh", append(args, host)...).Output()
 	if err != nil {
 		return Route{}, err
 	}
@@ -153,10 +157,7 @@ var sshKeyFetch = func(ctx context.Context, s *SSH) ([]HostKey, error) {
 // at an earlier ssh connection, so keelbox need not ask again. A key any
 // of the files marks @revoked is never one of them.
 func knownToUser(ctx context.Context, r Route, offered []HostKey) []HostKey {
-	name := r.Alias
-	if name == "" {
-		name = knownHostsName(r.Host, r.Port)
-	}
+	name := knownHostsName(r.Host, r.Port)
 	var listed, revoked []HostKey
 	for _, f := range r.KnownHosts {
 		if _, err := os.Stat(f); err != nil {
@@ -230,6 +231,8 @@ func tailnetPeer(ctx context.Context, r Route) (name, addr string, ok bool) {
 		DNSName      string
 		TailscaleIPs []string
 		UserID       int64
+		Tags         []string
+		ShareeNode   bool
 	}
 	var st struct {
 		BackendState string
@@ -237,7 +240,9 @@ func tailnetPeer(ctx context.Context, r Route) (name, addr string, ok bool) {
 		Self         node
 		Peer         map[string]node
 	}
-	if json.Unmarshal(raw, &st) != nil || st.BackendState != "Running" || !st.TUN || st.Self.UserID == 0 {
+	// Every tagged node shares one user (tagged-devices), so a tagged one
+	// on either side is owned by nobody in particular: it does not count.
+	if json.Unmarshal(raw, &st) != nil || st.BackendState != "Running" || !st.TUN || st.Self.UserID == 0 || len(st.Self.Tags) > 0 {
 		return "", "", false
 	}
 	addrs := []string{r.Host}
@@ -253,7 +258,7 @@ func tailnetPeer(ctx context.Context, r Route) (name, addr string, ok bool) {
 		}
 		found := ""
 		for _, p := range st.Peer {
-			if p.UserID != st.Self.UserID {
+			if p.UserID != st.Self.UserID || len(p.Tags) > 0 || p.ShareeNode {
 				continue
 			}
 			for _, t := range p.TailscaleIPs {

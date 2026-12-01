@@ -239,7 +239,7 @@ func runSSH(ctx context.Context, cmd string, cfg *config.Config, a addr, o optio
 // a command, keelbox's own connection would not take that path, so ssh
 // looks, along it. Tests replace it.
 var sshAnswers = func(ctx context.Context, a addr) error {
-	if !provider.RouteTo(ctx, a.host, a.port).Direct(a.host, a.port) {
+	if !provider.RouteTo(ctx, "", a.host, a.port).Direct(a.host, a.port) {
 		return provider.SSHReaches(ctx, a.host, a.port)
 	}
 	return dialable(ctx, a, 5*time.Second)
