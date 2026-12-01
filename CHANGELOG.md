@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/keelbox/keelbox/compare/v0.3.0...v0.4.0) (2026-12-01)
+
+
+### Features
+
+* **cli:** offer to add the agent's packages to host.packages after apply ([#30](https://github.com/keelbox/keelbox/issues/30)) ([82c0c7f](https://github.com/keelbox/keelbox/commit/82c0c7f305fe3c618cfc49ee13e90f0b6bce0cc6))
+* **up:** pin host keys your ssh or tailnet vouches for, and reach servers as ssh does ([#31](https://github.com/keelbox/keelbox/issues/31)) ([16495d8](https://github.com/keelbox/keelbox/commit/16495d812ae6769d27950622f7e31e025b78d5b9))
+
 ## [0.3.0](https://github.com/keelbox/keelbox/compare/v0.2.2...v0.3.0) (2026-11-28)
 
 
