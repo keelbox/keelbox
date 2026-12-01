@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,10 +65,20 @@ func displayPath(path string) string {
 
 // addPackagesToConfig adds pkgs to host.packages in the config at path,
 // keeping every other byte of the file. The file changes only when the
-// edit took and the file still loads with them; otherwise it is as it
-// was.
+// edit took and the file still loads with every package it listed and
+// the new ones; otherwise it is as it was. The new file replaces the old
+// in one rename, beside the file a symlink points to, so a crash leaves
+// one or the other.
 func addPackagesToConfig(path string, pkgs []string) error {
-	data, err := os.ReadFile(path)
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return err
+	}
+	before, err := config.Load(real)
 	if err != nil {
 		return err
 	}
@@ -75,17 +86,16 @@ func addPackagesToConfig(path string, pkgs []string) error {
 	if err != nil {
 		return err
 	}
-	fi, err := os.Stat(path)
+	fi, err := os.Stat(real)
 	if err != nil {
 		return err
 	}
-	mode := fi.Mode().Perm()
-	if err := os.WriteFile(path, []byte(out), mode); err != nil { //nolint:gosec // G703: the box's own config, the file this command was given
+	if err := replaceFile(real, []byte(out), fi.Mode().Perm()); err != nil {
 		return err
 	}
-	next, err := config.Load(path)
+	next, err := config.Load(real)
 	if err == nil {
-		for _, p := range pkgs {
+		for _, p := range append(slices.Clone(before.Host.Packages), pkgs...) {
 			if !slices.Contains(next.Host.Packages, p) {
 				err = errors.New("the edited file would not list " + p)
 				break
@@ -93,10 +103,32 @@ func addPackagesToConfig(path string, pkgs []string) error {
 		}
 	}
 	if err != nil {
-		_ = os.WriteFile(path, data, mode) //nolint:gosec // G703: the file as it was
+		_ = replaceFile(real, data, fi.Mode().Perm())
 		return err
 	}
 	return nil
+}
+
+// replaceFile writes data to a new file beside path and renames it over
+// path.
+func replaceFile(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 var (
@@ -118,6 +150,15 @@ var (
 // key itself in place of the commented example keelbox writes, or as a new
 // key under host, or a new host at the end of the file.
 func addPackageLines(doc string, pkgs []string) (string, error) {
+	// Added lines end as the file's do; a last line without an end gets
+	// one, so nothing is joined onto it.
+	eol := "\n"
+	if strings.Contains(doc, "\r\n") {
+		eol = "\r\n"
+	}
+	if doc != "" && !strings.HasSuffix(doc, "\n") {
+		doc += eol
+	}
 	lines := strings.SplitAfter(doc, "\n")
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -127,7 +168,7 @@ func addPackageLines(doc string, pkgs []string) (string, error) {
 	block := func(items []string, indent string) string {
 		var b strings.Builder
 		for _, p := range items {
-			b.WriteString(indent + "- " + p + "\n")
+			b.WriteString(indent + "- " + p + eol)
 		}
 		return b.String()
 	}
@@ -143,11 +184,7 @@ func addPackageLines(doc string, pkgs []string) (string, error) {
 		if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "host:") }) {
 			return "", errors.New("host is not written as a block of keys")
 		}
-		out := strings.Join(lines, "")
-		if out != "" && !strings.HasSuffix(out, "\n") {
-			out += "\n"
-		}
-		return out + "host:\n  packages:\n" + block(pkgs, "    "), nil
+		return strings.Join(lines, "") + "host:" + eol + "  packages:" + eol + block(pkgs, "    "), nil
 	}
 	// host's block: the lines after it up to the next one at column 0.
 	end := len(lines)
@@ -219,8 +256,8 @@ func addPackageLines(doc string, pkgs []string) (string, error) {
 			if m[2] != "" {
 				key += strings.Repeat(" ", max(1, len(trim(i))-len(m[2])-len(key))) + m[2]
 			}
-			return join(lines[:i], key+"\n"+block(pkgs, indent+"  "), lines[i+1:]), nil
+			return join(lines[:i], key+eol+block(pkgs, indent+"  "), lines[i+1:]), nil
 		}
 	}
-	return join(lines[:host+1], indent+"packages:\n"+block(pkgs, indent+"  "), lines[host+1:]), nil
+	return join(lines[:host+1], indent+"packages:"+eol+block(pkgs, indent+"  "), lines[host+1:]), nil
 }

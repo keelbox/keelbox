@@ -595,9 +595,9 @@ func installRows(ctx context.Context, e *engine.Env, out io.Writer) {
 	}
 }
 
-// inRun is set in the process of a run started from another computer
-// (detachedRun), whose output the follower there reads as records.
-var inRun atomic.Bool
+// runLog is the log of the run this process is, when it was started from
+// another computer (detachedRun), whose follower there reads it.
+var runLog atomic.Pointer[runs.Log]
 
 // applyPackagesNote says once, after an apply, which packages installed
 // for the agent the config does not name. In a run it writes them as a
@@ -609,9 +609,10 @@ func applyPackagesNote(ctx context.Context, e *engine.Env, out io.Writer) {
 	if len(unlisted) == 0 || installs.Told(e.X, unlisted) {
 		return
 	}
-	if inRun.Load() {
-		fmt.Fprintln(out, runs.KeepMarker+" "+strings.Join(unlisted, " "))
-		return
+	if l := runLog.Load(); l != nil {
+		if err := l.Keep(unlisted); err == nil {
+			return
+		}
 	}
 	packagesNote(out, ui.Style{}, e.Cfg, unlisted)
 	fmt.Fprintf(out, "To keep them, %s's config should read:\n", e.Cfg.Box)

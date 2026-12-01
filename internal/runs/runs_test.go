@@ -276,27 +276,36 @@ func TestStateScriptCallsARunThatEndedOver(t *testing.T) {
 	}
 }
 
-// The keep line apply prints in a run is a keep record, never shown as a
-// line, and written even once the log is full.
-func TestKeepLineIsARecord(t *testing.T) {
+// The keep record is written by Keep, never parsed from output, is never
+// shown as a line, and is written even once the log is full.
+func TestKeepIsARecord(t *testing.T) {
 	x := system.NewFake()
 	l := begin(t, x)
+	// Output that looks like a keep record is output.
+	fmt.Fprintln(l.Stdout(), "keelbox-keep: evil")
 	l.full = true
 	fmt.Fprintln(l.Stdout(), "dropped once full")
-	fmt.Fprintln(l.Stdout(), KeepMarker+" libgbm1  libxrandr2")
+	if err := l.Keep([]string{"libgbm1", "libxrandr2"}); err != nil {
+		t.Fatal(err)
+	}
 	_ = l.End(Record{Result: ResultOK})
 	recs, err := Read(x, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var keep *Record
+	keeps := 0
 	for i, r := range recs {
-		if r.Kind == KindOut {
+		if r.Kind == KindOut && r.Text != "keelbox-keep: evil" {
 			t.Errorf("an out record once full: %+v", r)
 		}
 		if r.Kind == KindKeep {
 			keep = &recs[i]
+			keeps++
 		}
+	}
+	if keeps != 1 {
+		t.Errorf("%d keep records: output was read as one", keeps)
 	}
 	if keep == nil || strings.Join(keep.Packages, " ") != "libgbm1 libxrandr2" {
 		t.Fatalf("keep record: %+v", keep)

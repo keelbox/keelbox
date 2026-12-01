@@ -66,10 +66,6 @@ const (
 	KindKeep = "keep"
 )
 
-// KeepMarker starts the line apply prints, in a run, for a keep record:
-// the marker and the package names, separated by spaces.
-const KeepMarker = "keelbox-keep:"
-
 // Results of a run, as the logbook records an apply.
 const (
 	ResultOK          = "ok"
@@ -217,6 +213,15 @@ func newLog(x system.Executor, id string, modules []string) *Log {
 // ID is the run's id.
 func (l *Log) ID() string { return l.id }
 
+// Keep writes the keep record: the packages installed for the agent that
+// the config does not list. It is written by the apply itself, never
+// parsed from its output, so nothing the agent prints can make one.
+func (l *Log) Keep(pkgs []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.write(Record{Time: l.Now().UTC(), Kind: KindKeep, Packages: pkgs})
+}
+
 // Stdout is a writer for apply's output: module and step lines become
 // their records, other lines out records.
 func (l *Log) Stdout() io.Writer { return lineWriter{l, false} }
@@ -259,9 +264,6 @@ func (l *Log) line(s string, stderr bool) error {
 	now := l.Now().UTC()
 	if stderr {
 		return l.write(Record{Time: now, Kind: KindErr, Text: s})
-	}
-	if rest, ok := strings.CutPrefix(s, KeepMarker); ok {
-		return l.write(Record{Time: now, Kind: KindKeep, Packages: strings.Fields(rest)})
 	}
 	if l.modules[s] {
 		if err := l.closeModule(now); err != nil {

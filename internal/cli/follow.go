@@ -143,13 +143,19 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 	}
 	f := newFollower(s, cfg, o, stdout, stderr)
 	defer func() {
-		if len(f.keep) > 0 {
-			var p *prompt.Prompter
-			if f.term != nil {
-				p = endPrompt(ctx, stdout, o.style)
-			}
-			keepPackages(cfg, o.configFile, f.keep, o.style, p, stdout)
+		if len(f.keep) == 0 {
+			return
 		}
+		// Asked where the follower asks: on stderr when stdout is a file.
+		var p *prompt.Prompter
+		out := stdout
+		if f.term != nil {
+			if !prompt.IsTerminal(os.Stdout) {
+				out = os.Stderr
+			}
+			p = endPrompt(ctx, out, o.style)
+		}
+		keepPackages(cfg, o.configFile, f.keep, o.style, p, out)
 	}()
 	if code, done := f.rejoin(ctx, true); done {
 		return code
@@ -217,6 +223,11 @@ func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bo
 	recs, _ := runs.Parse(buf.Bytes())
 	sum := runs.Summarise(recs)
 	forgetRunNote(f.cfg.Box)
+	for _, r := range recs {
+		if r.Kind == runs.KindKeep {
+			f.keep = r.Packages // offered now: the box has marked them told
+		}
+	}
 	now := time.Now().Add(-f.skew)
 	if sum.Done {
 		w := f.stdout

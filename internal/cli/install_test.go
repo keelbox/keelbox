@@ -17,6 +17,7 @@ import (
 	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/manifest"
+	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -798,5 +799,42 @@ func TestInstallRunIsInternal(t *testing.T) {
 		if _, listed := findCmd(c); !listed {
 			t.Errorf("%s is not in help", c)
 		}
+	}
+}
+
+// In a run started from another computer, apply writes the packages to
+// the run's log as a keep record for the follower there, and prints no
+// YAML; output that looks like one is not one.
+func TestApplyNoteInARunIsAKeepRecord(t *testing.T) {
+	ctx := context.Background()
+	e, b := ownerEnv(t, config.PermissionsAuto, "htop")
+	b.asks(t, e, "", "sl")
+	id, err := runs.NewID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := runs.Begin(e.X, runs.Record{ID: id, Box: "acme", Modules: []string{"host"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runLog.Store(l)
+	t.Cleanup(func() { runLog.Store(nil) })
+	var out bytes.Buffer
+	applyPackagesNote(ctx, e, &out)
+	if out.String() != "" {
+		t.Errorf("printed in a run: %q", out.String())
+	}
+	recs, err := runs.Read(e.X, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, r := range recs {
+		if r.Kind == runs.KindKeep {
+			keep = r.Packages
+		}
+	}
+	if strings.Join(keep, " ") != "sl" {
+		t.Errorf("keep record: %v in %+v", keep, recs)
 	}
 }

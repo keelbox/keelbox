@@ -54,7 +54,7 @@ The reason is the agent's own text and is not checked.
 
 With `auto`, the agent, or whatever instructed it, chooses the packages. Their maintainer scripts run as root, and a package with a flawed privileged program is a new route to root. See the [security model](../security-model.md).
 
-`keelbox status acme` lists the packages installed for the agent. A box rebuilt from the config lacks them unless `host.packages` lists them. The first apply after an install names any the config does not list and asks whether to add them; a yes edits the config on your computer and keeps its comments. Without a terminal it prints the YAML instead.
+`keelbox status acme` lists the packages installed for the agent. A box rebuilt from the config lacks them unless `host.packages` lists them. The first apply after an install names any the config does not list. From your computer, it asks whether to add them; a yes edits the config there and keeps its comments. An apply on the box itself, or without a terminal, prints the YAML instead.
 
 ## Root
 
