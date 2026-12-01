@@ -68,17 +68,17 @@ func TestChooseNeverTrustsSilently(t *testing.T) {
 	ctx, r := context.Background(), Route{Host: "box", Port: 22}
 	s := &SSH{Host: "box", KnownHosts: "kh"}
 	var hk *HostKeyError
-	if _, err := s.choose(ctx, r, offered); err == nil || !strings.Contains(err.Error(), fp) {
+	if _, err := s.choose(ctx, r, "", offered); err == nil || !strings.Contains(err.Error(), fp) {
 		t.Errorf("no terminal, no pin: %v", err)
 	} else if !errors.As(err, &hk) || hk.Host != "box" || hk.Want != "" || hk.Fingerprints() != fp+" (ssh-ed25519)" {
 		t.Errorf("no terminal, no pin: not a host key error a caller can word itself: %+v", hk)
 	}
 	s.HostKey = fp
-	if keys, err := s.choose(ctx, r, offered); err != nil || len(keys) != 1 {
+	if keys, err := s.choose(ctx, r, "", offered); err != nil || len(keys) != 1 {
 		t.Errorf("pinned: %v %v", keys, err)
 	}
 	s.HostKey = "SHA256:" + strings.Repeat("A", 43)
-	_, err := s.choose(ctx, r, offered)
+	_, err := s.choose(ctx, r, "", offered)
 	if err == nil || !strings.Contains(err.Error(), "Refusing") {
 		t.Errorf("wrong pin accepted: %v", err)
 	} else if !errors.As(err, &hk) || hk.Want != s.HostKey || len(hk.Offered) != 1 {
@@ -90,11 +90,11 @@ func TestChooseNeverTrustsSilently(t *testing.T) {
 	s.HostKey = ""
 	var asked []HostKey
 	s.ConfirmKeys = func(host string, keys []HostKey) bool { asked = keys; return host != "box" }
-	if _, err := s.choose(ctx, r, offered); !errors.Is(err, ErrHostKeyUnconfirmed) || len(asked) != 1 || asked[0].Fingerprint() != fp {
+	if _, err := s.choose(ctx, r, "", offered); !errors.Is(err, ErrHostKeyUnconfirmed) || len(asked) != 1 || asked[0].Fingerprint() != fp {
 		t.Errorf("declined: %v, asked about %v", err, asked)
 	}
 	s.ConfirmKeys = func(string, []HostKey) bool { return true }
-	if keys, err := s.choose(ctx, r, offered); err != nil || len(keys) != 1 {
+	if keys, err := s.choose(ctx, r, "", offered); err != nil || len(keys) != 1 {
 		t.Errorf("confirmed: %v", err)
 	}
 }

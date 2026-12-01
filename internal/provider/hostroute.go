@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 )
@@ -102,6 +103,8 @@ func parseRoute(text string) Route {
 // the host presents. ssh's own reason comes back when there is none, such
 // as "Connection timed out". Tests replace it.
 var sshKeyFetch = func(ctx context.Context, s *SSH) ([]HostKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
 	dir, err := os.MkdirTemp("", "keelbox-hostkey-")
 	if err != nil {
 		return nil, err
@@ -147,13 +150,14 @@ var sshKeyFetch = func(ctx context.Context, s *SSH) ([]HostKey, error) {
 
 // knownToUser are the offered keys that the user's own known_hosts files
 // (those ssh -G names) already trust for this host: the user checked them
-// at an earlier ssh connection, so keelbox need not ask again.
+// at an earlier ssh connection, so keelbox need not ask again. A key any
+// of the files marks @revoked is never one of them.
 func knownToUser(ctx context.Context, r Route, offered []HostKey) []HostKey {
 	name := r.Alias
 	if name == "" {
 		name = knownHostsName(r.Host, r.Port)
 	}
-	var trusted []HostKey
+	var listed, revoked []HostKey
 	for _, f := range r.KnownHosts {
 		if _, err := os.Stat(f); err != nil {
 			continue
@@ -162,10 +166,22 @@ func knownToUser(ctx context.Context, r Route, offered []HostKey) []HostKey {
 		if err != nil {
 			continue
 		}
-		for _, k := range ParseHostKeys(string(out)) {
-			if slices.Contains(offered, k) && !slices.Contains(trusted, k) {
-				trusted = append(trusted, k)
+		sc := bufio.NewScanner(strings.NewReader(string(out)))
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			switch {
+			case strings.HasPrefix(line, "@revoked"):
+				revoked = append(revoked, ParseHostKeys(strings.TrimPrefix(line, "@revoked"))...)
+			case strings.HasPrefix(line, "@"): // @cert-authority: not a host key
+			default:
+				listed = append(listed, ParseHostKeys(line)...)
 			}
+		}
+	}
+	var trusted []HostKey
+	for _, k := range listed {
+		if slices.Contains(offered, k) && !slices.Contains(revoked, k) && !slices.Contains(trusted, k) {
+			trusted = append(trusted, k)
 		}
 	}
 	return trusted
@@ -190,47 +206,54 @@ var tailnetStatus = func(ctx context.Context) []byte {
 // lookupHost resolves a name as this machine does. Tests replace it.
 var lookupHost = net.DefaultResolver.LookupHost
 
-// tailnetPeer is the name of the machine on the user's own tailnet that
-// ssh reaches straight at r: every address the host name resolves to is
-// that peer's own tailnet address. Tailscale has already authenticated
-// the peer with its node key, and the traffic to that address is
-// encrypted to it, so the host key it offers is that machine's. A machine
-// shared in from another tailnet does not count.
-func tailnetPeer(ctx context.Context, r Route) (string, bool) {
+// tailnetPeer is the machine on the user's tailnet that ssh reaches
+// straight at r, and the address to reach it at: the host is a tailnet
+// address, or a name every address of which is the same peer's. The
+// peer must be owned by the same Tailscale user as this machine (not a
+// machine shared in, a tagged one or a colleague's), and this machine
+// must route tailnet addresses through Tailscale (not userspace
+// networking, where 100.x goes out the default route). Traffic to that
+// address is then encrypted to the peer's node key, which Tailscale has
+// authenticated, so the host key it offers is that machine's. The caller
+// fetches the key from the address returned, so what is checked is what
+// is reached.
+func tailnetPeer(ctx context.Context, r Route) (name, addr string, ok bool) {
 	if r.Proxied {
-		return "", false
+		return "", "", false
 	}
 	raw := tailnetStatus(ctx)
 	if raw == nil {
-		return "", false
+		return "", "", false
+	}
+	type node struct {
+		HostName     string
+		DNSName      string
+		TailscaleIPs []string
+		UserID       int64
 	}
 	var st struct {
 		BackendState string
-		Peer         map[string]struct {
-			HostName     string
-			DNSName      string
-			TailscaleIPs []string
-			ShareeNode   bool
-		}
+		TUN          bool
+		Self         node
+		Peer         map[string]node
 	}
-	if json.Unmarshal(raw, &st) != nil || st.BackendState != "Running" {
-		return "", false
+	if json.Unmarshal(raw, &st) != nil || st.BackendState != "Running" || !st.TUN || st.Self.UserID == 0 {
+		return "", "", false
 	}
 	addrs := []string{r.Host}
 	if _, err := netip.ParseAddr(r.Host); err != nil {
 		if addrs, err = lookupHost(ctx, r.Host); err != nil || len(addrs) == 0 {
-			return "", false
+			return "", "", false
 		}
 	}
-	name := ""
 	for _, a := range addrs {
 		ip, err := netip.ParseAddr(a)
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		found := ""
 		for _, p := range st.Peer {
-			if p.ShareeNode {
+			if p.UserID != st.Self.UserID {
 				continue
 			}
 			for _, t := range p.TailscaleIPs {
@@ -240,12 +263,58 @@ func tailnetPeer(ctx context.Context, r Route) (string, bool) {
 			}
 		}
 		if found == "" || (name != "" && found != name) {
-			return "", false
+			return "", "", false
 		}
 		name = found
 	}
-	return name, name != ""
+	return name, addrs[0], true
 }
+
+// sshReaches reports whether an ssh server answers at host and port along
+// the route the user's ssh takes, through a jump host if the config says
+// so: an ssh connection that offers no way to log in and checks no host
+// key, since it only asks whether something answers. nil when it does;
+// otherwise ssh's own reason, such as "Connection timed out". Tests
+// replace it.
+var sshReaches = func(ctx context.Context, host string, port int) error {
+	cctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "ssh",
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "GlobalKnownHostsFile=/dev/null",
+		"-o", "PreferredAuthentications=none",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none",
+		"-o", "ConnectTimeout=10",
+		"-o", "LogLevel=ERROR",
+		"-p", strconv.Itoa(firstPort(port)), host, "true")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	said := strings.TrimSpace(stderr.String())
+	if err == nil || strings.Contains(said, "Permission denied") {
+		return nil
+	}
+	if cctx.Err() != nil {
+		return fmt.Errorf("ssh: connect to host %s port %d: Connection timed out", host, firstPort(port))
+	}
+	if i := strings.LastIndexByte(said, '\n'); i >= 0 {
+		said = said[i+1:]
+	}
+	if said == "" {
+		return err
+	}
+	return fmt.Errorf("%s: %w", said, err)
+}
+
+// SSHReaches is sshReaches for a host whose route is not direct; for a
+// direct one, callers dial the port themselves.
+func SSHReaches(ctx context.Context, host string, port int) error { return sshReaches(ctx, host, port) }
+
+// fetchTimeout bounds a key fetch or a look through ssh: ssh's
+// ConnectTimeout covers the last hop only, not a jump host on the way.
+const fetchTimeout = 60 * time.Second
 
 func firstNonEmpty(s ...string) string {
 	for _, x := range s {

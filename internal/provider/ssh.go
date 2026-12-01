@@ -77,10 +77,11 @@ type SSH struct {
 	Binary       string // keelbox binary to upload; default: this executable
 	Stdout       io.Writer
 	Stderr       io.Writer
-	// ConfirmKeys shows the user the host keys a server offers at the first
-	// connection and asks whether to trust and pin them; nil when no
-	// terminal is attached, so an unknown host key is refused. How they
-	// are shown and asked is the caller's: this package asks nothing.
+	// ConfirmKeys shows the user the host key a server offers at the first
+	// connection (its ed25519 one, or all of them without one) and asks
+	// whether to trust and pin it; nil when no terminal is attached, so an
+	// unknown host key is refused. How it is shown and asked is the
+	// caller's: this package asks nothing.
 	ConfirmKeys func(host string, offered []HostKey) bool
 	// Vouched is told when TrustHost pins a key without asking, because
 	// something the user already trusts vouches for it (why), so the

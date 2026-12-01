@@ -468,7 +468,10 @@ func sshProblem(err error, user, host string, port int) error {
 		dest = "-p " + fmt.Sprint(port) + " " + dest
 	}
 	var hostKey *provider.HostKeyError
+	var route *provider.RouteError
 	switch {
+	case errors.As(err, &route):
+		return err // the ssh config, not the server: it says what to give instead
 	case errors.As(err, &hostKey):
 		return err // about the server's key, not the user's: the caller says what to pass
 	case errors.Is(err, provider.ErrHostKeyUnconfirmed):
