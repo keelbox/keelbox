@@ -63,12 +63,12 @@ func notef(stderr io.Writer, format string, a ...any) {
 }
 
 // trouble writes t to stderr in stderr's style, after a blank line where
-// it is a block. It fills in the box names, which a block leaves as they
-// are written.
+// it is a block. It adds the known box names to t.Names, which a block
+// leaves as they are written.
 func trouble(stderr io.Writer, t ui.Trouble) {
 	st := errStyle(stderr)
 	t.Text = strings.TrimRight(t.Text, "\n")
-	t.Names = append(registeredBoxes(), pendingBoxes()...)
+	t.Names = append(append(t.Names, registeredBoxes()...), pendingBoxes()...)
 	if st.Live {
 		fmt.Fprintln(stderr)
 	}

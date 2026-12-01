@@ -50,6 +50,13 @@ func sshTarget(cfg *config.Config, a addr, o options, stdout, stderr io.Writer) 
 		s.ConfirmKeys = func(host string, offered []provider.HostKey) bool {
 			return confirmHostKeys(terminalPrompt(questionCtx(), stdout, o.style), stdout, host, offered)
 		}
+		s.Vouched = func(host string, keys []provider.HostKey, why string) {
+			var fps []string
+			for _, k := range keys {
+				fps = append(fps, k.Fingerprint())
+			}
+			sayAsIs(stdout, o.style, o.style.Tick(), fmt.Sprintf("Pinned %s's host key %s: %s.", host, strings.Join(fps, ", "), why))
+		}
 	}
 	return s
 }
@@ -228,8 +235,15 @@ func runSSH(ctx context.Context, cmd string, cfg *config.Config, a addr, o optio
 }
 
 // sshAnswers reports whether anything accepts connections at the box's SSH
-// port. Tests replace it.
-var sshAnswers = func(ctx context.Context, a addr) error { return dialable(ctx, a, 5*time.Second) }
+// port. Where the user's ssh config reaches the box through a jump host or
+// a command, keelbox's own connection would not take that path, so ssh
+// looks, along it. Tests replace it.
+var sshAnswers = func(ctx context.Context, a addr) error {
+	if !provider.RouteTo(ctx, "", a.host, a.port).Direct(a.host, a.port) {
+		return provider.SSHReaches(ctx, a.host, a.port)
+	}
+	return dialable(ctx, a, 5*time.Second)
+}
 
 // keyscanFailed reports whether err is TrustHost getting no host key from a
 // host keelbox has not pinned: ssh-keyscan's failure, which exits 1 and

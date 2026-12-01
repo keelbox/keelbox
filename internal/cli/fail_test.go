@@ -146,3 +146,17 @@ func TestABoxThatDoesNotAnswerIsSaidOnce(t *testing.T) {
 		t.Errorf("keelbox doctor after a run that failed: %q", out.String())
 	}
 }
+
+// A block that starts with a name the caller gives, such as the address
+// keelbox up was given, keeps it as written ("anvil", not "Anvil").
+func TestTroubleKeepsTheNamesItIsGiven(t *testing.T) {
+	isolate(t)
+	old := errStyle
+	errStyle = func(io.Writer) ui.Style { return ui.Style{Live: true, UTF8: true, Width: 100} }
+	t.Cleanup(func() { errStyle = old })
+	var b bytes.Buffer
+	trouble(&b, ui.Trouble{Severity: ui.Failure, Text: "anvil does not answer on port 22; check it is on and reachable from here: ssh ubuntu@anvil", Names: []string{"anvil"}})
+	if !strings.Contains(b.String(), "anvil does not answer on port 22") || strings.Contains(b.String(), "Anvil") {
+		t.Errorf("%s", b.String())
+	}
+}

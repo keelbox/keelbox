@@ -130,7 +130,7 @@ Flags:
                             the printed cloud-config)
   --name NAME               the box name (or give it as the argument)
   --yes                     go ahead without asking
-  --host ADDRESS            ssh, cloud-init: the server's address
+  --host ADDRESS            ssh, cloud-init: the server's address; without --provider, ssh
   --ssh-user NAME           ssh: the account your key logs in as now (default root)
   --host-key FPR            ssh: the server's SHA256 host key fingerprint, pinned at first
                             connection

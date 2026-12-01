@@ -43,6 +43,19 @@ For GitHub, use a fine-grained token, made at `https://github.com/settings/perso
 
 The agent pushes over HTTPS through gh. sshd refuses SSH agent forwarding for the agent account.
 
+## Changing account
+
+Sign the CLI out on the box, then sign in again with the other account:
+
+```sh
+keelbox ssh acme
+claude auth logout                 # or: codex logout, gh auth logout
+exit
+keelbox login acme claude-code     # or: codex, gh
+```
+
+With [the Claude app](remote-control.md) on, stop it first, in the same `keelbox ssh` session: `systemctl --user stop keelbox-claude-remote-control.service`. The sign-in then asks again whether to enable Remote Control, and hands over to the service as the new account.
+
 ## Signing out
 
 For an agent CLI or GitHub, run `keelbox ssh acme`, then `claude auth logout`, `codex logout` or `gh auth logout`.

@@ -40,7 +40,7 @@ Where the box runs and how keelbox reaches it.
 | `target.ssh.identity_file` | path | none | The private key for ssh. Unset: your ssh agent and default keys. |
 | `target.ssh.known_hosts` | path | `~/.config/keelbox/known_hosts` | keelbox's own known_hosts, checked strictly. `~/.ssh/known_hosts` is not read. |
 | `target.ssh.tailnet_host` | string | none | Where to reach the box on the tailnet: `host` or `host:port`. Unset: the Tailscale IPv4 the box reports. Commands try it first, then the public address, and it inherits the public address's pinned host keys. Needs `access.tailscale`. |
-| `target.ssh.host_key` | string | none | `SHA256:` and 43 base64 characters, as `ssh-keygen -l` prints. keelbox pins only the offered key with this fingerprint. Unset: keelbox shows the fingerprints and asks, and refuses without a terminal. |
+| `target.ssh.host_key` | string | none | `SHA256:` and 43 base64 characters, as `ssh-keygen -l` prints. keelbox pins only the offered key with this fingerprint. Unset: at a terminal keelbox pins a key your `known_hosts` or your tailnet vouches for, or shows the fingerprint and asks; without one it refuses. |
 | `target.hetzner.server_type` | string | none | Required for `hetzner`. A server type such as `cpx22`; the architecture follows it. Editing it does not change an existing server: [resize](../guides/resize-park-resume.md) does, and rewrites this value. |
 | `target.hetzner.location` | string | none | Required for `hetzner`. A location such as `fsn1`. |
 | `target.hetzner.image` | string | `ubuntu-24.04` | A Hetzner system image for the type's architecture. `ubuntu-26.04` also works. |

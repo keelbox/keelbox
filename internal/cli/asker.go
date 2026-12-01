@@ -76,19 +76,36 @@ func confirm(in io.Reader, out io.Writer, question string) bool {
 }
 
 // confirmHostKeys is the question at the first connection to a server
-// whose host keys nobody gave keelbox: the keys in a card, where to
-// compare them, and a yes or no, No by default.
+// whose host key nothing the user trusts vouches for: the key in a card,
+// the command that prints the same fingerprint on the server, and a yes or
+// no, No by default.
 func confirmHostKeys(p *prompt.Prompter, out io.Writer, host string, offered []provider.HostKey) bool {
 	st := p.Style()
 	var rows []ui.Line
 	for _, k := range offered {
 		rows = append(rows, ui.Row(k.Type, k.Fingerprint()))
 	}
-	rows = append(rows, ui.Blank(), ui.Text(st.Dim("Compare with the provider's console, or with what this prints on the server:")),
-		ui.Text(st.Cmd(ui.Unbroken("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"))))
+	this, them := "this fingerprint", "it"
+	if len(offered) > 1 {
+		this, them = "one of these fingerprints", "them"
+	}
+	rows = append(rows, ui.Blank(),
+		ui.Text(st.Dim(fmt.Sprintf("To check this is your server, run this on the server itself (at its console, or in a shell you already trust). It should print %s:", this))),
+		ui.Text(st.Cmd(ui.Unbroken("ssh-keygen -lf "+hostKeyFile(offered[0].Type)))))
 	fmt.Fprint(out, st.Card(ui.Card{Title: "First connection to " + host, Lines: rows}))
-	ok, _ := p.Confirm("Trust and pin these host keys?", false)
+	ok, _ := p.Confirm("Does it match? Trust "+them+" from now on?", false)
 	return ok
+}
+
+// hostKeyFile is where the server keeps its public key of type t.
+func hostKeyFile(t string) string {
+	switch {
+	case t == "ssh-rsa":
+		return "/etc/ssh/ssh_host_rsa_key.pub"
+	case strings.HasPrefix(t, "ecdsa-"):
+		return "/etc/ssh/ssh_host_ecdsa_key.pub"
+	}
+	return "/etc/ssh/ssh_host_ed25519_key.pub"
 }
 
 // noPrompt asks nothing: every question fails for want of a terminal. For

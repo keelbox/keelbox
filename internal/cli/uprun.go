@@ -393,17 +393,20 @@ func (realRunner) inspect(ctx context.Context, cfg *config.Config, user string, 
 		}
 		return parseProbe(string(b)), nil
 	}
+	s := sshTarget(cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, options{sshUser: user, style: errStyle(out)}, out, out)
+	// Whether anything answers comes first: ssh-keyscan's own failure says
+	// nothing about why. Where the ssh config sends the connection through
+	// a jump host, ssh fetches the key and says why itself.
+	if err := sshAnswers(ctx, addr{s.Host, s.Port}); err != nil {
+		return machineFacts{}, sshProblem(err, s.User, s.Host, s.Port)
+	}
+	// No time limit here: the user may be reading the fingerprint. ssh and
+	// ssh-keyscan give up on a host that does not answer by themselves.
+	if err := s.TrustHost(ctx); err != nil {
+		return machineFacts{}, sshProblem(err, s.User, s.Host, s.Port)
+	}
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	s := sshTarget(cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, options{sshUser: user}, out, out)
-	// Whether anything answers comes first: ssh-keyscan's own failure says
-	// nothing about why.
-	if err := dialable(cctx, addr{s.Host, s.Port}, 10*time.Second); err != nil {
-		return machineFacts{}, sshProblem(err, s.User, s.Host, s.Port)
-	}
-	if err := s.TrustHost(cctx); err != nil {
-		return machineFacts{}, sshProblem(err, s.User, s.Host, s.Port)
-	}
 	b, err := s.Output(cctx, "sh -c "+quoteSh(probeScript))
 	if err != nil {
 		if want := imageAccount(b); want != "" && want != s.User {
@@ -465,7 +468,10 @@ func sshProblem(err error, user, host string, port int) error {
 		dest = "-p " + fmt.Sprint(port) + " " + dest
 	}
 	var hostKey *provider.HostKeyError
+	var route *provider.RouteError
 	switch {
+	case errors.As(err, &route):
+		return err // the ssh config, not the server: it says what to give instead
 	case errors.As(err, &hostKey):
 		return err // about the server's key, not the user's: the caller says what to pass
 	case errors.Is(err, provider.ErrHostKeyUnconfirmed):

@@ -118,26 +118,81 @@ func (e *HostKeyError) Fingerprints() string { return fingerprints(e.Offered) }
 // TrustHost makes sure the host key is pinned before the first connection.
 // A key already in known_hosts is trusted (ssh then refuses a changed one).
 // Otherwise the offered keys are fetched and pinned only if one matches
-// target.ssh.host_key, or the user confirms the fingerprint at the prompt.
-// With neither, keelbox refuses: it never trusts a key silently.
+// target.ssh.host_key, or, where a terminal could ask (ConfirmKeys), the
+// user's own known_hosts already trusts it, the host is a machine of the
+// user's own on their tailnet, or the user confirms the fingerprint. With
+// none of these, keelbox refuses: it never trusts a key silently.
+//
+// The keys are fetched the way the user's ssh reaches the host: with
+// ssh-keyscan where ssh connects straight to it (at the tailnet address
+// checked, for a tailnet peer), and through ssh itself where the ssh
+// config sends it through a jump host or a command. A Host alias for
+// another address, or a HostKeyAlias, is refused: keelbox pins keys under
+// the address it was given, and ssh would look them up under another.
 func (s *SSH) TrustHost(ctx context.Context) error {
 	if s.IsKnown() {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(s.Port), s.Host).Output()
-	if err != nil {
-		return fmt.Errorf("ssh-keyscan %s: %w", s.Host, err)
+	r := RouteTo(ctx, s.User, s.Host, s.Port)
+	if !strings.EqualFold(r.Host, s.Host) || r.Alias != "" {
+		return &RouteError{Host: s.Host, To: r.Host, Alias: r.Alias}
 	}
-	keys, err := s.choose(ParseHostKeys(string(out)))
+	var offered []HostKey
+	peer := ""
+	if r.Direct(s.Host, s.Port) {
+		target := s.Host
+		if s.ConfirmKeys != nil && s.HostKey == "" {
+			if name, addr, ok := tailnetPeer(ctx, r); ok {
+				peer, target = name, addr
+			}
+		}
+		keys, err := keyscan(ctx, target, s.Port)
+		if err != nil {
+			return fmt.Errorf("ssh-keyscan %s: %w", s.Host, err)
+		}
+		offered = keys
+	} else {
+		keys, err := sshKeyFetch(ctx, s)
+		if err != nil {
+			return err
+		}
+		offered = keys
+	}
+	keys, err := s.choose(ctx, r, peer, offered)
 	if err != nil {
 		return err
 	}
 	return s.Pin(keys)
 }
 
+// keyscan fetches the keys a host offers with ssh-keyscan. Tests replace
+// it.
+var keyscan = func(ctx context.Context, host string, port int) ([]HostKey, error) {
+	out, err := exec.CommandContext(ctx, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(firstPort(port)), host).Output()
+	if err != nil {
+		return nil, err
+	}
+	return ParseHostKeys(string(out)), nil
+}
+
+// RouteError is a host the user's ssh config names as an alias for
+// another address, or gives a HostKeyAlias.
+type RouteError struct {
+	Host, To, Alias string
+}
+
+func (e *RouteError) Error() string {
+	if e.Alias != "" {
+		return fmt.Sprintf("your ssh config gives %s a HostKeyAlias (%s), which keelbox does not use: it pins host keys under the address it is given. Remove the HostKeyAlias for %s, or give keelbox another name for the server", e.Host, e.Alias, e.Host)
+	}
+	return fmt.Sprintf("%s is a Host in your ssh config for %s, and keelbox pins host keys under the address it is given. Give it the address instead: keelbox up --host %s, or target.ssh.host: %s in the box's config. A ProxyJump for that address still applies", e.Host, e.To, e.To, e.To)
+}
+
 // choose decides which offered keys to pin: the one matching the configured
-// fingerprint, or all of them once the user confirms at the prompt.
-func (s *SSH) choose(offered []HostKey) ([]HostKey, error) {
+// fingerprint; or, where a terminal could ask, those something the user
+// already trusts vouches for (their known_hosts, or peer: the tailnet
+// machine the keys were fetched from), or else the ones the user confirms.
+func (s *SSH) choose(ctx context.Context, r Route, peer string, offered []HostKey) ([]HostKey, error) {
 	if len(offered) == 0 {
 		return nil, fmt.Errorf("%s offered no SSH host keys", s.Host)
 	}
@@ -154,10 +209,38 @@ func (s *SSH) choose(offered []HostKey) ([]HostKey, error) {
 		return nil, &HostKeyError{Host: s.Host, Offered: offered,
 			msg: fmt.Sprintf("%s is not in %s and no terminal is attached to confirm its host key; set target.ssh.host_key to one of: %s", s.Host, s.knownHosts(), fingerprints(offered))}
 	}
-	if !s.ConfirmKeys(s.Host, offered) {
+	if keys := knownToUser(ctx, r, offered); len(keys) > 0 {
+		s.vouched(keys, "the key your ssh already trusts for "+s.Host)
+		return keys, nil
+	}
+	if peer != "" {
+		keys := Preferred(offered)
+		s.vouched(keys, peer+" is a machine of yours on your tailnet, which Tailscale authenticates")
+		return keys, nil
+	}
+	keys := Preferred(offered)
+	if !s.ConfirmKeys(s.Host, keys) {
 		return nil, ErrHostKeyUnconfirmed
 	}
-	return offered, nil
+	return keys, nil
+}
+
+func (s *SSH) vouched(keys []HostKey, why string) {
+	if s.Vouched != nil {
+		s.Vouched(s.Host, keys, why)
+	}
+}
+
+// Preferred is the one key to show and pin of those a host offers: its
+// ed25519 key, which ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+// prints on the host and ssh prefers; all of them when it has none.
+func Preferred(offered []HostKey) []HostKey {
+	for _, k := range offered {
+		if k.Type == "ssh-ed25519" {
+			return []HostKey{k}
+		}
+	}
+	return offered
 }
 
 func fingerprints(keys []HostKey) string {

@@ -102,13 +102,18 @@ func TestCtrlCAtAQuestionSaysNothingChangedOnce(t *testing.T) {
 	stopSaid.Store(false)
 }
 
-// The question at the first connection to a server shows its host keys in
-// a card, a key a row, with the command that prints them on the server,
-// and asks through the prompt package, No by default.
+// The question at the first connection to a server shows the key it is
+// asked about (the ed25519 one, of the three a server offers) in a card,
+// with the command that prints the same fingerprint on the server, and
+// asks through the prompt package, No by default.
 func TestHostKeyQuestionIsACard(t *testing.T) {
-	keys := provider.ParseHostKeys(offeredHostKeys)
-	if len(keys) != 3 || !strings.HasPrefix(keys[2].Fingerprint(), "SHA256:") {
-		t.Fatalf("test host keys: %v", keys)
+	all := provider.ParseHostKeys(offeredHostKeys)
+	if len(all) != 3 || !strings.HasPrefix(all[2].Fingerprint(), "SHA256:") {
+		t.Fatalf("test host keys: %v", all)
+	}
+	keys := provider.Preferred(all)
+	if len(keys) != 1 || keys[0] != all[2] {
+		t.Fatalf("preferred: %v", keys)
 	}
 	for name, c := range map[string]struct {
 		input string
@@ -119,14 +124,17 @@ func TestHostKeyQuestionIsACard(t *testing.T) {
 		if got := confirmHostKeys(p, &out, "203.0.113.7", keys); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
-		wantAll(t, name, out.String(), "First connection to 203.0.113.7:\n", "  ssh-rsa              "+keys[0].Fingerprint()+"\n", "  ssh-ed25519          "+keys[2].Fingerprint()+"\n",
-			"ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n", "Trust and pin these host keys? [y/N] ")
+		wantAll(t, name, out.String(), "First connection to 203.0.113.7:\n", "  ssh-ed25519  "+keys[0].Fingerprint()+"\n",
+			"It should print this fingerprint:", "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n", "Does it match? Trust it from now on? [y/N] ")
+		if strings.Contains(out.String(), "ssh-rsa") {
+			t.Errorf("%s: a key it was not asked about:\n%s", name, out.String())
+		}
 	}
 	for _, w := range []int{60, 80, 100, 120} {
 		var out bytes.Buffer
 		st := ui.Style{Live: true, UTF8: true, Width: w}
 		confirmHostKeys(prompt.New(strings.NewReader("\n"), &out, true).WithStyle(st), &out, "203.0.113.7", keys)
-		if !strings.Contains(out.String(), "╭─ First connection to 203.0.113.7 ") || !strings.Contains(out.String(), keys[2].Fingerprint()) {
+		if !strings.Contains(out.String(), "╭─ First connection to 203.0.113.7 ") || !strings.Contains(out.String(), keys[0].Fingerprint()) {
 			t.Errorf("%d: no card, or the fingerprint is broken:\n%s", w, out.String())
 		}
 		for _, l := range strings.Split(out.String(), "\n") {
