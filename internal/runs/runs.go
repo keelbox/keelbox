@@ -60,6 +60,10 @@ const (
 	KindOut        = "out"         // a line of output: Text
 	KindErr        = "err"         // a line of error output: Text
 	KindEnd        = "end"         // the result: Result, Code, Steps, Changed, Failed, Seconds, Error
+	// KindKeep names the packages installed for the agent that the config
+	// does not list (Packages), for the follower to offer to add. It is
+	// not a line: a follower that does not know it shows nothing.
+	KindKeep = "keep"
 )
 
 // Results of a run, as the logbook records an apply.
@@ -91,6 +95,8 @@ type Record struct {
 	Code    int       `json:"code,omitempty"`
 	Seconds float64   `json:"seconds,omitempty"`
 	Error   string    `json:"error,omitempty"`
+	// Packages are a keep record's package names.
+	Packages []string `json:"packages,omitempty"`
 }
 
 // Line is the record as apply's own log writes it, and whether it belongs
@@ -207,6 +213,15 @@ func newLog(x system.Executor, id string, modules []string) *Log {
 // ID is the run's id.
 func (l *Log) ID() string { return l.id }
 
+// Keep writes the keep record: the packages installed for the agent that
+// the config does not list. It is written by the apply itself, never
+// parsed from its output, so nothing the agent prints can make one.
+func (l *Log) Keep(pkgs []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.write(Record{Time: l.Now().UTC(), Kind: KindKeep, Packages: pkgs})
+}
+
 // Stdout is a writer for apply's output: module and step lines become
 // their records, other lines out records.
 func (l *Log) Stdout() io.Writer { return lineWriter{l, false} }
@@ -320,12 +335,12 @@ func (l *Log) Ended() bool {
 }
 
 // write appends one record. Text is escaped and cut to MaxText; past
-// MaxBytes only tallies and the result are written.
+// MaxBytes only tallies, the keep record and the result are written.
 func (l *Log) write(r Record) error {
 	r.Text = clip(plain.Text(r.Text))
 	r.Detail = clip(plain.Text(r.Detail))
 	r.Error = clip(plain.Text(r.Error))
-	small := r.Kind == KindStart || r.Kind == KindModuleDone || r.Kind == KindEnd
+	small := r.Kind == KindStart || r.Kind == KindModuleDone || r.Kind == KindEnd || r.Kind == KindKeep
 	if l.full && !small {
 		return nil
 	}

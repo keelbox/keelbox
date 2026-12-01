@@ -32,6 +32,13 @@ func terminalPrompt(ctx context.Context, out io.Writer, st ui.Style) *prompt.Pro
 	return prompt.Terminal(os.Stdin, out).WithStyle(st).OnInterrupt(ctx.Done()).OnStop(func() { stoppedAtQuestion.Store(true) })
 }
 
+// endPrompt asks a question at the end of a command whose work is done,
+// such as an apply: Ctrl-C ends the question with no answer, and the
+// command keeps its exit code instead of saying nothing changed.
+func endPrompt(ctx context.Context, out io.Writer, st ui.Style) *prompt.Prompter {
+	return prompt.Terminal(os.Stdin, out).WithStyle(st).OnInterrupt(ctx.Done())
+}
+
 // followPrompt asks what to do with a run that carries on on the box. Its
 // question is asked at a Ctrl-C, and the follower ends it at the next one:
 // stopping there changes what happens to the run, so it is not a stop

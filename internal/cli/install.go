@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -21,7 +22,9 @@ import (
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/runlock"
+	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // What users.agent.permissions adds to the command line
@@ -592,16 +595,35 @@ func installRows(ctx context.Context, e *engine.Env, out io.Writer) {
 	}
 }
 
+// runLog is the log of the run this process is, when it was started from
+// another computer (detachedRun), whose follower there reads it.
+var runLog atomic.Pointer[runs.Log]
+
 // applyPackagesNote says once, after an apply, which packages installed
-// for the agent the config does not name, with the YAML that keeps them.
+// for the agent the config does not name. In a run it writes them as a
+// keep record, and the follower, on the computer that holds the config,
+// offers to add them (keepPackages); otherwise it prints the YAML that
+// keeps them.
 func applyPackagesNote(ctx context.Context, e *engine.Env, out io.Writer) {
 	_, unlisted := unlistedPackages(ctx, e)
 	if len(unlisted) == 0 || installs.Told(e.X, unlisted) {
 		return
 	}
-	fmt.Fprintf(out, "Installed for the agent and not in host.packages: %s. A box rebuilt from the config would not have them; to keep them, %s's config should read:\n",
-		strings.Join(unlisted, ", "), e.Cfg.Box)
+	if l := runLog.Load(); l != nil {
+		if err := l.Keep(unlisted); err == nil {
+			return
+		}
+	}
+	packagesNote(out, ui.Style{}, e.Cfg, unlisted)
+	fmt.Fprintf(out, "To keep them, %s's config should read:\n", e.Cfg.Box)
 	fmt.Fprint(out, packagesHint(e.Cfg, unlisted, "    "))
+}
+
+// packagesNote says which packages installed for the agent the config
+// does not name, and why that matters.
+func packagesNote(out io.Writer, st ui.Style, cfg *config.Config, unlisted []string) {
+	say(out, st, st.Bang(), fmt.Sprintf("the agent installed %s that %s's config does not list: %s. A box rebuilt from the config would not have them unless host.packages lists them.",
+		plural(len(unlisted), "package", "packages"), cfg.Box, strings.Join(unlisted, ", ")))
 }
 
 // requestsNote is what this computer last heard from a box about the

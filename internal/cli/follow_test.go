@@ -232,6 +232,23 @@ func TestFollowShowsARunAsAnAttachedApply(t *testing.T) {
 	}
 }
 
+// A keep record is not shown; the follower keeps its packages for the
+// question after the run.
+func TestFollowKeepsTheKeepRecord(t *testing.T) {
+	b := newFakeRunBox()
+	tf := newTestFollower(t, b, "", false)
+	b.start()
+	done := runFollow(tf.f)
+	b.add(runs.Record{Kind: runs.KindKeep, Packages: []string{"libgbm1", "libxrandr2"}})
+	b.finish()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d\n%s", code, tf.errOut)
+	}
+	if strings.Contains(tf.out.String(), "libgbm1") || strings.Join(tf.f.keep, " ") != "libgbm1 libxrandr2" {
+		t.Errorf("keep %q, output:\n%s", tf.f.keep, tf.out)
+	}
+}
+
 func TestCtrlCWithoutATerminalLeavesTheRunGoing(t *testing.T) {
 	b := newFakeRunBox()
 	tf := newTestFollower(t, b, "", false)

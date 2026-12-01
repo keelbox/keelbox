@@ -136,6 +136,7 @@ func detachedRun(ctx context.Context, id string, cfg *config.Config, o options, 
 		fail(stderr, err)
 		return 1
 	}
+	runLog.Store(l)
 	defer func() {
 		_ = x.Remove(runConfig(id))
 		provider.RemoveStagedSecrets()

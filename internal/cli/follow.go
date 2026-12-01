@@ -89,6 +89,9 @@ type follower struct {
 	// sig delivers Ctrl-C (and SIGTERM) while following.
 	sig  chan os.Signal
 	skew time.Duration // this machine's clock minus the box's
+	// keep is what the last run followed to its end named in a keep
+	// record: packages for host.packages (keepPackages).
+	keep []string
 }
 
 func newFollower(s *provider.SSH, cfg *config.Config, o options, stdout, stderr io.Writer) *follower {
@@ -139,6 +142,21 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 		return exitCode(sshFailure(ctx, err, cfg, s, o, "apply"), stderr)
 	}
 	f := newFollower(s, cfg, o, stdout, stderr)
+	defer func() {
+		if len(f.keep) == 0 {
+			return
+		}
+		// Asked where the follower asks: on stderr when stdout is a file.
+		var p *prompt.Prompter
+		out := stdout
+		if f.term != nil {
+			if !prompt.IsTerminal(os.Stdout) {
+				out = os.Stderr
+			}
+			p = endPrompt(ctx, out, o.style)
+		}
+		keepPackages(cfg, o.configFile, f.keep, o.style, p, out)
+	}()
 	if code, done := f.rejoin(ctx, true); done {
 		return code
 	}
@@ -205,6 +223,11 @@ func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bo
 	recs, _ := runs.Parse(buf.Bytes())
 	sum := runs.Summarise(recs)
 	forgetRunNote(f.cfg.Box)
+	for _, r := range recs {
+		if r.Kind == runs.KindKeep {
+			f.keep = r.Packages // offered now: the box has marked them told
+		}
+	}
 	now := time.Now().Add(-f.skew)
 	if sum.Done {
 		w := f.stdout
@@ -282,6 +305,7 @@ func (f *follower) follow(ctx context.Context, id string) int {
 		if end := v.ended(); end != nil {
 			v.close()
 			forgetRunNote(f.cfg.Box)
+			f.keep = v.kept()
 			return end.Code
 		}
 		// The stream ended before the run's end record: ask the box how
@@ -411,6 +435,7 @@ type runView struct {
 	mu   sync.Mutex
 	recs []runs.Record
 	end  *runs.Record
+	keep []string // a keep record's packages
 	out  io.Writer
 	err  io.Writer
 	p    *ui.Progress
@@ -445,6 +470,9 @@ func (v *runView) take(r runs.Record) {
 		rc := r
 		v.end = &rc
 	}
+	if r.Kind == runs.KindKeep {
+		v.keep = r.Packages
+	}
 	line, stderr, ok := r.Line()
 	switch {
 	case !ok:
@@ -455,6 +483,13 @@ func (v *runView) take(r runs.Record) {
 	default:
 		fmt.Fprintln(v.out, line)
 	}
+}
+
+// kept is the packages a keep record named.
+func (v *runView) kept() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.keep
 }
 
 func (v *runView) ended() *runs.Record {

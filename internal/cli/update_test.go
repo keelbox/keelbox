@@ -75,7 +75,7 @@ func TestUpdateAppliesWhenThereIsNothingNewer(t *testing.T) {
 	w := &updateWorld{have: "v0.1.2", latest: "v0.1.2", exe: "/home/sam/.local/bin/keelbox"}
 	w.install(t)
 	code, out, _ := w.run(t, options{}, "acme")
-	if code != 0 || w.replaced || w.ran != nil || w.applied != 1 || out != "keelbox v0.1.2 here is the current release. Applying it to acme.\n" {
+	if code != 0 || w.replaced || w.ran != nil || w.applied != 1 || out != "This keelbox is v0.1.2, the current release. Applying it to acme.\n" {
 		t.Errorf("current: code %d, replaced %v, ran %v, applied %d: %q", code, w.replaced, w.ran, w.applied, out)
 	}
 	// An older release on the channel is not installed without the flag.
