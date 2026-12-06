@@ -1,9 +1,12 @@
-# Pull request hygiene. pull_request_target so it also works for forks; it
-# never checks out or runs the pull request's code.
+# Pull request hygiene. pull_request, not pull_request_target: GitHub blocks
+# pull_request_target on public repositories by default since 2 December 2026,
+# and the title check needs only a read-only token. Fork and Dependabot pull
+# requests get a read-only token, so they skip the labels; the maintainer
+# labels those by hand.
 name: pull-request
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions: {}
@@ -38,6 +41,7 @@ jobs:
             revert
 
   labels:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:

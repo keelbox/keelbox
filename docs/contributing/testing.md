@@ -283,5 +283,5 @@ Everything the provider does is also tested without Google Cloud: `internal/prov
 ## CI
 
 - `ci.yml`, every push and pull request: `make check`, and the installer smoke test on Linux (macOS when installer or release code changes).
-- `pull-request.yml`: the title is a Conventional Commit; area labels.
+- `pull-request.yml`: the title is a Conventional Commit; area labels, except on fork and Dependabot pull requests.
 - `e2e.yml`, on demand: `make e2e` on a hosted runner against the newest Claude Code and Codex.
