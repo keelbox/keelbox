@@ -259,6 +259,12 @@ func cloudResize(ctx context.Context, cl cloud, cfg *config.Config, o options, p
 	if !keepsHostKeys(ctx, cl, cfg, public, "resize", ref, stderr) {
 		return 1
 	}
+	if busy, err := snapshotUnderWay(ctx, cl, cfg, "resize", ref, stderr); err != nil {
+		fmt.Fprintln(stderr, "keelbox:", err)
+		return 1
+	} else if busy {
+		return 1
+	}
 	if !o.yes {
 		if !p.Interactive() {
 			fmt.Fprintf(stderr, "keelbox: resize asks first, because the box restarts; %s\n",
@@ -271,8 +277,12 @@ func cloudResize(ctx context.Context, cl cloud, cfg *config.Config, o options, p
 			ui.Row("to", to.name+": "+billed(st, to.phrase(withDisk))),
 		}
 		rows = append(rows, priceChange(from, to, "now")...)
+		happens := fmt.Sprintf("%s restarts: running sessions, agents, dev servers and containers stop. It is typically back in %s", box, cl.typical().resize)
+		if _, ok := cl.(snapshotResizer); ok {
+			happens += ", for a box with little on its disk: keelbox first saves the disk as a snapshot. " + snapshotLimit(cl, srv, box, from.name)
+		}
 		rows = append(rows,
-			ui.Row("what happens", fmt.Sprintf("%s restarts: running sessions, agents, dev servers and containers stop. It is back in %s, typically", box, cl.typical().resize)),
+			ui.Row("what happens", happens),
 			ui.Row("what stays", amounts(stays)))
 		if warning != "" {
 			rows = append(rows, ui.Row(st.Warn("warning"), warning))
@@ -308,7 +318,15 @@ func cloudResize(ctx context.Context, cl cloud, cfg *config.Config, o options, p
 	v.finished("Shut "+box+" down", "")
 	v.begin(fmt.Sprintf("Changing %s from %s to %s", srv.ref, from.name, to.name), "")
 	v.say("%s is off; changing it from %s to %s", srv.ref, from.name, to.name)
-	resized, err := cl.resize(ctx, srv, to.name, v.note)
+	rctx := ctx
+	if _, ok := cl.(snapshotResizer); ok {
+		// Ctrl-C ends the wait for the snapshot the resize takes first, as
+		// at park; the cloud ignores it once the snapshot is complete.
+		rctx = outer
+		setInterruptNote("ending the wait for the snapshot, if it is not complete, and starting " + srv.ref + " again as " + from.name + "; a second Ctrl-C stops at once")
+	}
+	resized, err := cl.resize(rctx, srv, to.name, v.note)
+	setInterruptNote(stepNote)
 	if err != nil {
 		v.failed()
 		fmt.Fprintln(stderr, "keelbox: the size was not changed:", err)
@@ -322,6 +340,14 @@ func cloudResize(ctx context.Context, cl cloud, cfg *config.Config, o options, p
 		var refused *cloudRefusal
 		if errors.As(err, &refused) {
 			return startAgain(ctx, cl, srv, box, from.name, ref, "Try another size, or "+to.name+" again later: keelbox resize "+ref, v, stderr)
+		}
+		// A snapshot the cloud is still making and will not delete yet: no
+		// park replaces a resize's snapshot, so the command that deletes it
+		// is given.
+		var kept *errSnapshotLeft
+		if errors.As(err, &kept) {
+			fmt.Fprintf(stderr, "keelbox: %s stays, billed from when the cloud completes it until it is deleted. Delete it once it is complete: %s\n", capitalFirst(kept.ref), kept.fix)
+			return startAgain(ctx, cl, srv, box, from.name, ref, fmt.Sprintf("Once %s is complete, try again: keelbox resize %s", kept.ref, ref), v, stderr)
 		}
 		return startAgain(ctx, cl, srv, box, from.name, ref, "", v, stderr)
 	}

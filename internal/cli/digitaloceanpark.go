@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/provider/digitalocean"
 )
@@ -60,6 +61,11 @@ func (d *doCloud) resize(ctx context.Context, srv *cloudServer, size string, _ f
 // resume about two and a half.
 func (d *doCloud) typical() cloudTimes {
 	return cloudTimes{resize: "2 to 3 minutes", park: "2 minutes", resume: "2 to 3 minutes"}
+}
+
+func (d *doCloud) snapshotWait(srv *cloudServer) (time.Duration, int) {
+	gb := srv.raw.(*digitalocean.Droplet).Disk
+	return digitalocean.SnapshotWait(gb), gb
 }
 
 // parkCost has the Droplet's price from the API and, for the snapshot,

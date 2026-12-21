@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/provider/aws"
@@ -64,6 +65,11 @@ func (a *awsCloud) stop(ctx context.Context, srv *cloudServer, logf func(string,
 func (a *awsCloud) start(ctx context.Context, srv *cloudServer) (*cloudServer, error) {
 	in, err := aws.Start(ctx, a.cl, a.cfg.Box, srv.raw.(*aws.Instance))
 	if err != nil {
+		// A snapshot wait can outlast the AWS CLI's sign-in: say how to
+		// sign in again.
+		if _, ierr := a.cl.Identity(ctx); errors.Is(ierr, aws.ErrNotSignedIn) {
+			return nil, ierr
+		}
 		return nil, err
 	}
 	return a.server(in), nil
@@ -79,7 +85,7 @@ func (a *awsCloud) resize(ctx context.Context, srv *cloudServer, size string, lo
 		return nil, &errLeftParked{parked: a.parkedSnapshot(left.Snapshot), cause: left.Cause}
 	}
 	if err != nil {
-		return nil, err
+		return nil, unfinished(err)
 	}
 	return a.server(in), nil
 }
@@ -90,6 +96,45 @@ func (a *awsCloud) resize(ctx context.Context, srv *cloudServer, size string, lo
 func (a *awsCloud) typical() cloudTimes {
 	return cloudTimes{resize: "about 9 minutes", park: "2 minutes", resume: "1 to 2 minutes"}
 }
+
+func (a *awsCloud) snapshotWait(srv *cloudServer) (time.Duration, int) {
+	gb := srv.raw.(*aws.Instance).DiskGB()
+	return aws.SnapshotWait(gb), gb
+}
+
+// unfinished is err, or an *errSnapshotLeft for a snapshot Lightsail was
+// still making when keelbox stopped waiting for it.
+func unfinished(err error) error {
+	var left *aws.Unfinished
+	if !errors.As(err, &left) {
+		return err
+	}
+	why := err.Error()
+	if errors.Is(err, context.Canceled) {
+		why = "the wait was interrupted; Lightsail deletes no snapshot before it is complete"
+	}
+	return &errSnapshotLeft{ref: "snapshot " + left.Name, fix: left.Fix, why: why, cause: err}
+}
+
+func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
+	all := a.listed
+	a.listed = nil
+	if all == nil {
+		var err error
+		if all, err = a.cl.Snapshots(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var out []pendingSnapshot
+	for _, s := range aws.PendingIn(all, a.cfg.Box) {
+		out = append(out, pendingSnapshot{ref: "snapshot " + s.Name, check: a.cl.SnapshotStateCommand(s.Name)})
+	}
+	return out, nil
+}
+
+// resizesBySnapshot marks Lightsail's resize, which saves the disk as a
+// snapshot first.
+func (a *awsCloud) resizesBySnapshot() {}
 
 // parkCost has the instance's price from the Lightsail API and none for
 // the snapshot, which the API does not report. A price that cannot be read
@@ -124,7 +169,7 @@ func (a *awsCloud) parkedSnapshot(s *aws.Snapshot) *cloudParked {
 func (a *awsCloud) snapshot(ctx context.Context, srv *cloudServer, _ func(string, ...any)) (*cloudParked, error) {
 	s, err := aws.ParkSnapshot(ctx, a.cl, a.cfg, srv.raw.(*aws.Instance))
 	if err != nil {
-		return nil, err
+		return nil, unfinished(err)
 	}
 	return a.parkedSnapshot(s), nil
 }
@@ -138,11 +183,12 @@ func (a *awsCloud) release(ctx context.Context, srv *cloudServer, logf func(stri
 }
 
 func (a *awsCloud) parked(ctx context.Context) (*cloudParked, error) {
-	s, err := aws.Parked(ctx, a.cl, a.cfg.Box)
+	all, err := a.cl.Snapshots(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return a.parkedSnapshot(s), nil
+	a.listed = all
+	return a.parkedSnapshot(aws.ParkedIn(all, a.cfg.Box)), nil
 }
 
 func (a *awsCloud) restore(ctx context.Context, p *cloudParked, logf func(string, ...any)) (*cloudServer, error) {

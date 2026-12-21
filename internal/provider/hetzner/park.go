@@ -28,10 +28,34 @@ var (
 	// stopTimeout is how long a server gets to shut down by itself before
 	// its power is cut. systemd gives each unit 90 seconds to stop.
 	stopTimeout = 5 * time.Minute
-	// snapshotTimeout bounds one snapshot. An 80 GB disk with a few GB used
-	// takes under a minute; a full one several.
-	snapshotTimeout = 45 * time.Minute
+	// snapshotWait bounds one snapshot of a disk of that size, from the
+	// call that starts it until Hetzner reports it available. An 80 GB disk
+	// with a few GB used takes under a minute; a full one several.
+	snapshotWait = func(diskGB int) time.Duration { return provider.SnapshotWait(45*time.Minute, diskGB) }
+	// lockWait bounds the retries of a call Hetzner answers with locked.
+	lockWait = 10 * time.Minute
 )
+
+// unlocked makes call again while Hetzner answers locked, which it does
+// while another action runs on the resource, for up to lockWait. Live, a
+// poweron and deleting the image were both taken at once while create_image
+// ran (ADR 0101); this covers a lock that was not seen.
+func unlocked(ctx context.Context, call func() error) error {
+	end := time.Now().Add(lockWait)
+	for {
+		err := call()
+		if !apiErr(err, "locked", 0) || time.Now().After(end) {
+			return err
+		}
+		if err := sleep(ctx, pollEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// SnapshotWait is how long park waits for Hetzner to report a snapshot of
+// a disk of diskGB available before it gives it up.
+func SnapshotWait(diskGB int) time.Duration { return snapshotWait(diskGB) }
 
 func sleep(ctx context.Context, d time.Duration) error {
 	select {
@@ -119,7 +143,11 @@ func Start(ctx context.Context, cl *Client, box string, s *Server) (*Server, err
 		return nil, err
 	}
 	if cur.Status != "running" {
-		act, err := cl.PowerOn(ctx, s.ID)
+		var act *Action
+		err := unlocked(ctx, func() (err error) {
+			act, err = cl.PowerOn(ctx, s.ID)
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -252,28 +280,49 @@ func Snapshot(ctx context.Context, cl *Client, c *config.Config, s *Server) (*Im
 	// From here an unfinished snapshot exists: on any failure it is deleted,
 	// also when ctx was cancelled.
 	fail := func(err error) (*Image, error) {
-		if derr := cl.DeleteImage(context.WithoutCancel(ctx), img.ID); derr != nil && !apiErr(derr, "", 404) {
+		dctx := context.WithoutCancel(ctx)
+		derr := unlocked(dctx, func() error { return cl.DeleteImage(dctx, img.ID) })
+		if derr != nil && !apiErr(derr, "", 404) {
 			return nil, fmt.Errorf("%w (and the unfinished snapshot %d could not be deleted: %v; delete it in the Hetzner Console, Snapshots)", err, img.ID, derr)
 		}
 		return nil, err
 	}
-	if err := cl.WaitAction(ctx, act.ID, pollEvery); err != nil {
+	// One bound for the action and the image: the action alone used to be
+	// waited for without one.
+	limit := snapshotWait(cur.DiskGB())
+	deadline := time.Now().Add(limit)
+	late := func(status string) error {
+		return fmt.Errorf("snapshot %d is still %s after %s, %s", img.ID, status, provider.Span(limit), provider.LongestFor(cur.DiskGB()))
+	}
+	actx, cancel := context.WithDeadline(ctx, deadline)
+	err = cl.WaitAction(actx, act.ID, pollEvery)
+	cancel()
+	switch {
+	case err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		return fail(late("being made"))
+	case err != nil:
 		return fail(fmt.Errorf("snapshot %d: %w", img.ID, err))
 	}
-	deadline := time.Now().Add(snapshotTimeout)
+	var reads provider.Reads
 	for {
 		got, err := cl.Image(ctx, img.ID)
-		if err != nil {
+		switch {
+		case reads.Ends(ctx, err):
 			return fail(fmt.Errorf("snapshot %d: %w", img.ID, err))
-		}
-		if got.Status == "available" {
+		case err != nil:
+			// Tried again: a wait can last hours.
+		case got.Status == "available":
 			if got.Type != "snapshot" || !provider.Parked(got.Labels, c.Box) {
 				return fail(fmt.Errorf("snapshot %d is not the parked snapshot keelbox asked for (type %s)", got.ID, got.Type))
 			}
 			return got, nil
 		}
 		if time.Now().After(deadline) {
-			return fail(fmt.Errorf("snapshot %d is still %s after %s", img.ID, got.Status, snapshotTimeout.Round(time.Second)))
+			status := "being made"
+			if got != nil {
+				status = got.Status
+			}
+			return fail(late(status))
 		}
 		if err := sleep(ctx, pollEvery); err != nil {
 			return fail(err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/provider/digitalocean/dotest"
 )
 
@@ -20,10 +21,10 @@ func parkedAccount(t *testing.T) (*Client, *dotest.CLI, *Droplet) {
 	if _, _, err := EnsureFirewall(context.Background(), cl, "acme", nil); err != nil {
 		t.Fatal(err)
 	}
-	oldStop, oldAction, oldSnap, oldSettle, oldFW := stopTimeout, actionTimeout, snapshotTimeout, settleTimeout, firewallTimeout
-	stopTimeout, actionTimeout, snapshotTimeout, settleTimeout, firewallTimeout = 20*time.Millisecond, time.Second, time.Second, 50*time.Millisecond, time.Second
+	oldStop, oldAction, oldSnap, oldSettle, oldFW := stopTimeout, actionTimeout, snapshotWait, settleTimeout, firewallTimeout
+	stopTimeout, actionTimeout, snapshotWait, settleTimeout, firewallTimeout = 20*time.Millisecond, time.Second, waitFor(time.Second), 50*time.Millisecond, time.Second
 	t.Cleanup(func() {
-		stopTimeout, actionTimeout, snapshotTimeout, settleTimeout, firewallTimeout = oldStop, oldAction, oldSnap, oldSettle, oldFW
+		stopTimeout, actionTimeout, snapshotWait, settleTimeout, firewallTimeout = oldStop, oldAction, oldSnap, oldSettle, oldFW
 	})
 	d, err := Find(context.Background(), cl, "acme")
 	if err != nil {
@@ -209,6 +210,17 @@ func TestSnapshotIsReturnedOnlyWhenAvailable(t *testing.T) {
 	}
 }
 
+// waitFor is a snapshotWait of d whatever the disk, and records the disk
+// it was asked about in asked.
+func waitFor(d time.Duration, asked ...*int) func(int) time.Duration {
+	return func(gb int) time.Duration {
+		for _, a := range asked {
+			*a = gb
+		}
+		return d
+	}
+}
+
 // Whatever stops a snapshot, no snapshot of that call is left and the
 // Droplet is as it was.
 func TestSnapshotFailureLeavesNothing(t *testing.T) {
@@ -216,10 +228,15 @@ func TestSnapshotFailureLeavesNothing(t *testing.T) {
 		name string
 		set  func(cli *dotest.CLI, cancel func())
 		want string
+		// not is what the error must not say.
+		not string
 	}{
-		{"the action fails", func(cli *dotest.CLI, _ func()) { cli.Errored["snapshot"] = true }, "the snapshot of Droplet"},
-		{"it takes too long", func(cli *dotest.CLI, _ func()) { cli.ActionPolls = 1 << 30; snapshotTimeout = 10 * time.Millisecond }, "is still in-progress after"},
-		{"a tag cannot be put on it", func(cli *dotest.CLI, _ func()) { cli.Fail["compute tag apply"] = "try again" }, "tag snapshot"},
+		{"the action fails", func(cli *dotest.CLI, _ func()) { cli.Errored["snapshot"] = true }, "the snapshot of Droplet", ""},
+		{"it takes too long", func(cli *dotest.CLI, _ func()) {
+			cli.ActionPolls = 1 << 30
+			snapshotWait = waitFor(10 * time.Millisecond)
+		}, "is still being made after 0 seconds, the longest keelbox waits for a disk of 80 GB", ""},
+		{"a tag cannot be put on it", func(cli *dotest.CLI, _ func()) { cli.Fail["compute tag apply"] = "try again" }, "tag snapshot", ""},
 		{"the wait is cancelled", func(cli *dotest.CLI, cancel func()) {
 			cli.ActionPolls = 1 << 30
 			cli.Hook = func(call string) {
@@ -227,15 +244,24 @@ func TestSnapshotFailureLeavesNothing(t *testing.T) {
 					cancel()
 				}
 			}
-		}, "context canceled"},
+		}, "context canceled", ""},
+		{"it is cancelled as the wait runs out", func(cli *dotest.CLI, cancel func()) {
+			cli.ActionPolls = 1 << 30
+			snapshotWait = waitFor(0)
+			cli.Hook = func(call string) {
+				if strings.HasPrefix(call, "compute tag apply") {
+					cancel()
+				}
+			}
+		}, "snapshot", "the longest keelbox waits"},
 		{"it is cancelled as it starts", func(cli *dotest.CLI, cancel func()) {
 			cli.Hook = func(call string) {
 				if strings.HasPrefix(call, "compute droplet-action snapshot") {
 					cancel()
 				}
 			}
-		}, "context canceled"},
-		{"the start is refused", func(cli *dotest.CLI, _ func()) { cli.Fail["compute droplet-action snapshot"] = "no capacity" }, "no capacity"},
+		}, "context canceled", ""},
+		{"the start is refused", func(cli *dotest.CLI, _ func()) { cli.Fail["compute droplet-action snapshot"] = "no capacity" }, "no capacity", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cl, cli, d := parkedAccount(t)
@@ -247,7 +273,7 @@ func TestSnapshotFailureLeavesNothing(t *testing.T) {
 			defer cancel()
 			tc.set(cli, cancel)
 			img, err := Snapshot(ctx, cl, boxConfig(t, ""), d)
-			if err == nil || img != nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || img != nil || !strings.Contains(err.Error(), tc.want) || (tc.not != "" && strings.Contains(err.Error(), tc.not)) {
 				t.Fatalf("snapshot: %+v %v", img, err)
 			}
 			// Only the snapshot that was there before is left, and the
@@ -262,6 +288,36 @@ func TestSnapshotFailureLeavesNothing(t *testing.T) {
 				t.Errorf("the unfinished snapshot was not deleted: %v", err)
 			}
 		})
+	}
+}
+
+// A wait can last hours: reads of the action that fail are tried again,
+// and only provider.ReadTries of them in a row end it.
+func TestActionReadsThatFailAreTriedAgain(t *testing.T) {
+	for _, fails := range []int{provider.ReadTries - 1, provider.ReadTries} {
+		cl, cli, d := parkedAccount(t)
+		ctx := context.Background()
+		if err := Stop(ctx, cl, "acme", d, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+		cli.ActionPolls = 2
+		failed := 0
+		cli.Hook = func(call string) {
+			if strings.HasPrefix(call, "compute droplet-action get") && failed < fails {
+				failed++
+				cli.Fail["compute droplet-action get"] = "429 Too Many Requests"
+				return
+			}
+			delete(cli.Fail, "compute droplet-action get")
+		}
+		img, err := Snapshot(ctx, cl, boxConfig(t, ""), d)
+		cli.Hook = nil
+		if fails < provider.ReadTries && (err != nil || img == nil) {
+			t.Errorf("%d failed reads: %+v, %v", fails, img, err)
+		}
+		if fails == provider.ReadTries && (err == nil || !strings.Contains(err.Error(), "Too Many Requests") || len(cli.Snapshots) != 0) {
+			t.Errorf("%d failed reads: %v, %d snapshot(s) left", fails, err, len(cli.Snapshots))
+		}
 	}
 }
 

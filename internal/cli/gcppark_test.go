@@ -153,7 +153,7 @@ func TestGCPParkThenResume(t *testing.T) {
 	if snap.Labels["keelbox"] != "true" || snap.Labels["keelbox-box"] != "acme" || snap.Labels["keelbox-parked"] != "true" {
 		t.Errorf("snapshot labels %v", snap.Labels)
 	}
-	wantAll(t, "park", out, "keelbox: shutting acme down\n", "keelbox: VM acme is off; saving its disk as a snapshot",
+	wantAll(t, "park", out, "keelbox: shutting acme down\n", "keelbox: VM acme is off; saving its disk (50 GB) as a snapshot, for up to 1 hour 20 minutes\n",
 		"keelbox: snapshot "+snap.Name+" is complete (1.3 GB stored of a 50 GB disk)\n",
 		"keelbox: deleted VM acme (europe-west3-a) and its disk\n", "keelbox: released address keelbox-acme (203.0.113.7)\n",
 		"\nacme is parked in ")
@@ -240,7 +240,7 @@ func TestGCPParkAsksFirst(t *testing.T) {
 	wantAll(t, "the question", flat(out), "Park acme: "+parkCardWords("VM acme (e2-medium, europe-west3-a)",
 		"the server's price, and those of its disk and its reserved address, which are given up with it. gcloud prints no prices; Google's are at https://cloud.google.com/compute/vm-instance-pricing",
 		"the snapshot, at Google's price per GB a month for what the disk holds. gcloud prints no price for it either; see https://cloud.google.com/compute/disks-image-pricing",
-		"2 to 3 minutes", "2 minutes", "203.0.113.7")+" Park acme? [y/N] Nothing changed.")
+		"2 to 3 minutes", "2 minutes", 50, "1 hour 20 minutes", "203.0.113.7", false)+" Park acme? [y/N] Nothing changed.")
 	if code, out := w.do(t, "park", options{}, nil); code != 2 || w.writes() != "" || !strings.Contains(out, "keelbox park acme --yes") {
 		t.Errorf("no terminal: exit %d, %q\n%s", code, w.writes(), out)
 	}
@@ -389,7 +389,7 @@ func TestGCPResizeAsks(t *testing.T) {
 		"Resize acme? [y/N] ", "Nothing changed.\n")
 	wantAll(t, "the go-ahead", flat(out),
 		"Resize acme from e2-medium to e2-standard-2: from e2-medium: 2 vCPU (shared), 4 GB to e2-standard-2: 2 vCPU, 8 GB "+
-			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is back in 2 to 3 minutes, typically "+
+			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is typically back in 2 to 3 minutes "+
 			"what stays its 50 GB disk, its address and everything on it "+
 			"change back keelbox resize acme --size e2-medium Resize acme? [y/N] Nothing changed.")
 	if strings.Contains(out, "costs") || strings.Contains(out, "saves") {

@@ -19,14 +19,25 @@ func parkedProject(t *testing.T) (*Client, *hetznertest.API, *Server) {
 	a.Servers = []map[string]any{hetznertest.Server(42, "acme", "203.0.113.7")}
 	a.Firewalls = []map[string]any{hetznertest.Firewall(7, "acme", 42)}
 	a.Keys = []hetznertest.Key{{ID: 7, Name: "laptop"}}
-	oldPoll, oldStop, oldSnap := pollEvery, stopTimeout, snapshotTimeout
-	pollEvery, stopTimeout, snapshotTimeout = time.Millisecond, 20*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { pollEvery, stopTimeout, snapshotTimeout = oldPoll, oldStop, oldSnap })
+	oldPoll, oldStop, oldSnap := pollEvery, stopTimeout, snapshotWait
+	pollEvery, stopTimeout, snapshotWait = time.Millisecond, 20*time.Millisecond, waitFor(50*time.Millisecond)
+	t.Cleanup(func() { pollEvery, stopTimeout, snapshotWait = oldPoll, oldStop, oldSnap })
 	s, err := Find(context.Background(), cl, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cl, a, s
+}
+
+// waitFor is a snapshotWait of d whatever the disk, and records the disk
+// it was asked about in asked.
+func waitFor(d time.Duration, asked ...*int) func(int) time.Duration {
+	return func(gb int) time.Duration {
+		for _, a := range asked {
+			*a = gb
+		}
+		return d
+	}
 }
 
 func called(a *hetznertest.API, call string) int {
@@ -148,6 +159,15 @@ func TestSnapshotIsReturnedOnlyWhenAvailable(t *testing.T) {
 		t.Fatalf("stuck snapshot: %v %v, %d image(s) left", img, err, len(a.Images))
 	}
 	a.SnapshotStatus = ""
+	// The action does not finish: the wait, worked out from the disk, ends
+	// it, and the unfinished snapshot is deleted.
+	asked := 0
+	a.ActionsRun, snapshotWait = true, waitFor(50*time.Millisecond, &asked)
+	if img, err := Snapshot(ctx, cl, cfg, s); err == nil || img != nil || len(a.Images) != 0 ||
+		!strings.Contains(err.Error(), "is still being made after 0 seconds, the longest keelbox waits for a disk of 40 GB") || asked != 40 {
+		t.Fatalf("snapshot that does not finish: %v %v, %d image(s) left, wait asked for %d GB", img, err, len(a.Images), asked)
+	}
+	a.ActionsRun = false
 	img, err := Snapshot(ctx, cl, cfg, s)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +177,97 @@ func TestSnapshotIsReturnedOnlyWhenAvailable(t *testing.T) {
 	}
 	if len(a.Servers) != 1 {
 		t.Error("the snapshot deleted the server")
+	}
+}
+
+// Hetzner answers locked while another action runs on a resource. Live it
+// did not for these calls (ADR 0101), but should it, the call is made again
+// until it is taken or lockWait has passed.
+func TestALockedPowerOnOrImageDeleteIsTriedAgain(t *testing.T) {
+	cl, a, s := parkedProject(t)
+	ctx := context.Background()
+	cfg := boxConfig(t, "ubuntu-26.04")
+	if err := Stop(ctx, cl, "acme", s, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	locked := hetznertest.Error{Status: 423, Code: "locked", Message: "server is locked"}
+	unlockAfter := func(call, prefix string, n int) {
+		tries := 0
+		a.OnCall = func(c string) {
+			if strings.HasPrefix(c, prefix) {
+				if tries++; tries == n {
+					delete(a.Refuse, call)
+				}
+			}
+		}
+	}
+	// The image is locked twice, then deleted.
+	a.ActionsRun, a.Refuse = true, map[string]hetznertest.Error{"delete_image": locked}
+	unlockAfter("delete_image", "DELETE /images/", 3)
+	if _, err := Snapshot(ctx, cl, cfg, s); err == nil || len(a.Images) != 0 || called(a, "DELETE /images/") != 3 {
+		t.Fatalf("snapshot given up with the image locked: %v, %d image(s) left, calls %v", err, len(a.Images), a.Calls())
+	}
+	a.ActionsRun = false
+	// The server is locked once, then powered on.
+	a.Refuse = map[string]hetznertest.Error{"poweron": locked}
+	unlockAfter("poweron", "POST /servers/42/actions/poweron", 2)
+	if _, err := Start(ctx, cl, "acme", s); err != nil || status(a, 0) != "running" || called(a, "POST /servers/42/actions/poweron") != 2 {
+		t.Fatalf("start of a locked server: %v, status %s", err, status(a, 0))
+	}
+	// A lock that outlasts lockWait is the error.
+	old := lockWait
+	lockWait = 10 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	a.OnCall = nil
+	a.Refuse = map[string]hetznertest.Error{"poweron": locked}
+	if err := Stop(ctx, cl, "acme", s, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(ctx, cl, "acme", s); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Errorf("start of a server locked for good: %v", err)
+	}
+}
+
+// A wait can last hours: reads of the action and the image that fail are
+// tried again, and only provider.ReadTries of them in a row end it.
+func TestSnapshotReadsThatFailAreTriedAgain(t *testing.T) {
+	cl, a, s := parkedProject(t)
+	ctx := context.Background()
+	cfg := boxConfig(t, "ubuntu-26.04")
+	if err := Stop(ctx, cl, "acme", s, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	throttled := hetznertest.Error{Status: 429, Code: "rate_limit_exceeded", Message: "limit of 3600 requests per hour reached"}
+	// Each read fails ReadTries-1 times, then answers.
+	flaky := func(calls ...string) {
+		a.Refuse = map[string]hetznertest.Error{}
+		tries := map[string]int{}
+		for _, c := range calls {
+			a.Refuse[c] = throttled
+		}
+		a.OnCall = func(c string) {
+			for _, name := range calls {
+				prefix := map[string]string{"get_action": "GET /actions/", "get_image": "GET /images/"}[name]
+				if strings.HasPrefix(c, prefix) {
+					if tries[name]++; tries[name] == provider.ReadTries {
+						delete(a.Refuse, name)
+					}
+				}
+			}
+		}
+	}
+	flaky("get_action", "get_image")
+	img, err := Snapshot(ctx, cl, cfg, s)
+	if err != nil || img == nil || img.Status != "available" {
+		t.Fatalf("snapshot with reads that fail: %+v, %v", img, err)
+	}
+	if err := DeleteSnapshot(ctx, cl, "acme", img); err != nil {
+		t.Fatal(err)
+	}
+	// ReadTries in a row end the wait, and the snapshot is deleted.
+	a.OnCall, a.Refuse = nil, map[string]hetznertest.Error{"get_image": throttled}
+	if _, err := Snapshot(ctx, cl, cfg, s); err == nil || !strings.Contains(err.Error(), "limit of 3600") || len(a.Images) != 0 {
+		t.Errorf("snapshot whose image cannot be read: %v, %d image(s) left", err, len(a.Images))
 	}
 }
 

@@ -170,7 +170,7 @@ func TestDigitalOceanParkThenResume(t *testing.T) {
 		t.Errorf("snapshot %+v", snap)
 	}
 	ref := fmt.Sprintf("snapshot %d", snap.ID)
-	wantAll(t, "park", out, "keelbox: shutting acme down\n", fmt.Sprintf("keelbox: Droplet %d is off; saving its disk as a snapshot", id),
+	wantAll(t, "park", out, "keelbox: shutting acme down\n", fmt.Sprintf("keelbox: Droplet %d is off; saving its disk (80 GB) as a snapshot, for up to 2 hours\n", id),
 		"keelbox: "+ref+" is complete (2.5 GB, about USD 0.15 a month)\n", fmt.Sprintf("keelbox: deleted Droplet acme (id %d)\n", id),
 		"\nacme is parked in ")
 	wantAll(t, "the end of park", flat(out), parkedWords(ref+", which holds its disk (2.5 GB, about USD 0.15 a month)", ", about USD 24.00 a month", was, "2 to 3 minutes"))
@@ -251,7 +251,7 @@ func TestDigitalOceanParkAsksFirst(t *testing.T) {
 	wantAll(t, "the question", flat(out), "Park acme: "+parkCardWords(fmt.Sprintf("Droplet acme (id %d, fra1)", w.d.ID),
 		"the server's price, about USD 24.00 a month (USD 0.86 a day)",
 		"the snapshot: USD 0.06 per GB a month for what the disk holds, so up to about USD 4.80 a month for its 80 GB (an estimate from DigitalOcean's list prices, before tax)",
-		"2 minutes", "2 to 3 minutes", w.d.IP)+" Park acme? [y/N] Nothing changed.")
+		"2 minutes", "2 to 3 minutes", 80, "2 hours", w.d.IP, false)+" Park acme? [y/N] Nothing changed.")
 	if code, _ := w.do(t, "park", options{}, nil); code != 2 || len(w.writes(0)) != 0 {
 		t.Errorf("no terminal: exit %d, %v", code, w.writes(0))
 	}
@@ -374,7 +374,7 @@ func TestDigitalOceanResize(t *testing.T) {
 		"Resize acme from s-2vcpu-4gb to s-4vcpu-8gb: from s-2vcpu-4gb: 2 vCPU, 4 GB, 4 TB transfer, USD 24.00/month "+
 			"to s-4vcpu-8gb: 4 vCPU, 8 GB, 5 TB transfer, USD 48.00/month "+
 			"costs about USD 24.00 a month more than now "+
-			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is back in 2 to 3 minutes, typically "+
+			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is typically back in 2 to 3 minutes "+
 			"what stays its 80 GB disk, its address and everything on it "+
 			"change back keelbox resize acme --size s-2vcpu-4gb Resize acme? [y/N] Nothing changed.")
 	if strings.Contains(out, "160 GB") {

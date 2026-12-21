@@ -46,9 +46,15 @@ var (
 	// before Lightsail is asked to force it. systemd gives each unit 90
 	// seconds to stop.
 	stopTimeout = 5 * time.Minute
-	// snapshotTimeout bounds one snapshot.
-	snapshotTimeout = 45 * time.Minute
+	// snapshotWait bounds one snapshot of a disk of that size. Lightsail
+	// reports no progress for an instance snapshot. 45 minutes was the
+	// bound for any disk; a snapshot of a 320 GB disk took longer.
+	snapshotWait = func(diskGB int) time.Duration { return provider.SnapshotWait(45*time.Minute, diskGB) }
 )
+
+// SnapshotWait is how long park and resize wait for Lightsail to report a
+// snapshot of a disk of diskGB complete before they give it up.
+func SnapshotWait(diskGB int) time.Duration { return snapshotWait(diskGB) }
 
 // Time is a timestamp as the AWS CLI prints it: an ISO 8601 string, or
 // seconds since 1970 when the user's cli_timestamp_format is "wire".
@@ -88,6 +94,49 @@ type Snapshot struct {
 // Labels are the snapshot's tags as a map.
 func (s *Snapshot) Labels() map[string]string { return labelsOf(s.Tags) }
 
+// Unfinished is the error of a snapshot keelbox gave up waiting for, or
+// stopped waiting for at Ctrl-C, while Lightsail was still making it.
+// Lightsail refuses to delete a snapshot in the pending state, so it stays:
+// Lightsail completes it and bills it from then until it is deleted.
+type Unfinished struct {
+	// Name is the snapshot's name and Fix the command that deletes it once
+	// it is complete.
+	Name, Fix string
+	// Cause is why keelbox stopped waiting, or nil when it did not wait.
+	Cause error
+}
+
+func (e *Unfinished) Error() string {
+	if e.Cause == nil {
+		return fmt.Sprintf("Lightsail is still making snapshot %s and deletes no snapshot before it is complete", e.Name)
+	}
+	return fmt.Sprintf("%v; Lightsail deletes no snapshot before it is complete", e.Cause)
+}
+
+func (e *Unfinished) Unwrap() error { return e.Cause }
+
+// StillPending is the error of SweepSnapshots for the snapshots it left
+// because Lightsail is still making them.
+type StillPending struct {
+	// Names are the snapshots' names and Fixes the commands that delete
+	// them once they are complete, in the same order.
+	Names, Fixes []string
+}
+
+func (e *StillPending) Error() string {
+	if len(e.Names) == 1 {
+		return fmt.Sprintf("Lightsail is still making snapshot %s and deletes no snapshot before it is complete", e.Names[0])
+	}
+	return fmt.Sprintf("Lightsail is still making snapshots %s and deletes no snapshot before it is complete", provider.And(e.Names))
+}
+
+// refusedPending reports whether err is Lightsail refusing to delete a
+// snapshot because it is still pending.
+func refusedPending(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == "OperationFailureException" && strings.Contains(e.Message, "pending state")
+}
+
 // Parked reports whether the snapshot is a parked snapshot of box.
 func (s *Snapshot) Parked(box string) bool { return provider.Parked(s.Labels(), box) }
 
@@ -121,19 +170,30 @@ func (c *Client) Snapshots(ctx context.Context) ([]Snapshot, error) {
 }
 
 // deleteSnapshot deletes the snapshot of that name; one that is gone is
-// not an error. Lightsail may refuse while the snapshot is being taken, so
-// it tries for a while. The caller has checked that it is keelbox's.
+// not an error. Other refusals are tried again for a while, but Lightsail's
+// refusal of a snapshot still pending is returned at once: it holds until
+// the snapshot is complete, which can take hours. The caller has checked
+// that it is keelbox's.
 func (c *Client) deleteSnapshot(ctx context.Context, name string) error {
 	var err error
 	for i := 0; i < 20; i++ {
 		if err = c.lightsail(ctx, nil, "delete-instance-snapshot", "--instance-snapshot-name", name); err == nil || notFound(err) {
 			return nil
 		}
+		if refusedPending(err) {
+			return err
+		}
 		if werr := wait(ctx, poll); werr != nil {
 			return err
 		}
 	}
 	return err
+}
+
+// SnapshotStateCommand is the command that prints the state of the
+// snapshot of that name: pending, available or error.
+func (c *Client) SnapshotStateCommand(name string) string {
+	return fmt.Sprintf("aws lightsail get-instance-snapshot --instance-snapshot-name %s --region %s%s --query instanceSnapshot.state", name, c.Region, c.profileFlag())
 }
 
 func (c *Client) deleteSnapshotFix(name string) string {
@@ -310,8 +370,11 @@ func sshTag(ports []Port) string {
 // takeSnapshot saves the disk of the box's instance, which must be
 // stopped, under name with labels, and returns the snapshot only once
 // Lightsail reports it available: complete, and usable to create an
-// instance from. When that does not happen, also when ctx is cancelled,
-// the unfinished snapshot is deleted and the error returned.
+// instance from. It waits for that as long as snapshotWait gives for the
+// instance's disk. When that does not happen, also when ctx is cancelled,
+// the unfinished snapshot is deleted and the error returned; a snapshot
+// Lightsail is still making cannot be deleted, and the error is then an
+// *Unfinished that names it.
 func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, name string, labels map[string]string) (*Snapshot, error) {
 	cur, err := c.own(ctx, box, in.Name)
 	if err != nil {
@@ -326,9 +389,19 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	}
 	labels[TagPublicSSH] = sshTag(ports)
 	// From the create call on a snapshot of that name may exist: on any
-	// failure it is deleted, with a context that is not cancelled.
+	// failure it is deleted, with a context that is not cancelled. One
+	// still pending is left at once: Lightsail refuses to delete it, and
+	// the instance is not to stay off while keelbox asks again.
 	fail := func(err error) (*Snapshot, error) {
-		if derr := c.deleteSnapshot(context.WithoutCancel(ctx), name); derr != nil {
+		held := context.WithoutCancel(ctx)
+		left := &Unfinished{Name: name, Fix: c.deleteSnapshotFix(name), Cause: err}
+		if s, serr := c.Snapshot(held, name); serr == nil && s != nil && s.State == "pending" {
+			return nil, left
+		}
+		if derr := c.deleteSnapshot(held, name); refusedPending(derr) {
+			// The state could not be read, and the refusal says it.
+			return nil, left
+		} else if derr != nil {
 			return nil, fmt.Errorf("%w (and the unfinished snapshot %s could not be deleted: %v; delete it: %s)", err, name, derr, c.deleteSnapshotFix(name))
 		}
 		return nil, err
@@ -337,12 +410,20 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	if err := c.lightsail(ctx, nil, "create-instance-snapshot", args...); err != nil {
 		return fail(err)
 	}
-	deadline := time.Now().Add(snapshotTimeout)
+	limit := snapshotWait(cur.DiskGB())
+	deadline := time.Now().Add(limit)
+	var reads provider.Reads
 	for missing := 0; ; {
 		s, err := c.Snapshot(ctx, name)
+		if reads.Ends(ctx, err) {
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			return fail(fmt.Errorf("snapshot %s: %w", name, err))
+		}
 		switch {
 		case err != nil:
-			return fail(fmt.Errorf("snapshot %s: %w", name, err))
+			// Tried again: a wait can last hours (provider.Reads).
 		case s == nil:
 			// Lightsail may not list a snapshot in its first seconds.
 			if missing++; missing > 10 {
@@ -357,7 +438,7 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 			return fail(fmt.Errorf("snapshot %s is in state %s", name, s.State))
 		}
 		if time.Now().After(deadline) {
-			return fail(fmt.Errorf("snapshot %s is not available after %s", name, snapshotTimeout.Round(time.Second)))
+			return fail(fmt.Errorf("snapshot %s is not complete after %s, %s", name, provider.Span(limit), provider.LongestFor(cur.DiskGB())))
 		}
 		if err := wait(ctx, poll); err != nil {
 			return fail(err)
@@ -367,7 +448,8 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 
 // ParkSnapshot saves the disk of the box's instance, which must be
 // stopped, as the box's parked snapshot, and returns it only once
-// Lightsail reports it available. After an error no snapshot is left.
+// Lightsail reports it available. After an error no snapshot is left,
+// unless the error is an *Unfinished.
 func ParkSnapshot(ctx context.Context, cl *Client, c *config.Config, in *Instance) (*Snapshot, error) {
 	s, err := cl.takeSnapshot(ctx, c.Box, in, snapshotName(c.Box, "parked"), provider.ParkedLabels(c.Box, c.Target.AWS.Tags))
 	if err != nil {
@@ -387,6 +469,12 @@ func Parked(ctx context.Context, cl *Client, box string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParkedIn(all, box), nil
+}
+
+// ParkedIn is the box's parked snapshot among all, the region's
+// snapshots, as Parked gives it.
+func ParkedIn(all []Snapshot, box string) *Snapshot {
 	var newest *Snapshot
 	for i := range all {
 		s := &all[i]
@@ -397,7 +485,7 @@ func Parked(ctx context.Context, cl *Client, box string) (*Snapshot, error) {
 			newest = s
 		}
 	}
-	return newest, nil
+	return newest
 }
 
 // DeleteSnapshot deletes a parked snapshot of the box. It refuses a
@@ -414,23 +502,57 @@ func DeleteSnapshot(ctx context.Context, cl *Client, box, name string) error {
 	return cl.deleteSnapshot(ctx, name)
 }
 
+// Pending lists the snapshots keelbox made for the box, at a park or at a
+// resize, that Lightsail is still making: one a park or resize gave up
+// waiting for, or one another computer is taking now.
+func Pending(ctx context.Context, cl *Client, box string) ([]Snapshot, error) {
+	all, err := cl.Snapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return PendingIn(all, box), nil
+}
+
+// PendingIn is the box's snapshots among all, the region's snapshots,
+// that Lightsail is still making, as Pending gives them.
+func PendingIn(all []Snapshot, box string) []Snapshot {
+	var out []Snapshot
+	for _, s := range all {
+		if s.ofBox(box) && s.State == "pending" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // SweepSnapshots deletes every snapshot keelbox made for the box, at a
 // park or at a resize, whatever its state, and returns their names: what
-// is left of a box that is being destroyed.
+// is left of a box that is being destroyed. Lightsail deletes no snapshot
+// while it is pending: those are left, and the error is a *StillPending
+// that names them all.
 func SweepSnapshots(ctx context.Context, cl *Client, box string) ([]string, error) {
 	all, err := cl.Snapshots(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var done []string
+	left := &StillPending{}
 	for i := range all {
 		if !all[i].ofBox(box) {
+			continue
+		}
+		if all[i].State == "pending" {
+			left.Names = append(left.Names, all[i].Name)
+			left.Fixes = append(left.Fixes, cl.deleteSnapshotFix(all[i].Name))
 			continue
 		}
 		if err := cl.deleteSnapshot(ctx, all[i].Name); err != nil {
 			return done, err
 		}
 		done = append(done, all[i].Name)
+	}
+	if len(left.Names) > 0 {
+		return done, left
 	}
 	return done, nil
 }
@@ -657,6 +779,10 @@ func (e *LeftParked) Unwrap() error { return e.Cause }
 // When the instance cannot be created on the bundle, it is created again
 // on the old one and the error returned: the box is as it was. When that
 // fails too the error is a *LeftParked.
+//
+// Cancelling ctx ends the wait for the snapshot, which is then an
+// *Unfinished, as at park; once the snapshot is complete it changes
+// nothing.
 func Resize(ctx context.Context, cl *Client, c *config.Config, in *Instance, bundle string, logf func(string, ...any)) (*Instance, error) {
 	box := c.Box
 	old, err := cl.own(ctx, box, in.Name)
@@ -687,11 +813,14 @@ func Resize(ctx context.Context, cl *Client, c *config.Config, in *Instance, bun
 	}
 	labels := provider.ManagedLabels(box, c.Target.AWS.Tags)
 	labels[TagResize] = "true"
-	logf("saving the disk of instance %s as a snapshot (minutes)", old.Name)
+	logf("saving the disk of instance %s (%d GB) as a snapshot, for up to %s", old.Name, old.DiskGB(), provider.Span(snapshotWait(old.DiskGB())))
 	snap, err := cl.takeSnapshot(ctx, box, old, snapshotName(box, "resize"), labels)
 	if err != nil {
 		return nil, err
 	}
+	// A cancel ends only the wait above: from here the instance is
+	// replaced, and stopped half-way the box would be left parked.
+	ctx = context.WithoutCancel(ctx)
 	// The snapshot is the box from here until an instance exists again:
 	// tagged as parked first, so keelbox resume finds it.
 	if err := cl.lightsail(ctx, nil, "tag-resource", "--resource-name", snap.Name, "--tags", "key="+provider.LabelParked+",value=true"); err != nil {

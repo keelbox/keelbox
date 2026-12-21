@@ -79,6 +79,8 @@ type CLI struct {
 	// Snapshots are the account's instance snapshots. SnapshotPolls is how
 	// many get-instance-snapshot calls a new one answers "pending" before
 	// it is available, and SnapshotFails makes a new one end in "error".
+	// As Lightsail does, delete-instance-snapshot refuses a snapshot that
+	// is pending.
 	Snapshots     map[string]*Snapshot
 	SnapshotPolls int
 	SnapshotFails bool
@@ -524,6 +526,9 @@ func (c *CLI) Run(_ context.Context, args []string) ([]byte, []byte, int, error)
 		name := one("--instance-snapshot-name")
 		if c.Snapshots[name] == nil {
 			return missing("InstanceSnapshot", name)
+		}
+		if c.snapshotState(c.Snapshots[name]) == "pending" {
+			return fail("OperationFailureException", op, "Sorry, you cannot delete an instance snapshot in the pending state; please try again later.")
 		}
 		delete(c.Snapshots, name)
 		return send(map[string]any{"operations": []map[string]any{{"id": "op-11", "resourceName": name, "status": "Succeeded"}}})

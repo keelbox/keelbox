@@ -443,7 +443,7 @@ Flags:
 
 - A `--size` not in the list is refused, exit 2, with the sizes that are.
 - Without a terminal, resize exits 2 without `--size` (after printing the list) or without `--yes`.
-- The size key in the config is rewritten in place, comments kept. A config not laid out as keelbox writes it is left alone, and the line to set is printed.
+- The size key in the config is rewritten in place, comments kept; in a config keelbox cannot edit that way, the line to set is printed.
 - On AWS the box needs `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`. Without it resize stops before any change, exit 1; `keelbox apply acme` puts it there.
 - On AWS, if both the new plan and the old one fail, the box is left parked: `keelbox resume acme`.
 
@@ -470,10 +470,11 @@ Flags:
 <!-- keelbox park --help: end -->
 
 - Without a terminal and without `--yes`, park exits 2.
-- On Google Cloud a VM with a second disk is refused, exit 1: the snapshot holds the boot disk only.
+- On Google Cloud a VM with a second disk is refused, exit 1: only the boot disk is saved.
 - On AWS the box needs the cloud-init file named under [resize](#resize), or park exits 1.
 - On a parked box, park says so and exits 0.
-- If deleting the server fails, the snapshot is complete and the server is off. Run `keelbox park acme` again to finish, or `keelbox resume acme` to start the server again.
+- If deleting the server fails, the server is off beside a complete snapshot: `keelbox park acme` finishes, `keelbox resume acme` starts it.
+- On AWS, a park or resize that stops waiting leaves the unfinished snapshot, billed once complete, and prints the command that deletes it. Until it is complete, both exit 1, `nothing changed`.
 
 What stays billed and who can read the snapshot: [park](../guides/resize-park-resume.md#park).
 
@@ -495,10 +496,10 @@ Flags:
 ```
 <!-- keelbox resume --help: end -->
 
-- On a running box that is not parked, resume says so and exits 0. One that is switched off is started.
-- The size comes from the config. If it cannot be ordered now, or its disk is too small for the snapshot, resume creates nothing and names sizes that fit.
-- This computer pins the box's known host keys under the new address. A computer that never connected to the box asks about the fingerprint, or needs `target.ssh.host_key`.
-- A failed resume keeps the snapshot. Run it again to carry on with the server that exists.
+- On a box that is not parked, resume exits 0, after starting a server that is off.
+- The size comes from the config. If it cannot be ordered, or is too small for the snapshot, resume creates nothing and names sizes that fit.
+- The box's known host keys are pinned under the new address. A computer that never connected asks about the fingerprint, or needs `target.ssh.host_key`.
+- A failed resume keeps the snapshot; run it again to carry on.
 
 The new address and the tailnet: [resume](../guides/resize-park-resume.md#resume).
 
@@ -521,10 +522,11 @@ Flags:
 ```
 <!-- keelbox destroy --help: end -->
 
-- destroy deletes only a server that carries keelbox's labels, with the firewall and address keelbox created for it.
+- destroy deletes only a server that carries keelbox's labels, with the firewall and address it created.
 - A no to either question, or a wrong box name, deletes nothing and exits 1.
 - The config stays, so `keelbox up acme` creates the server again. `keelbox ls` shows `server destroyed`.
 - A box with both a server and a parked snapshot loses both.
+- On AWS a snapshot still being made stays, exit 1; run destroy once it is complete.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
 What the check for work reads, and what else to delete: [remove a box](../guides/removing-a-box.md).
@@ -547,7 +549,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays in the cloud account and is billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 
@@ -570,7 +572,7 @@ Flags:
 ```
 <!-- keelbox notify --help: end -->
 
-The test ignores `notify.mute`, each channel's `level` and quiet hours. It reads the secret files the config names, so you can test a channel before you apply it. It exits 1 when the config has no channel, and 2 for a `--channel` the config lacks. A failure names the HTTP status or network problem, never a URL, header or token. Channels and events: [notifications](../guides/notifications.md).
+The test ignores `notify.mute`, each channel's `level` and quiet hours. It reads the config's secret files, so a channel can be tested before apply. It exits 1 when the config has no channel, and 2 for a `--channel` the config lacks. A failure names the HTTP status or network problem, never a URL, header or token. Channels and events: [notifications](../guides/notifications.md).
 
 ### update
 
@@ -597,7 +599,7 @@ Flags:
 ```
 <!-- keelbox update --help: end -->
 
-The new keelbox runs the apply, so the box gets the release just installed. update stops before touching the box if it cannot read the release or replace the binary, or a package manager installed the binary.
+The new keelbox runs the apply. update stops before touching the box if it cannot read the release or replace the binary, or a package manager installed the binary.
 
 ### add
 
