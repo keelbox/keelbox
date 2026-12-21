@@ -130,11 +130,16 @@ func (e *StillPending) Error() string {
 	return fmt.Sprintf("Lightsail is still making snapshots %s and deletes no snapshot before it is complete", provider.And(e.Names))
 }
 
+// errPending marks a delete that failed while the snapshot read as
+// pending.
+var errPending = errors.New("snapshot still pending")
+
 // refusedPending reports whether err is Lightsail refusing to delete a
-// snapshot because it is still pending.
+// snapshot because it is still pending: its error, or a failed delete of
+// a snapshot that then read as pending.
 func refusedPending(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Code == "OperationFailureException" && strings.Contains(e.Message, "pending state")
+	return errors.Is(err, errPending) || errors.As(err, &e) && e.Code == "OperationFailureException" && strings.Contains(e.Message, "pending state")
 }
 
 // Parked reports whether the snapshot is a parked snapshot of box.
@@ -182,6 +187,11 @@ func (c *Client) deleteSnapshot(ctx context.Context, name string) error {
 		}
 		if refusedPending(err) {
 			return err
+		}
+		// Lightsail's wording of the refusal may change: a snapshot read
+		// as pending now is taken as refused.
+		if s, serr := c.Snapshot(ctx, name); serr == nil && s != nil && s.State == "pending" {
+			return fmt.Errorf("%w: %w", errPending, err)
 		}
 		if werr := wait(ctx, poll); werr != nil {
 			return err
@@ -808,13 +818,21 @@ func (e *LeftParked) Unwrap() error { return e.Cause }
 // nothing.
 func Resize(ctx context.Context, cl *Client, c *config.Config, in *Instance, bundle string, logf func(string, ...any)) (*Instance, error) {
 	box := c.Box
+	// The AWS CLI stopped by a cancel fails in its own words: the cancel
+	// is the cause.
+	cause := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
 	old, err := cl.own(ctx, box, in.Name)
 	if err != nil {
-		return nil, err
+		return nil, cause(err)
 	}
 	bundles, err := cl.AllBundles(ctx)
 	if err != nil {
-		return nil, err
+		return nil, cause(err)
 	}
 	ok := false
 	for _, o := range ResizeOffers(bundles, old) {
@@ -825,10 +843,10 @@ func Resize(ctx context.Context, cl *Client, c *config.Config, in *Instance, bun
 	}
 	ports, err := cl.Ports(ctx, old.Name)
 	if err != nil {
-		return nil, err
+		return nil, cause(err)
 	}
 	if ip, err := cl.StaticIP(ctx, StaticIPName(box)); err != nil {
-		return nil, err
+		return nil, cause(err)
 	} else if ip == nil || ip.AttachedTo != old.Name {
 		name := StaticIPName(box)
 		return nil, fmt.Errorf("no static IP %s is attached to instance %s, so its address would not stay. Attach one first: aws lightsail allocate-static-ip --static-ip-name %s --region %s%s (unless it exists), then aws lightsail attach-static-ip --static-ip-name %s --instance-name %s --region %s%s",

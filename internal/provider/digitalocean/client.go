@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // InstallURL is where doctl's install instructions are.
@@ -90,6 +92,10 @@ type Error struct {
 	// Command is the doctl command: "compute droplet get".
 	Command string
 }
+
+// Permanent reports whether the API refused the request itself: asking
+// again gets the same answer (provider.Reads).
+func (e *Error) Permanent() bool { return provider.PermanentStatus(e.Status) }
 
 func (e *Error) Error() string {
 	if e.Status != 0 {

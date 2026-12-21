@@ -167,8 +167,8 @@ func (e *actionLate) Error() string { return e.msg }
 
 // waitAction polls an action of a Droplet until it is completed. An action
 // DigitalOcean reports as errored, or one still running after timeout, is
-// an error. A read of it that fails is tried again; provider.ReadTries in
-// a row end the wait.
+// an error. A read of it that fails is tried again, unless the API
+// refused it; provider.ReadTries in a row end the wait.
 func (c *Client) waitAction(ctx context.Context, droplet int64, a *Action, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	cur := *a

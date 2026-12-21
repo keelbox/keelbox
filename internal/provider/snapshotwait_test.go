@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,24 @@ func TestSpan(t *testing.T) {
 	} {
 		if got := Span(d); got != want {
 			t.Errorf("Span(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// refusal is an API error with an HTTP status.
+type refusal int
+
+func (r refusal) Error() string   { return fmt.Sprintf("status %d", int(r)) }
+func (r refusal) Permanent() bool { return PermanentStatus(int(r)) }
+
+// A read the API refused itself ends the wait at once; a rate limit or a
+// server error does not.
+func TestReadsTheAPIRefusesEndAWaitAtOnce(t *testing.T) {
+	ctx := context.Background()
+	for status, ends := range map[int]bool{401: true, 403: true, 404: true, 429: false, 408: false, 500: false, 503: false} {
+		var r Reads
+		if got := r.Ends(ctx, fmt.Errorf("reading: %w", refusal(status))); got != ends {
+			t.Errorf("status %d: ends %v", status, got)
 		}
 	}
 }

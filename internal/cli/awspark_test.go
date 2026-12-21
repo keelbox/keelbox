@@ -686,6 +686,22 @@ func TestAWSDestroyWaitsForASnapshotStillBeingMade(t *testing.T) {
 	wantAll(t, "destroy", out, "keelbox: deleted instance acme\n", "keelbox: deleted snapshot "+parked+"\n")
 }
 
+// Two parks that stopped waiting left two snapshots, both complete since:
+// the next park deletes both once its own is complete, not only the
+// newest.
+func TestAWSParkReplacesEveryOlderSnapshot(t *testing.T) {
+	w := newAWSWorld(t)
+	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	for i, name := range []string{"keelbox-acme-parked-20261214T090000Z", "keelbox-acme-parked-20261216T114543Z"} {
+		w.cli.Snapshots[name] = &awstest.Snapshot{Name: name, Tags: tags, Created: int64(1000 + i)}
+	}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 0 || len(w.cli.Snapshots) != 1 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, w.cli.Snapshots, out)
+	}
+	wantAll(t, "park", out, "keelbox: deleted snapshot keelbox-acme-parked-20261214T090000Z\n", "keelbox: deleted snapshot keelbox-acme-parked-20261216T114543Z\n")
+}
+
 // The card before park's question gives the size of a large disk and the
 // longest keelbox waits for its snapshot, worked out from that size.
 func TestAWSParkCardGivesALargeDiskItsWait(t *testing.T) {
@@ -817,6 +833,24 @@ func TestAWSParkCancelledAtTheCreateAndNotDeleted(t *testing.T) {
 		" could not be deleted: throttled; delete it: "+cancelledFix+")")
 	if unfinished(context.Canceled).Error() != "it was interrupted" {
 		t.Errorf("a bare cancel: %v", unfinished(context.Canceled))
+	}
+}
+
+// cancelledWait is a cloud whose snapshot wait ends at a cancel, as the
+// other clouds report it: no snapshot is left.
+type cancelledWait struct{ cloud }
+
+func (cancelledWait) snapshot(context.Context, *cloudServer, func(string, ...any)) (*cloudParked, error) {
+	return nil, fmt.Errorf("snapshot 42: %w", context.Canceled)
+}
+
+// On every cloud park says a cancel in words.
+func TestParkSaysACancelInWords(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cl = cancelledWait{w.cl}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 1 || strings.Contains(out, "context canceled") || !strings.Contains(out, "keelbox: the snapshot was not completed: snapshot 42: it was interrupted\n") {
+		t.Errorf("exit %d\n%s", code, out)
 	}
 }
 

@@ -448,7 +448,7 @@ func TakeSnapshot(ctx context.Context, cl *Client, c *config.Config, in *Instanc
 		}
 		if time.Now().After(deadline) {
 			status := "being made"
-			if got != nil {
+			if err == nil && got != nil && got.Status != "" {
 				status = got.Status
 			}
 			return fail(fmt.Errorf("snapshot %s is still %s after %s, %s", name, status, provider.Span(limit), provider.LongestFor(cur.DiskGB())))

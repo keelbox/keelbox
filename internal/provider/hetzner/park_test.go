@@ -271,6 +271,25 @@ func TestSnapshotReadsThatFailAreTriedAgain(t *testing.T) {
 	}
 }
 
+// A read the API refuses itself, such as a 403, ends the wait at once.
+func TestActionReadsTheAPIRefusesEndTheWait(t *testing.T) {
+	cl, a, s := parkedProject(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", s, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	a.OnCall = func(c string) {
+		if strings.HasPrefix(c, "GET /actions/") {
+			reads++
+		}
+	}
+	a.Refuse = map[string]hetznertest.Error{"get_action": {Status: 403, Code: "forbidden", Message: "insufficient permissions"}}
+	if _, err := Snapshot(ctx, cl, boxConfig(t, "ubuntu-26.04"), s); err == nil || !strings.Contains(err.Error(), "403") || reads != 1 {
+		t.Errorf("refused read: %v after %d reads", err, reads)
+	}
+}
+
 func TestParkedIsTheNewestAvailableLabelledSnapshot(t *testing.T) {
 	cl, a, _ := parkedProject(t)
 	ctx := context.Background()

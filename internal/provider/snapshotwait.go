@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,18 +35,32 @@ type Reads struct{ failed int }
 
 // Ends counts one read of a wait, which returned err, and reports whether
 // it ends the wait. A read that worked (err nil) never does, and starts
-// the count again. A failed one does when ctx is done or it is the
+// the count again. A failed one does when ctx is done, when the API
+// refused the read itself (a Permanent error), or when it is the
 // ReadTries-th failed read in a row.
 func (r *Reads) Ends(ctx context.Context, err error) bool {
 	if err == nil {
 		r.failed = 0
 		return false
 	}
-	if ctx.Err() != nil {
+	var p interface{ Permanent() bool }
+	if ctx.Err() != nil || errors.As(err, &p) && p.Permanent() {
 		return true
 	}
 	r.failed++
 	return r.failed >= ReadTries
+}
+
+// PermanentStatus reports whether an API's HTTP status refuses the
+// request itself, so that asking again gets the same answer: a 4xx such
+// as 401, 403 or 404, but not 408 (timeout), 409 or 423 (busy) or 429
+// (rate limit). An API's error type uses it for its Permanent method.
+func PermanentStatus(status int) bool {
+	switch status {
+	case 408, 409, 423, 429:
+		return false
+	}
+	return status >= 400 && status < 500
 }
 
 // SnapshotWait is how long to wait for a snapshot of a disk of diskGB to

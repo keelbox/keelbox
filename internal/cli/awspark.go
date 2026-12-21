@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/modules"
@@ -110,9 +109,7 @@ func unfinished(err error) error {
 	var left *aws.Unfinished
 	if !errors.As(err, &left) {
 		if errors.Is(err, context.Canceled) {
-			// Said in words; what follows it, such as a snapshot that
-			// could not be deleted and the command that deletes it, stays.
-			return errors.New(strings.Replace(err.Error(), context.Canceled.Error(), "it was interrupted", 1))
+			return errors.New(inWords(err))
 		}
 		return err
 	}
@@ -171,6 +168,22 @@ func (a *awsCloud) parkedSnapshot(s *aws.Snapshot) *cloudParked {
 		return nil
 	}
 	return &cloudParked{ref: "snapshot " + s.Name, since: s.CreatedAt.Time, detail: fmt.Sprintf("%d GB disk", s.SizeInGb), raw: s}
+}
+
+func (a *awsCloud) parkedBefore(ctx context.Context, pk *cloudParked) ([]*cloudParked, error) {
+	all, err := a.cl.Snapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	own := pk.raw.(*aws.Snapshot)
+	var out []*cloudParked
+	for i := range all {
+		s := &all[i]
+		if s.State == "available" && s.Parked(a.cfg.Box) && s.Name != own.Name && s.CreatedAt.Before(own.CreatedAt.Time) {
+			out = append(out, a.parkedSnapshot(s))
+		}
+	}
+	return out, nil
 }
 
 func (a *awsCloud) snapshot(ctx context.Context, srv *cloudServer, _ func(string, ...any)) (*cloudParked, error) {

@@ -67,6 +67,10 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("hetzner api: %d %s: %s", e.Status, e.Code, e.Message)
 }
 
+// Permanent reports whether the API refused the request itself: asking
+// again gets the same answer (provider.Reads).
+func (e *APIError) Permanent() bool { return provider.PermanentStatus(e.Status) }
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -682,7 +686,8 @@ func (c *Client) WaitActions(ctx context.Context, acts []Action, poll time.Durat
 }
 
 // WaitAction polls an action until it finishes. A read of it that fails
-// is tried again; provider.ReadTries in a row end the wait.
+// is tried again, unless the API refused it; provider.ReadTries in a row
+// end the wait.
 func (c *Client) WaitAction(ctx context.Context, id int64, poll time.Duration) error {
 	var reads provider.Reads
 	for {

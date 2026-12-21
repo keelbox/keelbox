@@ -319,7 +319,7 @@ func Snapshot(ctx context.Context, cl *Client, c *config.Config, s *Server) (*Im
 		}
 		if time.Now().After(deadline) {
 			status := "being made"
-			if got != nil {
+			if err == nil && got != nil && got.Status != "" {
 				status = got.Status
 			}
 			return fail(late(status))

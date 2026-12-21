@@ -765,6 +765,35 @@ func TestASnapshotCancelledAtTheCreateSaysSo(t *testing.T) {
 	}
 }
 
+// cancelsAt stops the AWS CLI at the named operation, as Ctrl-C does.
+type cancelsAt struct {
+	Runner
+	op     string
+	cancel func()
+}
+
+func (c cancelsAt) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == c.op {
+		c.cancel()
+		return nil, []byte("signal: interrupt\n"), 130, nil
+	}
+	return c.Runner.Run(ctx, args)
+}
+
+// A cancel during the reads before a resize's snapshot is reported as the
+// cancel, whichever read the AWS CLI was stopped in.
+func TestAResizeCancelledBeforeItsSnapshotSaysSo(t *testing.T) {
+	for _, op := range []string{"get-instance", "get-bundles", "get-instance-port-states", "get-static-ip"} {
+		cli, cl, in, _ := resizeSetup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cl.Run = cancelsAt{Runner: cli, op: op, cancel: cancel}
+		if _, err := Resize(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in, "medium_3_0", t.Logf); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled at %s: %v", op, err)
+		}
+		cancel()
+	}
+}
+
 // A cancel at the create whose clean-up fails keeps the snapshot's name
 // and the command that deletes it in the error.
 func TestASnapshotCancelledAtTheCreateAndNotDeleted(t *testing.T) {
@@ -802,6 +831,19 @@ func TestASnapshotRefusedAsPendingIsLeft(t *testing.T) {
 	// asked once, not again and again.
 	if n := called(cli, "lightsail delete-instance-snapshot"); n != 1 {
 		t.Errorf("the deletion was tried %d times", n)
+	}
+}
+
+// A delete Lightsail refuses in other words, of a snapshot that reads as
+// pending, is taken as the refusal: not tried again and again.
+func TestADeleteRefusedInOtherWordsWhilePendingIsTheRefusal(t *testing.T) {
+	cli, cl, _ := parkedAccount(t)
+	cli.Snapshots["keelbox-acme-parked-20261216T114543Z"] = &awstest.Snapshot{Name: "keelbox-acme-parked-20261216T114543Z", State: "pending",
+		Tags: map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}}
+	cli.Fail["lightsail delete-instance-snapshot"] = "the snapshot is busy"
+	err := cl.deleteSnapshot(context.Background(), "keelbox-acme-parked-20261216T114543Z")
+	if !refusedPending(err) || called(cli, "lightsail delete-instance-snapshot") != 1 {
+		t.Errorf("%v, after %d deletes", err, called(cli, "lightsail delete-instance-snapshot"))
 	}
 }
 

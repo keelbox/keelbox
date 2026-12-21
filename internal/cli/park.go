@@ -383,6 +383,16 @@ func snapshotUnderWay(ctx context.Context, cl cloud, cfg *config.Config, cmd, re
 	return true, nil
 }
 
+// inWords is err as a message, with a cancel said in words: "it was
+// interrupted". What follows it, such as a snapshot that could not be
+// deleted and the command that deletes it, stays.
+func inWords(err error) string {
+	if !errors.Is(err, context.Canceled) {
+		return err.Error()
+	}
+	return strings.Replace(err.Error(), context.Canceled.Error(), "it was interrupted", 1)
+}
+
 // cloudPark is keelbox park.
 func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *prompt.Prompter, logf func(string, ...any), stdout, stderr io.Writer) int {
 	box, ref := cfg.Box, boxRef(cfg, o.configFile)
@@ -485,7 +495,7 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 	stdout, stderr = v.writer(stdout), v.writer(stderr)
 	back := func(why string, err error) int {
 		v.failed()
-		fmt.Fprintf(stderr, "keelbox: %s: %v\n", why, err)
+		fmt.Fprintf(stderr, "keelbox: %s: %s\n", why, inWords(err))
 		// A snapshot the cloud is still making and will not delete yet: the
 		// next park replaces it once it is complete.
 		var left *errSnapshotLeft
@@ -542,9 +552,21 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		return 1
 	}
 	v.finished("", "Deleted "+srv.ref)
+	// The box as it was before an earlier park or resume that did not
+	// finish, and on Lightsail any snapshot an earlier park stopped waiting
+	// for: the new snapshot replaces them.
+	var olds []*cloudParked
 	if old != nil {
-		// The box as it was before an earlier park or resume that did not
-		// finish: the new snapshot replaces it.
+		olds = append(olds, old)
+	}
+	if l, ok := cl.(olderParked); ok {
+		if all, err := l.parkedBefore(held, pk); err != nil {
+			fmt.Fprintf(stderr, "keelbox: warning: could not look for older snapshots of %s (%v). Any is billed until it is deleted; after keelbox resume %s, the next park deletes it\n", box, err, ref)
+		} else {
+			olds = all
+		}
+	}
+	for _, old := range olds {
 		v.begin("Deleting the older "+old.ref, "")
 		if err := cl.discard(held, old, v.note); err != nil {
 			v.failed()

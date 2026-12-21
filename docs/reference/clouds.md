@@ -66,7 +66,7 @@ Lightsail cannot change an instance's plan. To resize, keelbox snapshots the sto
 
 Park releases the static IP, which Lightsail bills while unused; resume allocates a new one.
 
-Lightsail deletes no snapshot still being made: one that park or resize stops waiting for stays, billed once complete. Until then park, resize and destroy exit `nothing changed`. Each prints the command that deletes it; a later park or destroy replaces or deletes it.
+Lightsail deletes no snapshot still being made: one that park or resize stops waiting for stays, billed once complete. Until then park, resize and destroy exit `nothing changed`. Each prints the command that deletes it; a later park replaces a park's; destroy deletes either.
 
 A new Lightsail instance makes new SSH host keys unless a file on its disk tells cloud-init to keep them. Apply writes that file, `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`, on every AWS box. Resize and park exit with `nothing changed` without it; this puts it there:
 

@@ -321,6 +321,29 @@ func TestActionReadsThatFailAreTriedAgain(t *testing.T) {
 	}
 }
 
+// A read the API refuses itself, such as a 404, ends the wait at once.
+func TestActionReadsTheAPIRefusesEndTheWait(t *testing.T) {
+	cl, cli, d := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", d, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.ActionPolls = 2
+	reads := 0
+	cli.Hook = func(call string) {
+		if strings.HasPrefix(call, "compute droplet-action get") {
+			reads++
+			cli.Fail["compute droplet-action get"] = "The resource you were accessing could not be found."
+			cli.FailStatus = map[string]int{"compute droplet-action get": 404}
+		}
+	}
+	_, err := Snapshot(ctx, cl, boxConfig(t, ""), d)
+	cli.Hook = nil
+	if err == nil || !strings.Contains(err.Error(), "404") || reads != 1 {
+		t.Errorf("refused read: %v after %d reads", err, reads)
+	}
+}
+
 func TestParkedIsTheNewestAvailableTaggedSnapshot(t *testing.T) {
 	cl, cli, _ := parkedAccount(t)
 	ctx := context.Background()
