@@ -720,13 +720,23 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	if e.Cfg.Node() {
+		// Which config mise cannot load is the same for Node and pnpm:
+		// found once, for the first tool whose mise ls fails.
+		broken, looked := "", false
 		for _, t := range []struct{ bin, want string }{{"node", "v" + e.M.Node}, {"pnpm", e.M.Pnpm}} {
 			v, err := versionOf(ctx, e, e.AgentTool(t.bin))
 			if err == nil && v == t.want {
 				out = append(out, ok("runtime", t.bin, t.bin+" "+v))
 				continue
 			}
-			out = append(out, pinFinding(e, t.bin, v, err == nil, t.want, miseSelects(ctx, e, t.bin)))
+			sel, exited := miseSelects(ctx, e, t.bin)
+			if exited {
+				if !looked {
+					broken, looked = miseBroken(ctx, e, t.bin), true
+				}
+				sel.Broken = broken
+			}
+			out = append(out, pinFinding(e, t.bin, v, err == nil, t.want, sel))
 		}
 	}
 	out = append(out, verifyGitIdentity(ctx, e))
@@ -757,39 +767,63 @@ var (
 // agent's home directory, such as ~/mise.toml: doctor's mise runs there.
 const miseBrokenInHome = "a mise config file in the agent's home directory"
 
-func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection {
-	ls := func(c system.Cmd) (string, error) {
-		c.Timeout = time.Minute
-		return system.Output(ctx, e.X, c)
-	}
-	c := system.As(e.Cfg.Users.Agent.Name, miseBin, "ls", "--current", "--json", tool)
-	raw, err := ls(c)
+// miseExited reports whether err is mise exiting with an error, not a
+// timeout (exit -1, killed) or a command that did not start.
+func miseExited(err error) bool {
 	var xe *system.ExitError
-	if errors.As(err, &xe) && xe.Result.ExitCode > 0 {
-		// mise exited with an error, not a timeout: try again without
-		// config.toml, then away from the home directory, then both, and
-		// report the first that works.
-		ignore := []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
-		for _, try := range []struct {
-			env    []string
-			dir    string
-			broken string
-		}{
-			{ignore, "", "~" + miseGlobalConfig},
-			{nil, "/", miseBrokenInHome},
-			{ignore, "/", miseBrokenInHome},
-		} {
-			t := c
-			t.Env, t.Dir = try.env, try.dir
-			if _, err := ls(t); err == nil {
-				return miseSelection{Broken: try.broken}
-			}
-		}
-		return miseSelection{}
-	}
+	return errors.As(err, &xe) && xe.Result.ExitCode > 0
+}
+
+// miseSelects reads what the agent's mise selects for tool. exited is true
+// when mise ls exited with an error, for miseBroken to look into.
+func miseSelects(ctx context.Context, e *engine.Env, tool string) (sel miseSelection, exited bool) {
+	c := system.As(e.Cfg.Users.Agent.Name, miseBin, "ls", "--current", "--json", tool)
+	c.Timeout = time.Minute
+	raw, err := system.Output(ctx, e.X, c)
 	if err != nil {
-		return miseSelection{}
+		return miseSelection{}, miseExited(err)
 	}
+	return parseMiseLs(raw), false
+}
+
+// miseBroken names the config mise cannot load, after mise ls failed for
+// tool: it runs mise ls again without config.toml, then away from the home
+// directory, then both, within one minute in all, and names what the first
+// that works left out. It stops at a retry that times out or does not
+// start, and returns "" when none works.
+func miseBroken(ctx context.Context, e *engine.Env, tool string) string {
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	ignore := []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
+	for _, try := range []struct {
+		env    []string
+		dir    string
+		broken string
+	}{
+		{ignore, "", "~" + miseGlobalConfig},
+		{nil, "/", miseBrokenInHome},
+		{ignore, "/", "~" + miseGlobalConfig + " and " + miseBrokenInHome},
+	} {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return ""
+		}
+		c := system.As(e.Cfg.Users.Agent.Name, miseBin, "ls", "--current", "--json", tool)
+		c.Env, c.Dir, c.Timeout = try.env, try.dir, left
+		_, err := system.Output(ctx, e.X, c)
+		switch {
+		case err == nil:
+			return try.broken
+		case !miseExited(err):
+			return ""
+		}
+	}
+	return ""
+}
+
+// parseMiseLs reads mise ls --current --json TOOL's output.
+func parseMiseLs(raw string) miseSelection {
 	var sel []struct {
 		Version   string `json:"version"`
 		Installed bool   `json:"installed"`
@@ -818,7 +852,7 @@ func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection 
 func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel miseSelection) engine.Finding {
 	agent, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
 	if sel.Broken != "" {
-		return fail("runtime", tool, fmt.Sprintf("mise cannot load %s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove that file",
+		return fail("runtime", tool, fmt.Sprintf("mise cannot load %s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove the file it names",
 			sel.Broken, tool, agent, agent, box))
 	}
 	home := e.AgentUser().Home

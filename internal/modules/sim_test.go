@@ -25,6 +25,8 @@ import (
 // tests prove apply is idempotent without root or a VM.
 type sim struct {
 	*system.Fake
+	// miseLs, when set, answers mise ls in place of the sim's own.
+	miseLs    func(system.Cmd) (system.Result, error)
 	m         *manifest.Manifest
 	pkgs      map[string]string // package -> version
 	groups    map[string][]string
@@ -932,6 +934,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "systemd-analyze":
 		return res("")
 	case miseBin:
+		if arg(0) == "ls" && s.miseLs != nil {
+			return s.miseLs(c)
+		}
 		if arg(0) != "--version" && s.miseConfigBroken(c) {
 			return failed(c)
 		}

@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -185,8 +186,17 @@ func TestUnreadableMiseConfigFailsOnlyTheAgentsSteps(t *testing.T) {
 // An old config.toml in a directory the agent cannot write (root's) fails
 // only the agent's steps, and the fix gives back the directory and the file.
 func TestUnwritableMiseConfigEndsWithTheFix(t *testing.T) {
+	for verb, old := range map[string]string{
+		"write":  legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "experimental = true\n",
+		"remove": legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0"),
+	} {
+		unwritableMiseConfig(t, verb, old)
+	}
+}
+
+func unwritableMiseConfig(t *testing.T, verb, old string) {
+	t.Helper()
 	s := newSim(t)
-	old := legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "experimental = true\n"
 	s.Files["/home/agent/.config/mise"] = &system.FakeFile{Dir: true, Mode: 0o755, Owner: "root", Group: "root"}
 	s.Files["/home/agent/.config/mise/conf.d"] = &system.FakeFile{Dir: true, Mode: 0o755, Owner: "agent", Group: "agent"}
 	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(old), Mode: 0o644, Owner: "agent", Group: "agent"}
@@ -203,7 +213,7 @@ func TestUnwritableMiseConfigEndsWithTheFix(t *testing.T) {
 			t.Errorf("a failure that is not the agent's: %+v", f)
 		}
 	}
-	if want := "agent cannot write " + agentMiseConfig; !strings.Contains(res.Failed[0].Detail, want) {
+	if want := "agent cannot " + verb + " " + agentMiseConfig; !strings.Contains(res.Failed[0].Detail, want) {
 		t.Errorf("the failure does not say %q: %s", want, res.Failed[0].Detail)
 	}
 	if want := "then sudo chown agent:agent /home/agent/.config/mise " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
@@ -263,15 +273,58 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 			"mise selects node 24.24.0 from ~/.config/mise/conf.d/keelbox.toml, which is not installed; keelbox apply " + box},
 		"mise unreadable": {"", false, miseSelection{}, engine.LevelFail, "node not on the agent's PATH; keelbox apply " + box},
 		"config.toml broken": {"", false, miseSelection{Broken: "~/.config/mise/config.toml"}, engine.LevelFail,
-			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove that file"},
+			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove the file it names"},
 		"a home file broken": {"", false, miseSelection{Broken: miseBrokenInHome}, engine.LevelFail,
-			"mise cannot load a mise config file in the agent's home directory, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove that file"},
+			"mise cannot load a mise config file in the agent's home directory, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove the file it names"},
 		"version not printable": {"", false, miseSelection{Source: agentMiseConfig}, engine.LevelFail,
 			"mise selects node from ~/.config/mise/config.toml, which is not installed; " + unuse("~/.config/mise/config.toml")},
 	} {
 		f := pinFinding(e, "node", c.have, c.ran, "v24.24.0", c.sel)
 		if f.Level != c.level || f.Detail != c.want {
 			t.Errorf("%s: %v %q\nwant %v %q", name, f.Level, f.Detail, c.level, c.want)
+		}
+	}
+}
+
+// miseLsRetries counts the mise ls runs that left a config out.
+func miseLsRetries(s *sim) int {
+	var n int
+	for _, c := range s.Calls {
+		if c.Name == miseBin && len(c.Args) > 0 && c.Args[0] == "ls" && (len(c.Env) > 0 || c.Dir == "/") {
+			n++
+		}
+	}
+	return n
+}
+
+// A mise ls that times out (exit -1) or does not start is not taken for a
+// broken config: doctor does not retry, and gives its ordinary finding.
+func TestDoctorDoesNotRetryMiseLsThatDidNotExit(t *testing.T) {
+	for name, ls := range map[string]func(system.Cmd) (system.Result, error){
+		"timeout": func(c system.Cmd) (system.Result, error) {
+			r := system.Result{ExitCode: -1, Stderr: "keelbox: stopped after 1m0s"}
+			return r, &system.ExitError{Cmd: c, Result: r}
+		},
+		"did not start": func(c system.Cmd) (system.Result, error) {
+			return system.Result{ExitCode: -1}, errors.New("runuser: no such file")
+		},
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		if _, err := engine.Apply(context.Background(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+		delete(s.mise, "node@"+e.M.Node)
+		s.miseLs = ls
+		s.Calls = nil
+		if sel, exited := miseSelects(context.Background(), e, "node"); exited || sel.Broken != "" {
+			t.Errorf("%s: miseSelects %+v exited %v", name, sel, exited)
+		}
+		if f, want := nodeFinding(t, e), "node not on the agent's PATH; keelbox apply "+e.Cfg.Box; f.Level != engine.LevelFail || f.Detail != want {
+			t.Errorf("%s: %v %q\nwant %q", name, f.Level, f.Detail, want)
+		}
+		if n := miseLsRetries(s); n != 0 {
+			t.Errorf("%s: doctor retried mise ls %d times", name, n)
 		}
 	}
 }
@@ -330,12 +383,13 @@ func TestDoctorNamesWhereTheAgentsNodeComesFrom(t *testing.T) {
 func TestBrokenMiseConfigDoesNotStopApply(t *testing.T) {
 	const broken = "[tools]\nnode =\n"
 	for name, c := range map[string]struct {
-		files []string
-		names string
+		files   []string
+		names   string
+		retries int // mise ls runs miseBroken needs, for Node only
 	}{
-		"config.toml": {[]string{agentMiseConfig}, "~/.config/mise/config.toml"},
-		"~/mise.toml": {[]string{agentHomeMiseToml}, miseBrokenInHome},
-		"both":        {[]string{agentMiseConfig, agentHomeMiseToml}, miseBrokenInHome},
+		"config.toml": {[]string{agentMiseConfig}, "~/.config/mise/config.toml", 1},
+		"~/mise.toml": {[]string{agentHomeMiseToml}, miseBrokenInHome, 2},
+		"both":        {[]string{agentMiseConfig, agentHomeMiseToml}, "~/.config/mise/config.toml and " + miseBrokenInHome, 3},
 	} {
 		s := newSim(t)
 		e := simEnv(t, s, testConfig(t, ""))
@@ -372,9 +426,22 @@ func TestBrokenMiseConfigDoesNotStopApply(t *testing.T) {
 				t.Errorf("%s: after apply, %s/%s pending: %s", name, it.Module, it.Step, it.Detail)
 			}
 		}
-		want := "mise cannot load " + c.names + ", so node does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove that file"
-		if f := nodeFinding(t, e); f.Level != engine.LevelFail || f.Detail != want {
-			t.Errorf("%s: doctor: %v %q\nwant %q", name, f.Level, f.Detail, want)
+		s.Calls = nil
+		found := (Runtime{}).Verify(ctx, e)
+		for _, tool := range []string{"node", "pnpm"} {
+			want := "mise cannot load " + c.names + ", so " + tool + " does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove the file it names"
+			var got engine.Finding
+			for _, f := range found {
+				if f.Check == tool {
+					got = f
+				}
+			}
+			if got.Level != engine.LevelFail || got.Detail != want {
+				t.Errorf("%s: doctor %s: %v %q\nwant %q", name, tool, got.Level, got.Detail, want)
+			}
+		}
+		if n := miseLsRetries(s); n != c.retries {
+			t.Errorf("%s: doctor retried mise ls %d times, want %d (once, for Node)", name, n, c.retries)
 		}
 		for _, f := range c.files {
 			if got := s.content(f); got != broken {
