@@ -7,7 +7,7 @@
 #   exact     caddy, restic: release binaries checked against these checksums.
 manifest: 1
 channel: stable
-release: "2026.11.4"
+release: "2026.12.0"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -26,14 +26,17 @@ github_cli:
   # Primary key fingerprint of https://cli.github.com/packages/githubcli-archive-keyring.gpg
   gpg_fingerprint: 2C6106201985B60E6C7AC87323F3D4EA75716059
 
+# Checksums from the release's SHASUMS256.asc, whose GPG signature was
+# verified against mise's release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D.
 mise:
-  version: 2026.11.2
+  version: 2026.12.14
   sha256:
-    amd64: c914dc3be1ad3588c3a7fa8ddae86c65e77eaf1777aa4a900c215e467f4c94a4
-    arm64: 4d69f304a1501441cf455f6c7f96b117a10c27a568cdda3b5d1fa8e67476b038
+    amd64: 96d3df4db1da424866732d9b0c1b7341b9ecc7b8e683268b301369e7bd8321a3
+    arm64: c89d1af453f34a5042d274ea84bba4a4ac31f26ef129f1c7ce0a0d86dbb1e648
 
-node: 24.22.2
-pnpm: 12.17.0
+# Versions only: mise installs these and checks the downloads itself.
+node: 24.24.0
+pnpm: 12.30.1
 
 tmux:
   resurrect: cff343cf9e81983d3da0c8562b01616f12e8d548
@@ -52,7 +55,7 @@ caddy:
 # SHA256SUMS, whose GPG signature was verified against restic's release key
 # CF8F18F2844575973F79D4E191A6868BD3F7A907 (Alexander Neumann).
 restic:
-  version: 0.19.1
+  version: 0.20.0
   sha256:
-    amd64: f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c
-    arm64: a5f64aaab53d51e311fa3829124c5b703f2d14cf187d8640b6be3b2b49376465
+    amd64: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+    arm64: 1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef

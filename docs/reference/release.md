@@ -172,4 +172,4 @@ A development build, whose `version` shows a git description or `dev`, never dow
 
 An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
 
-Checksums and key fingerprints come from the vendors. The source of the Caddy and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
+Checksums and key fingerprints come from the vendors. The source of the Caddy, mise and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
