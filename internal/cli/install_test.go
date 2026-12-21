@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -243,10 +244,14 @@ func TestInstallWithNoAnswer(t *testing.T) {
 	if code != 1 || out != "" {
 		t.Errorf("exit %d, stdout %q", code, out)
 	}
-	for _, w := range []string{"keelbox: not installed: request ", "root's install service did not take it up within 1", "run the same command again in a few minutes", "keelbox doctor devbox\n"} {
+	for _, w := range []string{"keelbox: not installed: request ", "run the same command again in a few minutes", "keelbox doctor devbox\n"} {
 		if !strings.Contains(errOut, w) {
 			t.Errorf("stderr lacks %q:\n%s", w, errOut)
 		}
+	}
+	// The message gives the time waited, which on a loaded machine runs past installAckWait.
+	if !regexp.MustCompile(`root's install service did not take it up within [0-9]+ms\.`).MatchString(errOut) {
+		t.Errorf("stderr lacks the time waited:\n%s", errOut)
 	}
 	if n := <-writes; n < 2 {
 		t.Errorf("the request was written %d time(s); want it written again while root does not answer", n)
