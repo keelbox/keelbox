@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,19 @@ func kbIn(t *testing.T, env []string, stdin string, args ...string) (string, int
 	return string(out), code
 }
 
+// quotingCases are words a shell changes when they reach it unquoted:
+// spaces, quotes, $, command substitution, globs that match (/e* is /etc on
+// any box), a newline, a leading -, an empty word and words outside ASCII.
+// internal/cli's tests hold the same list.
+var quotingCases = []string{
+	"a  b", "it's", `say "hi"`, "$HOME", "${HOME}", "`id`", "$(id)", "/e*", "*", "[a]", "{a,b}", "~",
+	"-n", "--", "-rf /", "", "line one\nline two", "ends\n", "tab\there", `back\slash`,
+	"a;b", "a&&b", "a|b", "#c", "!x", "café ☃", "日本語",
+}
+
+// quotingWant is what printf '%s|' prints for quotingCases.
+func quotingWant() string { return strings.Join(quotingCases, "|") + "|" }
+
 // TestLaptopCommands: keelbox ssh BOX -- CMD and keelbox skills over real
 // SSH: the command's own exit code and words, input passed through, 255
 // when ssh does not log in, and a skill copied as the agent without the
@@ -64,6 +78,28 @@ func TestLaptopCommands(t *testing.T) {
 		t.Fatalf("--admin without a terminal: %d %q, want exit 2 and nothing run", code, out)
 	}
 	logf(t, "PASS ssh --: exit code, words, stdin, agent, and --admin refused without a terminal")
+
+	// Words a shell changes when they reach it unquoted arrive as given:
+	// over SSH from here, and on the box itself, where keelbox reaches the
+	// agent through sudo -i.
+	words := append([]string{"ssh", cfg, "--", "printf", "%s|"}, quotingCases...)
+	if out, code := kbIn(t, nil, "", words...); code != 0 || out != quotingWant() {
+		t.Fatalf("words over SSH: %d %q, want %q", code, out, quotingWant())
+	}
+	pub, err := os.ReadFile(keyPath + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := fmt.Sprintf("version: 1\nbox: %s\ntarget:\n  provider: local\nusers:\n  admin:\n    ssh_authorized_keys: [%q]\n  agent:\n    ssh_authorized_keys: [%q]\n",
+		strings.TrimSuffix(filepath.Base(cfg), ".yaml"), strings.TrimSpace(string(pub)), strings.TrimSpace(string(pub)))
+	sshInput(t, host, "admin", local, "cat > /tmp/kb-local.yaml")
+	sshInput(t, host, "admin", strings.Join(quotingCases, "\x00")+"\x00", "cat > /tmp/kb-words")
+	if out, err := sshRun(t, host, "admin", nil, "xargs -0 -a /tmp/kb-words keelbox ssh /tmp/kb-local.yaml -- printf '%s|' 2>/tmp/kb-err"); err != nil || out != quotingWant() {
+		errOut, _ := sshRun(t, host, "admin", nil, "cat /tmp/kb-err")
+		t.Fatalf("words on the box: %v %q, want %q; stderr: %s", err, out, quotingWant(), errOut)
+	}
+	must(t, host, "admin", "keelbox ssh /tmp/kb-local.yaml -- id -un 2>/dev/null; keelbox ssh /tmp/kb-local.yaml -- sh -c 'exit 9' 2>/dev/null; echo code=$?", "agent\ncode=9")
+	logf(t, "PASS ssh --: quoting cases as given over SSH and on the box through sudo -i")
 
 	// A port nothing listens on: ssh does not log in, and keelbox says so.
 	data, err := os.ReadFile(cfg)

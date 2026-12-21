@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -62,9 +63,20 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 // local wraps a command to run as the account on this machine.
 func (s *shell) local(ctx context.Context, remote string) *exec.Cmd {
 	if os.Geteuid() == 0 || os.Getenv("USER") != s.user {
-		return exec.CommandContext(ctx, "sudo", "-iu", s.user, "--", "sh", "-c", remote)
+		return exec.CommandContext(ctx, "sudo", "-iu", s.user, "--", "sh", "-c", viaSudoLogin(remote))
 	}
 	return exec.CommandContext(ctx, "sh", "-c", remote)
+}
+
+// viaSudoLogin wraps remote so that sh gets it unchanged through sudo -i.
+// sudo -i (and sudo-rs) hands its command to the login shell with a
+// backslash before every character but letters, digits, _, - and $. The
+// login shell then expands each $ and drops each newline, as a backslash
+// before a newline joins two lines, so an argument such as '$HOME' or one
+// holding a newline arrived changed. The command goes as base64, which has
+// neither, and the wrapper that decodes it has no $.
+func viaSudoLogin(remote string) string {
+	return "eval \"`printf %s " + base64.StdEncoding.EncodeToString([]byte(remote)) + " | base64 -d`\""
 }
 
 // interactive runs remote on the user's terminal; keelbox sees none of it.

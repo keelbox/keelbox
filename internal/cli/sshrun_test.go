@@ -3,7 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,12 +25,33 @@ func TestShellWords(t *testing.T) {
 		{[]string{"echo", "it's", "$HOME"}, `echo 'it'\''s' '$HOME'`},
 		{[]string{"sh", "-c", "cd x && make"}, "sh -c 'cd x && make'"},
 		{[]string{""}, "''"},
+		{[]string{"ls", "/e*"}, "ls '/e*'"},
+		{[]string{"rm", "-rf", "x"}, "rm -rf x"},
+		{[]string{"echo", "a\nb"}, "echo 'a\nb'"},
+		{[]string{"echo", "café"}, "echo 'café'"},
 	} {
 		if got := shellWords(c.in); got != c.want {
 			t.Errorf("%q: %s, want %s", c.in, got, c.want)
 		}
 	}
+	// What sh makes of the quoted words is the words themselves.
+	out, err := exec.Command("sh", "-c", shellWords(append([]string{"printf", "%s|"}, quotingCases...))).Output()
+	if err != nil || string(out) != quotingWant() {
+		t.Errorf("sh read the words as %q, %v; want %q", out, err, quotingWant())
+	}
 }
+
+// quotingCases are words a shell changes when they reach it unquoted:
+// spaces, quotes, $, command substitution, globs that match (/e* is /etc on
+// any box), a newline, a leading -, an empty word and words outside ASCII.
+var quotingCases = []string{
+	"a  b", "it's", `say "hi"`, "$HOME", "${HOME}", "`id`", "$(id)", "/e*", "*", "[a]", "{a,b}", "~",
+	"-n", "--", "-rf /", "", "line one\nline two", "ends\n", "tab\there", `back\slash`,
+	"a;b", "a&&b", "a|b", "#c", "!x", "café ☃", "日本語",
+}
+
+// quotingWant is what printf '%s|' prints for quotingCases.
+func quotingWant() string { return strings.Join(quotingCases, "|") + "|" }
 
 // On this machine as the box: the command gets its words as given, its
 // input, and keelbox exits with its code.
@@ -37,6 +61,11 @@ func TestRunOnBoxHere(t *testing.T) {
 	o := options{hasRemote: true, remote: []string{"sh", "-c", `printf '%s|' "$0" "$1"; exit 7`, "a b", "c'd"}}
 	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 7 || out.String() != "a b|c'd|" {
 		t.Errorf("%d %q %q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	o.remote = append([]string{"printf", "%s|"}, quotingCases...)
+	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 0 || out.String() != quotingWant() {
+		t.Errorf("words: %d %q, want %q", code, out.String(), quotingWant())
 	}
 	o.remote = nil
 	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 2 || !strings.Contains(errb.String(), "keelbox ssh lab -- uptime") {
@@ -92,10 +121,81 @@ exec sh -c "$1"
 	if code, out, _ := run("echo", "a  b"); code != 0 || out != "a  b\n" {
 		t.Errorf("words: %d %q", code, out)
 	}
+	if code, out, _ := run(append([]string{"printf", "%s|"}, quotingCases...)...); code != 0 || out != quotingWant() {
+		t.Errorf("words: %d %q, want %q", code, out, quotingWant())
+	}
 	t.Setenv("FAIL", "1")
 	if code, _, e := run("true"); code != exitNoConnection || !strings.Contains(e, "could not log in to lab as kbtest at 192.0.2.10; the command did not run") {
 		t.Errorf("no connection: %d %s", code, e)
 	}
+}
+
+// On this machine as another account, through sudo -i: sudo escapes the
+// command for the login shell, which expanded $ and joined lines in the
+// words before viaSudoLogin. The fake sudo escapes as sudo and sudo-rs do.
+func TestRunOnBoxHereThroughSudo(t *testing.T) {
+	cfg, _ := fakeVendors(t)
+	t.Setenv("USER", "someone-else")
+	bin := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(bin, "sudo")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv(fakeSudoEnv, "1")
+	var out, errb bytes.Buffer
+	o := options{hasRemote: true, remote: append([]string{"printf", "%s|"}, quotingCases...)}
+	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 0 || out.String() != quotingWant() {
+		t.Errorf("words: %d %q %q, want %q", code, out.String(), errb.String(), quotingWant())
+	}
+	out.Reset()
+	o.remote = []string{"sh", "-c", "cat; exit 7"}
+	c := (&shell{user: "kbtest"}).local(context.Background(), shellWords(o.remote))
+	c.Stdin, c.Stdout = strings.NewReader("in\n"), &out
+	if err := c.Run(); commandExit(context.Background(), err) != 7 || out.String() != "in\n" {
+		t.Errorf("stdin and exit code: %v %q", err, out.String())
+	}
+}
+
+// fakeSudoEnv makes the test binary stand in for sudo -iu USER -- CMD...
+const fakeSudoEnv = "KEELBOX_TEST_FAKE_SUDO"
+
+// sudoUnescaped are the bytes sudo -i leaves as they are.
+const sudoUnescaped = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-$"
+
+// fakeSudo does what sudo -i does with a command: it joins the words with
+// a space, puts a backslash before every byte but letters, digits, _, - and
+// $, and hands the result to the login shell's -c.
+func fakeSudo(args []string) int {
+	if len(args) < 4 || args[0] != "-iu" || args[2] != "--" {
+		fmt.Fprintf(os.Stderr, "fake sudo: unexpected arguments %q\n", args)
+		return 125
+	}
+	var b strings.Builder
+	for i, w := range args[3:] {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		for j := 0; j < len(w); j++ {
+			if c := w[j]; !strings.ContainsRune(sudoUnescaped, rune(c)) {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(w[j])
+		}
+	}
+	c := exec.Command("sh", "-c", b.String())
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		return 126
+	}
+	return 0
 }
 
 // What follows -- is the box's: --help there is not keelbox's help.

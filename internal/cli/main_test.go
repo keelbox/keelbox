@@ -11,6 +11,9 @@ import (
 // TestMain keeps every test off real boxes: destroy's Tailscale sign-out
 // would otherwise run ssh to the fake clouds' addresses.
 func TestMain(m *testing.M) {
+	if os.Getenv(fakeSudoEnv) == "1" {
+		os.Exit(fakeSudo(os.Args[1:]))
+	}
 	signOutTailscale = func(context.Context, *config.Config, string, options) error { return nil }
 	// Tests run as a script would, also when an agent runs them.
 	_ = os.Unsetenv("CLAUDECODE")
