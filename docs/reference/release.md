@@ -178,8 +178,8 @@ Checksums and key fingerprints come from the vendors. The source of the Caddy, m
 
 unattended-upgrades installs updates from the Tailscale, Docker and GitHub CLI repositories along with Ubuntu's, for each feature that is on. It runs once a day, between 06:00 and 07:00 in the box's timezone, or soon after boot if the box was off then; after `keelbox resume` it can overlap the apply.
 
-- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` lets apt take the newest `5:SERIES.*` and nothing else; apply moves it with the series. containerd, Buildx and Compose take Docker's newest.
-- **A Docker update restarts the system daemon**, stopping its containers. Those with a restart policy come back, as after a reboot: `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker runs on until it restarts.
-- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for a few seconds and returns with the same address and sign-in. A new connection then fails; an open SSH session is expected to wait.
+- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` means apt's upgrades and unattended-upgrades take the newest `5:SERIES.*` and nothing else; apply moves it with the series. containerd, Buildx and Compose take Docker's newest.
+- **A Docker update restarts the system daemon**, stopping its containers. Those with a restart policy come back, as after a reboot. Give one a policy with `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker runs on until it restarts.
+- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for seconds and returns with its address and sign-in. A new connection then fails; an open SSH session is expected to wait.
 
 To keep a package where it is, hold it as the admin: `sudo apt-mark hold tailscale`.

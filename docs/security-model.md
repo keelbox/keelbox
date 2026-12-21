@@ -292,7 +292,7 @@ With `auto`, the default, the agent has any package installed that passes the [c
 - apt may upgrade a dependency, never a deny-listed one;
 - an install runs as root, outside `users.agent.limits`, and can fill the disk.
 
-Unattended updates patch a package once Ubuntu ships a fix, Tailscale and GitHub CLI once their vendors publish one, and Docker Engine once Docker publishes one in the release's series; nothing before that, and nothing from a source keelbox did not add. `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
+Unattended updates patch a package once Ubuntu ships a fix, Tailscale and GitHub CLI once their vendors publish one, and Docker Engine once Docker publishes one in the release's series; nothing before that, and nothing from a host keelbox did not add. `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
 
 ### `users.agent.permissions: full`
 
