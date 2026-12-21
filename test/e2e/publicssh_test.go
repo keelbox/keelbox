@@ -223,6 +223,19 @@ func remoteControlChecks(t *testing.T, host, cfg string) {
 		t.Errorf("sessions before sign-in: %v\n%s", err, out)
 	}
 	logf(t, "PASS remote control installed and waiting for sign-in (%s)", strings.Join(strings.Fields(st), " "))
+
+	// A cloned repository with its own MCP servers, never trusted: doctor
+	// names it, run as the agent on the box (ADR 0103), and stops once it
+	// is gone.
+	must(t, host, "agent", "git init -q ~/projects/e2e-cloned && echo '{}' > ~/projects/e2e-cloned/.mcp.json && echo made", "made")
+	if out, _ := kb(t, "doctor", cfg); !strings.Contains(out, "claude-remote-control-trust") || !strings.Contains(out, "~/projects/e2e-cloned") {
+		t.Errorf("doctor with an untrusted repository in ~/projects:\n%s", out)
+	}
+	must(t, host, "agent", "rm -rf ~/projects/e2e-cloned && echo gone", "gone")
+	if out, _ := kb(t, "doctor", cfg); strings.Contains(out, "claude-remote-control-trust") {
+		t.Errorf("doctor after the repository went:\n%s", out)
+	}
+	logf(t, "PASS doctor names an untrusted repository under Remote Control's folder")
 }
 
 // TestHetznerPublicSSH: the Cloud Firewall is created with the server and

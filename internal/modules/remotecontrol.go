@@ -2,7 +2,9 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -195,6 +197,213 @@ func verifyRemoteControl(ctx context.Context, e *engine.Env) engine.Finding {
 	// them, not a failure of the box.
 	return warn("agents", "claude-remote-control", "needs you: signed in but not running ("+detail+"). Answer Claude Code's two first-run questions: keelbox login "+e.Cfg.Box+
 		" claude-code. Logs, as "+e.Cfg.Users.Agent.Name+": journalctl --user -u "+RemoteControlUnit)
+}
+
+// rcReposPy lists, one per line, the git repositories under the Remote
+// Control directory (argv[1], from the agent's home) that supply something a
+// session there would run or connect without asking, and that Claude Code
+// has not been told to trust: neither the repository's folder nor its root
+// (for a worktree, the main checkout's) has
+// projects[<path>].hasTrustDialogAccepted true in the agent's ~/.claude.json,
+// under the path as written or with links resolved
+// (docs/adr/0103-repositories-under-remote-control.md). What counts, in the
+// repository's folder or a folder up to two levels inside it, since a
+// session can start in any of them: a .mcp.json, a skill in
+// .claude/skills, or a .claude/settings.json or settings.local.json with
+// hooks, an env block or a command Claude Code runs from a project file. A
+// settings file that is not a JSON object counts too, as do one behind a
+// link and one over 1 MiB, which it does not read. It reads no other key of
+// ~/.claude.json.
+//
+// Everything it reads is the agent's, so it opens only regular files,
+// without waiting on a FIFO, each up to a size limit, and an entry it
+// cannot make sense of never stops the rest. A file or folder the agent
+// cannot read is one Claude Code, running as the agent, cannot read either,
+// so it counts for nothing, and a folder is a repository only when the
+// agent can see its .git. It looks three levels down for repositories,
+// skips hidden folders, node_modules and links, and does not look for
+// repositories inside one; when the directory is itself a repository
+// (spawn: worktree) it reports nothing. After 50,000 folders (argv[2], for
+// tests) it stops and prints "+"; the timeout bounds the rest. A name with characters outside a
+// plain set prints as "?", so nothing the agent names reaches the user's
+// terminal as control codes. It exits 2 when ~/.claude.json
+// cannot be read or parsed.
+const rcReposPy = `import json,os,re,stat,sys
+sys.excepthook=lambda *a: os._exit(2)
+class Big(Exception): pass
+class Odd(Exception): pass
+def read(f,n):
+    try: fd=os.open(f,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_NOCTTY)
+    except (FileNotFoundError,NotADirectoryError,PermissionError): return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise Odd()
+        b=os.read(fd,n+1)
+    finally: os.close(fd)
+    if len(b)>n: raise Big()
+    return b
+h=os.path.expanduser("~")
+base=os.path.join(h,sys.argv[1])
+os.path.isdir(base) or sys.exit(0)
+os.path.lexists(os.path.join(base,".git")) and sys.exit(0)
+b=read(os.path.join(h,".claude.json"),16<<20)
+p={} if b is None else json.loads(b).get("projects",{})
+isinstance(p,dict) or sys.exit(2)
+sys.excepthook=sys.__excepthook__
+seen=0; lim=int(sys.argv[2]) if len(sys.argv)>2 else 50000
+def count():
+    global seen
+    seen+=1
+    if seen>lim: raise OverflowError
+def trusted(d):
+    return any(isinstance(p.get(k),dict) and p[k].get("hasTrustDialogAccepted") is True for k in (d,os.path.realpath(d)))
+def root(d):
+    g=os.path.join(d,".git")
+    try: m=os.lstat(g).st_mode
+    except OSError: return None
+    if stat.S_ISDIR(m): return d
+    try: t=read(g,4096) or b""
+    except Exception: t=b""
+    t=t.decode("utf-8","replace").strip()
+    t=os.path.normpath(os.path.join(d,t[7:].strip())) if t.startswith("gitdir:") else ""
+    if "/.git/worktrees/" in t and os.path.isfile(os.path.join(t,"commondir")): return t.split("/.git/worktrees/")[0]
+    return d
+runs={"hooks","env","apiKeyHelper","awsAuthRefresh","awsCredentialExport","gcpAuthRefresh","otelHeadersHelper","statusLine","fileSuggestion"}
+def here(d):
+    if os.path.lexists(os.path.join(d,".mcp.json")): return True
+    k=os.path.join(d,".claude","skills")
+    try: ks=os.listdir(k)[:200]
+    except OSError: ks=[]
+    if any(os.path.lexists(os.path.join(k,x,"SKILL.md")) for x in ks): return True
+    for s in ("settings.json","settings.local.json"):
+        try: v=read(os.path.join(d,".claude",s),1<<20)
+        except Odd: continue
+        except Exception: return True
+        if v is None: continue
+        try: v=json.loads(v)
+        except Exception: return True
+        if not isinstance(v,dict) or any(v.get(k) for k in runs): return True
+    return False
+def plain(c,x):
+    return not (x.startswith(".") or x=="node_modules" or os.path.islink(c)) and os.path.isdir(c)
+def supplies(r):
+    todo=[(r,0)]
+    while todo:
+        d,n=todo.pop()
+        if here(d): return True
+        if n>=2: continue
+        try: names=os.listdir(d)
+        except OSError: continue
+        for x in names:
+            c=os.path.join(d,x)
+            if plain(c,x):
+                count()
+                todo.append((c,n+1))
+    return False
+out=[]; todo=[(base,0)]; cut=False
+try:
+    while todo:
+        d,n=todo.pop()
+        try: names=os.listdir(d)
+        except OSError: continue
+        for x in names:
+            c=os.path.join(d,x)
+            try:
+                if not plain(c,x): continue
+                count()
+                r=root(c)
+                if r is None:
+                    n<2 and todo.append((c,n+1))
+                elif not (trusted(c) or trusted(r)) and supplies(c):
+                    out.append(os.path.relpath(c,h))
+            except OverflowError: raise
+            except Exception: continue
+except OverflowError: cut=True
+for r in sorted("~/"+r if re.fullmatch(r"[A-Za-z0-9._@+/-]{1,200}",r) else "?" for r in out):
+    print(r)
+cut and print("+")
+`
+
+// rcRepoRe is a line rcReposPy prints: a path in the agent's home.
+var rcRepoRe = regexp.MustCompile(`^~/[A-Za-z0-9._@+/-]{1,200}$`)
+
+// rcReposTimeout bounds the check: what it reads is the agent's, and a
+// doctor run must not wait on it.
+const rcReposTimeout = 20 * time.Second
+
+// verifyRemoteControlRepos warns about repositories under the Remote Control
+// directory whose hooks and MCP servers a Remote Control session would run
+// without asking, because Claude Code has not been told to trust them. A
+// check that cannot run, or stops early with nothing to report, says so as
+// an ok finding: this is advice, not a state of the box.
+func verifyRemoteControlRepos(ctx context.Context, e *engine.Env) []engine.Finding {
+	cmd := system.As(e.Cfg.Users.Agent.Name, "/usr/bin/python3", "-I", "-c", rcReposPy, e.Cfg.RemoteControlDir())
+	cmd.Timeout = rcReposTimeout
+	dir := "~/" + e.Cfg.RemoteControlDir()
+	out, err := system.Output(ctx, e.X, cmd)
+	if err != nil {
+		why := "the check did not finish within 20 seconds or could not start"
+		var ee *system.ExitError
+		if errors.As(err, &ee) && ee.Result.ExitCode == 2 {
+			why = "~/.claude.json could not be read as JSON"
+		}
+		return []engine.Finding{ok("agents", "claude-remote-control-trust", "not checked: "+why+". Repositories in "+dir+" that Claude Code has not been told to trust may go unnamed")}
+	}
+	var named []string
+	unprintable, cut := 0, false
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		switch {
+		case l == "":
+		case l == "+":
+			cut = true
+		case rcRepoRe.MatchString(l):
+			named = append(named, l)
+		default:
+			unprintable++
+		}
+	}
+	total := len(named) + unprintable
+	if total == 0 {
+		if cut {
+			return []engine.Finding{ok("agents", "claude-remote-control-trust", "no untrusted repositories in the first 50,000 folders of "+dir+"; doctor did not look further")}
+		}
+		return nil
+	}
+	example := dir + "/<repository>"
+	if len(named) > 0 {
+		example = named[0]
+	}
+	shown := named
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	unnamed := func(n int) string {
+		if n == 1 {
+			return "one with a name doctor does not print"
+		}
+		return fmt.Sprintf("%d with names doctor does not print", n)
+	}
+	list := strings.Join(shown, ", ")
+	switch rest := total - len(shown); {
+	case rest == 0:
+	case list == "":
+		list = unnamed(rest)
+	case len(named) <= 5:
+		list += ", and " + unnamed(rest)
+	default:
+		list += fmt.Sprintf(", and %d more", rest)
+	}
+	if cut {
+		list += " (doctor looked at the first 50,000 folders only)"
+	}
+	trust := "trust it"
+	lead := "Claude Code has not been told to trust this repository in " + dir + ": " + list + ". A Remote Control session in it would use its hooks, env block and helper commands, and its skills' hooks, and connect its .mcp.json servers, without asking. Read its"
+	if total > 1 {
+		lead = "Claude Code has not been told to trust these repositories in " + dir + ": " + list + ". A Remote Control session in one would use its hooks, env block and helper commands, and its skills' hooks, and connect its .mcp.json servers, without asking. Read each one's"
+		trust = "trust each one"
+	}
+	return []engine.Finding{warn("agents", "claude-remote-control-trust", fmt.Sprintf(
+		"%s .claude/ folders and .mcp.json files, subfolders included, then %s once: keelbox ssh %s, then cd %s && claude, and answer yes",
+		lead, trust, e.Cfg.Box, example))}
 }
 
 // RemoteControlSummary is a one-line state for keelbox status.
