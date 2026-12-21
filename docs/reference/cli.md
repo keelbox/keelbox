@@ -1005,7 +1005,7 @@ Flags:
   --binary PATH           keelbox binary to upload (default: this one, keelbox-linux-<arch> beside
                           it, or the same release, downloaded and verified)
   --list                  list snapshots
-  --remove-unreadable ID  remove a snapshot restic cannot read, which an error named
+  --remove-unreadable ID  remove a damaged snapshot file an error named
 ```
 <!-- keelbox backup --help: end -->
 
@@ -1132,7 +1132,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--list` | `ssh-config`, `skills`, `expose`, `backup` | `ssh-config`: print the file. `skills`: list the skills on this computer. `expose`: list previews. `backup`: list snapshots. |
 | `--skill NAME[,NAME]` | `skills` | The skills to copy, without asking. |
 | `--remove NAME` | `expose` | Stop publishing a preview. |
-| `--remove-unreadable ID` | `backup` | Remove an unreadable snapshot. |
+| `--remove-unreadable ID` | `backup` | Remove a damaged snapshot file an error named. |
 | `--target PATH` | `restore` | The directory to restore into. |
 | `--overwrite` | `skills`, `restore` | `skills`: replace a different skill of the same name. `restore`: restore over the original path. |
 | `--channel NAME` | `notify test` | Test one channel. |

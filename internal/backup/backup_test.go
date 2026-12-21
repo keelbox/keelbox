@@ -90,6 +90,11 @@ func TestUnreadableReadsResticsErrors(t *testing.T) {
 		"Fatal: unable to create lock in backend: repository is already locked",
 		// "invalid data returned" in a later line is not this file's cause.
 		"failed to load snapshot bcd2bd9d: Access Denied.\nsomething else: invalid data returned",
+		// Nor in the same JSON message after an escaped newline.
+		`{"message_type":"exit_error","code":1,"message":"failed to load snapshot bcd2bd9d: Access Denied.\nLoadRaw(\u003csnapshot/bcd2bd9db4\u003e): invalid data returned"}`,
+		// The words must open the cause, not appear in it.
+		"failed to load snapshot bcd2bd9d: client.GetObject: response too short",
+		"failed to load snapshot bcd2bd9d: client.GetObject: Access Denied (ciphertext verification failed)",
 	} {
 		err := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1, Stderr: stderr}}
 		if got := unreadable(err); got != "" {

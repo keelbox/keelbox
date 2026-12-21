@@ -478,7 +478,7 @@ var commands = []cmdDoc{
 		summary:  "back up the box now with restic",
 		examples: []example{{"keelbox backup acme", ""}, {"keelbox backup acme --list", "list snapshots"}},
 		flags: append(append([]flagDoc{}, remote...), flagDoc{"--list", "list snapshots"},
-			flagDoc{"--remove-unreadable ID", "remove a snapshot restic cannot read, which an error named"}),
+			flagDoc{"--remove-unreadable ID", "remove a damaged snapshot file an error named"}),
 	},
 	{
 		name: "restore", args: "[snapshot] [box]", group: "Maintain",

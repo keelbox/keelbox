@@ -690,6 +690,87 @@ func TestUnreadableSnapshot(t *testing.T) {
 // object, a server error) is not damaged: it reads again once that is
 // fixed. restic's repair snapshots --forget would delete it all the same,
 // so keelbox neither suggests nor runs it.
+// Every way --remove-unreadable can stop ends with the command that gets
+// past it, and a retention error from before a failed backup is not shown
+// as current.
+func TestRemoveUnreadableSaysWhatToDo(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	broken := strings.Repeat("12", 32)
+	twin := "1212121299" + strings.Repeat("0", 54)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine}, unreadable: []string{broken}}
+	ctx := context.Background()
+	var out strings.Builder
+	fix := "keelbox backup testbox --remove-unreadable 12121212"
+
+	// Another run holds the lock.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			r.calls = append(r.calls, c)
+			return resticFail(c, 11, "Fatal: unable to create lock in backend: repository is already locked exclusively by PID 4242 on testbox by root\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "holds the repository's lock") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair while locked: %v", err)
+	}
+	// repair fails otherwise.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			return resticFail(c, 1, "Fatal: unable to save snapshot: connection reset\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair failed: %v", err)
+	}
+	// restic before 0.20.0: repair leaves the file.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			return res("Ignoring \"12121212\": failed to load snapshot 12121212: LoadRaw(<snapshot/1212121212>): invalid data returned\n\nno snapshots were modified\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "keelbox apply testbox") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair left the file: %v", err)
+	}
+	// restic before 0.20.0 answers a damaged ID with [] and exit 0: not
+	// "restic reads it".
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "snapshots" && slices.Contains(c.Args, broken) {
+			return res("[]")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || strings.Contains(err.Error(), "restic reads") || !strings.Contains(err.Error(), "keelbox apply testbox") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restic 0.19.1's empty answer: %v", err)
+	}
+	// An ambiguous prefix names the candidates and the command.
+	r.unreadable = []string{broken, twin}
+	s.restic = r.run
+	err := backup.RemoveUnreadable(ctx, e, "12121212", &out)
+	if err == nil || !strings.Contains(err.Error(), "121212121212, 121212129900") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --remove-unreadable 121212121212") {
+		t.Errorf("ambiguous prefix: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "12121212"}, &out); err == nil || !strings.HasSuffix(err.Error(), "keelbox restore 121212121212 testbox") {
+		t.Errorf("ambiguous prefix to restore: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" && !slices.Contains(c.Args, broken) {
+			t.Errorf("repair of another file: %s", c)
+		}
+	}
+
+	// A retention error left from before a failed backup is not shown.
+	b, _ := json.Marshal(backup.Status{LastAttempt: time.Now(), LastSuccess: time.Now().Add(-time.Hour), Error: "back up /home/agent: boom", RetentionError: "old"})
+	s.Files[backup.StatusPath] = &system.FakeFile{Data: b, Mode: 0o600, Owner: "root", Group: "root"}
+	for _, f := range engine.Doctor(ctx, e, All()) {
+		if f.Module == "backup" && f.Check == "retention" {
+			t.Errorf("stale retention finding: %+v", f)
+		}
+	}
+}
+
 func TestSnapshotRefusedByTheBucketIsNotRemoved(t *testing.T) {
 	s, e := backupSim(t, "")
 	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}

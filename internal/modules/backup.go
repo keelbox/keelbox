@@ -199,8 +199,9 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	// Snapshots that land while retention fails are still backups, so this
 	// is a warning of its own: old snapshots stay and the bucket grows.
 	// last_retention is new in 2026.12.1: unset, it says nothing of
-	// earlier runs.
-	if found && st.RetentionError != "" {
+	// earlier runs. A retention error from before a failed backup is
+	// stale; last-backup reports that failure.
+	if found && st.RetentionError != "" && st.Error == "" {
 		last := ""
 		if !st.LastRetention.IsZero() {
 			last = fmt.Sprintf(" (it last succeeded %s ago)", time.Since(st.LastRetention).Round(time.Minute))
