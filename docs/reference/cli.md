@@ -267,7 +267,6 @@ Flags:
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
 | `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
-| `server destroyed <date>; snapshots left` | Snapshots it left stay, billed. | `keelbox destroy acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
 `Which box?`, `keelbox status` and `keelbox status --all` use the same words.
@@ -445,7 +444,7 @@ Flags:
 - A `--size` not in the list is refused, exit 2, with the sizes that are.
 - Without a terminal, resize exits 2 without `--size` (after printing the list) or without `--yes`.
 - The size key in the config is rewritten in place, comments kept; in a config keelbox cannot edit that way, the line to set is printed.
-- On AWS resize and park need `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`, or stop before any change, exit 1; `keelbox apply acme` puts it there.
+- On AWS the box needs `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`. Without it resize stops before any change, exit 1; `keelbox apply acme` puts it there.
 - On AWS, if both the new plan and the old one fail, the box is left parked: `keelbox resume acme`.
 
 What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#resize).
@@ -472,9 +471,10 @@ Flags:
 
 - Without a terminal and without `--yes`, park exits 2.
 - On Google Cloud a VM with a second disk is refused, exit 1: only the boot disk is saved.
+- On AWS the box needs the cloud-init file named under [resize](#resize), or park exits 1.
 - On a parked box, park says so and exits 0.
 - If deleting the server fails, the server is off beside a complete snapshot: `keelbox park acme` finishes, `keelbox resume acme` starts it.
-- On AWS a snapshot park stops waiting for stays, billed once complete: [AWS](clouds.md#aws-lightsail).
+- On AWS, a park or resize that stops waiting leaves the unfinished snapshot, billed once complete, and prints the command that deletes it. Until it is complete, both exit 1, `nothing changed`.
 
 What stays billed and who can read the snapshot: [park](../guides/resize-park-resume.md#park).
 
@@ -526,7 +526,7 @@ Flags:
 - A no to either question, or a wrong box name, deletes nothing and exits 1.
 - The config stays, so `keelbox up acme` creates the server again. `keelbox ls` shows `server destroyed`.
 - A box with both a server and a parked snapshot loses both.
-- On AWS a snapshot Lightsail is still making or failed to delete stays: exit 1. The box shows `snapshots left`, and `up` refuses it, until a later destroy deletes them without asking.
+- On AWS, while a snapshot of the box is still being made, destroy changes nothing, exit 1.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
 What the check for work reads, and what else to delete: [remove a box](../guides/removing-a-box.md).
@@ -549,7 +549,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot, or snapshots `destroy` left, stay, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 
@@ -1155,7 +1155,7 @@ All are under `~/.config/keelbox/`. Two hold a secret: `credentials/`, and a `.c
 | `boxes/<box>.run.json` | An apply this computer started on the box and has not seen end. |
 | `boxes/<box>.json` | The tailnet address keelbox last reached the box at. |
 | `boxes/<box>.parked.json` | A note that the box is parked: the date, its old address and the snapshot. The snapshot's labels in the cloud are the authority. |
-| `boxes/<box>.destroyed.json` | A note that `destroy` deleted the server, and any snapshots left. Removed when `up` or `create` makes the server again. |
+| `boxes/<box>.destroyed.json` | A note that `destroy` deleted the server. Removed when `up` or `create` makes the server again. |
 | `boxes/<box>.requests.json` | How many package requests waited when this computer last heard from the box. |
 | `boxes/<box>.applied.json` | The keelbox this computer last applied to the box with, and when. |
 | `last-box` | The box a command last used. |

@@ -394,15 +394,13 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	// the instance is not to stay off while keelbox asks again.
 	limit := snapshotWait(cur.DiskGB())
 	late := fmt.Errorf("snapshot %s is not complete after %s, %s", name, provider.Span(limit), provider.LongestFor(cur.DiskGB()))
-	var fail func(err error) (*Snapshot, error)
-	// complete returns s, available, once it is the snapshot asked for.
-	complete := func(s *Snapshot) (*Snapshot, error) {
-		if !provider.Managed(s.Labels(), box) || s.FromInstanceName != cur.Name {
-			return fail(fmt.Errorf("snapshot %s is not the snapshot of %s keelbox asked for", name, cur.Name))
-		}
-		return s, nil
+	// foreign reports whether s is not the snapshot asked for: keelbox
+	// neither returns nor deletes it.
+	foreign := func(s *Snapshot) bool {
+		return !provider.Managed(s.Labels(), box) || s.FromInstanceName != cur.Name
 	}
-	fail = func(err error) (*Snapshot, error) {
+	foreignErr := fmt.Errorf("snapshot %s is not the snapshot of %s keelbox asked for; it is left, not deleted", name, cur.Name)
+	fail := func(err error) (*Snapshot, error) {
 		held := context.WithoutCancel(ctx)
 		left := &Unfinished{Name: name, Fix: c.deleteSnapshotFix(name), Cause: err}
 		s, serr := c.Snapshot(held, name)
@@ -411,11 +409,13 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 			// It may be complete by now: a delete is not risked.
 			return nil, left
 		case serr != nil || s == nil:
+		case foreign(s):
+			return nil, fmt.Errorf("%w; %w", err, foreignErr)
 		case s.State == "pending":
 			return nil, left
 		case s.State == "available" && errors.Is(err, late):
 			// Complete since the last read: kept, not deleted.
-			return complete(s)
+			return s, nil
 		}
 		if derr := c.deleteSnapshot(held, name); refusedPending(derr) {
 			// The state could not be read, and the refusal says it.
@@ -451,8 +451,10 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 			if missing++; missing > 10 {
 				return fail(fmt.Errorf("snapshot %s does not exist after Lightsail accepted it", name))
 			}
+		case s.State == "available" && foreign(s):
+			return nil, foreignErr
 		case s.State == "available":
-			return complete(s)
+			return s, nil
 		case s.State != "pending":
 			return fail(fmt.Errorf("snapshot %s is in state %s", name, s.State))
 		}
@@ -550,9 +552,8 @@ func PendingIn(all []Snapshot, box string) []Snapshot {
 // park or at a resize, whatever its state, and returns their names: what
 // is left of a box that is being destroyed. Lightsail deletes no snapshot
 // while it is pending: those are left, and the error is a *StillPending
-// that names them all. A before that is not zero limits the sweep to the
-// snapshots created before it.
-func SweepSnapshots(ctx context.Context, cl *Client, box string, before time.Time) ([]string, error) {
+// that names them all.
+func SweepSnapshots(ctx context.Context, cl *Client, box string) ([]string, error) {
 	all, err := cl.Snapshots(ctx)
 	if err != nil {
 		return nil, err
@@ -560,7 +561,7 @@ func SweepSnapshots(ctx context.Context, cl *Client, box string, before time.Tim
 	var done []string
 	left := &StillPending{}
 	for i := range all {
-		if !all[i].ofBox(box) || (!before.IsZero() && !all[i].CreatedAt.Before(before)) {
+		if !all[i].ofBox(box) {
 			continue
 		}
 		if all[i].State == "pending" {

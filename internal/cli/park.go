@@ -378,8 +378,8 @@ func snapshotUnderWay(ctx context.Context, cl cloud, cfg *config.Config, cmd, re
 		its = "Their states"
 	}
 	fmt.Fprintf(stderr, "keelbox: nothing changed: %s of %s %s still being made. A park or resize that stopped waiting left %s, or another computer is taking %s now. "+
-		"A park or resize now could leave %s behind. %s: %s. Once complete: keelbox %s %s\n",
-		provider.And(refs), cfg.Box, is, it, it, it, its, strings.Join(checks, "; "), cmd, ref)
+		"A %s now could leave %s behind. %s: %s. Once complete: keelbox %s %s\n",
+		provider.And(refs), cfg.Box, is, it, it, cmd, it, its, strings.Join(checks, "; "), cmd, ref)
 	return true, nil
 }
 
@@ -725,13 +725,8 @@ func destroyParked(ctx context.Context, cl cloud, cfg *config.Config, o options,
 		return 1
 	}
 	// What create made besides the server, which park kept for resume.
+	cl.sweep(ctx, logf)
 	mark, _ := loadParkMark(box)
-	if err := cl.sweep(ctx, logf); err != nil {
-		// The parked snapshot is gone, other snapshots of the box stay.
-		forgetParkMark(box)
-		stillValid(cfg, false, stdout)
-		return snapshotsLeft(cfg, ref, mark.Address, err, stderr)
-	}
 	st, _ := loadUpState(cfg)
 	forgetBox(cfg, mark.Address)
 	if st.Address != "" && st.Address != mark.Address {
@@ -740,6 +735,6 @@ func destroyParked(ctx context.Context, cl cloud, cfg *config.Config, o options,
 	forgetUpState(box)
 	forgetParkMark(box)
 	stillValid(cfg, false, stdout)
-	noteDestroyed(cfg, o, time.Now().UTC(), stdout, stderr)
+	noteDestroyed(cfg, o, stdout, stderr)
 	return 0
 }

@@ -76,7 +76,7 @@ func (h *hetznerCloud) destroy(ctx context.Context, srv *cloudServer, logf func(
 // sweep removes what is left of a box without a server: its firewall, and
 // any snapshot labelled as its parked one, such as one an interrupted
 // park left unfinished.
-func (h *hetznerCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
+func (h *hetznerCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 	if imgs, err := hetzner.SweepSnapshots(ctx, h.cl, h.cfg.Box); err != nil {
 		logf("could not delete a snapshot of %s: %v", h.cfg.Box, err)
 	} else {
@@ -87,7 +87,6 @@ func (h *hetznerCloud) sweep(ctx context.Context, logf func(string, ...any)) err
 	if f, err := hetzner.DestroyFirewall(ctx, h.cl, h.cfg.Box); err == nil && f != nil {
 		logf("deleted firewall %s (id %d)", f.Name, f.ID)
 	}
-	return nil
 }
 
 func (h *hetznerCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH *bool) ([]string, string, error) {

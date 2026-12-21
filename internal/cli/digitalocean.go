@@ -86,7 +86,7 @@ func (d *doCloud) destroy(ctx context.Context, srv *cloudServer, logf func(strin
 	return err
 }
 
-func (d *doCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
+func (d *doCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 	// The snapshots first: the box's tag stays while one carries it.
 	imgs, err := digitalocean.SweepSnapshots(ctx, d.cl, d.cfg.Box)
 	for _, img := range imgs {
@@ -98,7 +98,6 @@ func (d *doCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
 	if f, err := digitalocean.Sweep(ctx, d.cl, d.cfg.Box); err == nil && f != nil {
 		logf("deleted firewall %s (id %s)", f.Name, f.ID)
 	}
-	return nil
 }
 
 func (d *doCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {

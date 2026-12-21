@@ -213,7 +213,7 @@ func TestParkSnapshotLeavesOnePendingAndSaysSo(t *testing.T) {
 	// A sweep deletes what it can and names each one still pending.
 	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
 	cli.Snapshots["older"] = &awstest.Snapshot{Name: "older", Tags: tags, Created: 100, State: "available"}
-	done, err := SweepSnapshots(ctx, cl, "acme", time.Time{})
+	done, err := SweepSnapshots(ctx, cl, "acme")
 	var still *StillPending
 	if !errors.As(err, &still) || strings.Join(done, " ") != "older" || cli.Snapshots[left.Name] == nil ||
 		err.Error() != "Lightsail is still making snapshot "+left.Name+" and deletes no snapshot before it is complete" ||
@@ -221,7 +221,7 @@ func TestParkSnapshotLeavesOnePendingAndSaysSo(t *testing.T) {
 		t.Errorf("sweep with a pending snapshot: %v, %v", done, err)
 	}
 	cli.Snapshots["another"] = &awstest.Snapshot{Name: "another", Tags: tags, Created: 200, State: "pending"}
-	if _, err := SweepSnapshots(ctx, cl, "acme", time.Time{}); !errors.As(err, &still) || len(still.Names) != 2 ||
+	if _, err := SweepSnapshots(ctx, cl, "acme"); !errors.As(err, &still) || len(still.Names) != 2 ||
 		!strings.Contains(err.Error(), "making snapshots ") || !strings.Contains(err.Error(), "another") || !strings.Contains(err.Error(), left.Name) {
 		t.Errorf("sweep with two pending snapshots: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestParkedIsTheNewestAvailableTaggedSnapshot(t *testing.T) {
 	}
 	// The sweep takes what keelbox made for the box, whatever its state:
 	// parked snapshots and the snapshot of a resize.
-	done, err := SweepSnapshots(ctx, cl, "acme", time.Time{})
+	done, err := SweepSnapshots(ctx, cl, "acme")
 	if err != nil || strings.Join(done, " ") != "failed newer older resize" {
 		t.Errorf("sweep: %v, %v", done, err)
 	}
@@ -692,6 +692,51 @@ func TestASnapshotUnreadAtTheDeadlineIsLeft(t *testing.T) {
 	}
 }
 
+// retagged changes the snapshot create-instance-snapshot makes as fix
+// says, as if something other than keelbox had touched it.
+type retagged struct {
+	*awstest.CLI
+	fix func(*awstest.Snapshot)
+}
+
+func (r retagged) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	out, errOut, code, err := r.CLI.Run(ctx, args)
+	if len(args) > 1 && args[1] == "create-instance-snapshot" {
+		for _, s := range r.Snapshots {
+			r.fix(s)
+		}
+	}
+	return out, errOut, code, err
+}
+
+// A snapshot that is not the one keelbox asked for, without its tags or
+// of another instance, is neither returned nor deleted, whatever state
+// it ends in.
+func TestASnapshotNotAskedForIsLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fix  func(*awstest.Snapshot)
+	}{
+		{"untagged, complete", func(s *awstest.Snapshot) { s.Tags = nil }},
+		{"untagged, failed", func(s *awstest.Snapshot) { s.Tags, s.State = nil, "error" }},
+		{"of another instance, failed", func(s *awstest.Snapshot) { s.From, s.State = "other", "error" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, cl, in := parkedAccount(t)
+			ctx := context.Background()
+			if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+				t.Fatal(err)
+			}
+			cl.Run = retagged{CLI: cli, fix: tc.fix}
+			s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+			if s != nil || err == nil || !strings.Contains(err.Error(), "it is left, not deleted") ||
+				called(cli, "lightsail delete-instance-snapshot") != 0 || len(cli.Snapshots) != 1 {
+				t.Errorf("%+v, %v, %v", s, err, cli.Snapshots)
+			}
+		})
+	}
+}
+
 // cancelling stops the AWS CLI that creates the snapshot, as Ctrl-C does.
 type cancelling struct {
 	Runner
@@ -888,7 +933,7 @@ func TestParkCallsRefuseUntaggedResources(t *testing.T) {
 	if err := DeleteSnapshot(ctx, cl, "acme", "by-hand"); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Errorf("delete snapshot: %v", err)
 	}
-	if done, err := SweepSnapshots(ctx, cl, "acme", time.Time{}); err != nil || len(done) != 0 {
+	if done, err := SweepSnapshots(ctx, cl, "acme"); err != nil || len(done) != 0 {
 		t.Errorf("sweep: %v, %v", done, err)
 	}
 	for _, call := range cli.Calls() {

@@ -123,21 +123,14 @@ func unfinished(err error) error {
 	return &errSnapshotLeft{ref: "snapshot " + left.Name, fix: left.Fix, why: why, cause: err}
 }
 
-// snapshots is the region's snapshots: as parked last listed them, once,
-// or listed now.
-func (a *awsCloud) snapshots(ctx context.Context) ([]aws.Snapshot, error) {
+func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
 	all := a.listed
 	a.listed = nil
-	if all != nil {
-		return all, nil
-	}
-	return a.cl.Snapshots(ctx)
-}
-
-func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
-	all, err := a.snapshots(ctx)
-	if err != nil {
-		return nil, err
+	if all == nil {
+		var err error
+		if all, err = a.cl.Snapshots(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var out []pendingSnapshot
 	for _, s := range aws.PendingIn(all, a.cfg.Box) {

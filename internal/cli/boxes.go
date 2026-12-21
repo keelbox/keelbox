@@ -217,7 +217,7 @@ func listRow(name string) boxRow {
 	}
 	if m, ok := loadDestroyedMark(name); ok && isCloud(cfg.Target.Provider) {
 		// keelbox destroy deleted the server and kept the config.
-		row.address, row.status, row.state = "-", destroyedStatus(name, m), stateDestroyed
+		row.address, row.status, row.state = "-", destroyedStatus(name, m.At), stateDestroyed
 	}
 	if m, ok := loadParkMark(name); ok && isCloud(cfg.Target.Provider) {
 		// No server, so no address; the date is when it was parked.

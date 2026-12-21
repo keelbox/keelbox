@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
+	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -44,8 +44,8 @@ type awsCloud struct {
 	cl  *aws.Client
 	cfg *config.Config
 	// listed is the region's snapshots as parked last read them, for the
-	// underWay that follows it in park: one list for both. underWay uses
-	// it once.
+	// underWay that follows it in park and destroy: one list for both.
+	// underWay uses it once.
 	listed []aws.Snapshot
 }
 
@@ -85,41 +85,34 @@ func (a *awsCloud) destroy(ctx context.Context, srv *cloudServer, logf func(stri
 		return err
 	}
 	// A snapshot an interrupted park or resize left goes with the box.
-	return a.sweepSnapshots(ctx, time.Time{}, logf)
+	return a.sweepSnapshots(ctx, logf)
 }
 
-// sweepSnapshots deletes every snapshot keelbox made of the box, or those
-// created before a before that is not zero: each is a copy of its disk,
-// and billed. Those it leaves are an *errSnapshotsLeft.
-func (a *awsCloud) sweepSnapshots(ctx context.Context, before time.Time, logf func(string, ...any)) error {
-	snaps, err := aws.SweepSnapshots(ctx, a.cl, a.cfg.Box, before)
+// sweepSnapshots deletes every snapshot keelbox made of the box: each is
+// a copy of its disk, and billed.
+func (a *awsCloud) sweepSnapshots(ctx context.Context, logf func(string, ...any)) error {
+	snaps, err := aws.SweepSnapshots(ctx, a.cl, a.cfg.Box)
 	for _, name := range snaps {
 		logf("deleted snapshot %s", name)
 	}
-	var left *aws.StillPending
+	var still *aws.StillPending
 	switch {
-	case errors.As(err, &left):
-		each := "It is"
-		if len(left.Names) > 1 {
-			each = "Each is"
-		}
-		return &errSnapshotsLeft{msg: fmt.Sprintf("%v. %s billed from when it is complete until it is deleted", err, each), pending: true}
+	case errors.As(err, &still):
+		// Started since destroy checked for one: said, not waited for.
+		logf("warning: %v. Once complete: %s", err, strings.Join(still.Fixes, "; "))
 	case err != nil:
-		return &errSnapshotsLeft{msg: fmt.Sprintf("a snapshot of %s could not be deleted: %v. It is billed until it is", a.cfg.Box, err)}
+		return fmt.Errorf("a snapshot of %s could not be deleted: %w. It is billed until it is: keelbox destroy %s", a.cfg.Box, err, a.cfg.Box)
 	}
 	return nil
 }
 
-func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
-	return a.sweepBefore(ctx, time.Time{}, logf)
-}
-
-func (a *awsCloud) sweepBefore(ctx context.Context, at time.Time, logf func(string, ...any)) error {
-	err := a.sweepSnapshots(ctx, at, logf)
-	if ip, ierr := aws.ReleaseStaticIP(ctx, a.cl, a.cfg.Box); ierr == nil && ip != nil {
+func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) {
+	if err := a.sweepSnapshots(ctx, logf); err != nil {
+		logf("warning: %v", err)
+	}
+	if ip, err := aws.ReleaseStaticIP(ctx, a.cl, a.cfg.Box); err == nil && ip != nil {
 		logf("released static IP %s (%s)", ip.Name, ip.IPAddress)
 	}
-	return err
 }
 
 func (a *awsCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {
