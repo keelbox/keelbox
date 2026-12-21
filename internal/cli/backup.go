@@ -26,7 +26,8 @@ func previewsSync(ctx context.Context, e *engine.Env, stderr io.Writer) int {
 	return 0
 }
 
-// runBackup runs backup, backup --list and restore on the box, as root.
+// runBackup runs backup, backup --list, backup --remove-unreadable and
+// restore on the box, as root.
 func runBackup(ctx context.Context, cmd string, e *engine.Env, o options, stdout, stderr io.Writer) int {
 	if !e.Cfg.BackupEnabled() {
 		failf(stderr, "backups are not configured: set backup.repository, backup.credentials_file and backup.password_file, then keelbox apply")
@@ -38,6 +39,8 @@ func runBackup(ctx context.Context, cmd string, e *engine.Env, o options, stdout
 		err = backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: o.snapshot, Target: o.target, Overwrite: o.overwrite}, stdout)
 	case o.list:
 		err = backup.List(ctx, e, stdout)
+	case o.removeUnreadable != "":
+		err = backup.RemoveUnreadable(ctx, e, o.removeUnreadable, stdout)
 	default:
 		err = backup.Run(ctx, e, stdout)
 	}

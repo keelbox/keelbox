@@ -558,6 +558,102 @@ func TestBackupFindsAnExistingS3RepositoryWithoutAStatusFile(t *testing.T) {
 	}
 }
 
+// From restic 0.20, snapshots and forget stop at a snapshot file restic
+// cannot load, of any box in the repository. Backups still land, a named
+// restore still works, and every error ends with the command that removes
+// the file (docs/adr/0108-unreadable-snapshots.md).
+func TestUnreadableSnapshot(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	other := backup.Snapshot{ID: strings.Repeat("ef", 32), Time: time.Now(), Hostname: "otherbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	broken := strings.Repeat("12", 32)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine, other}, unreadable: []string{broken}}
+	s.restic = r.run
+	ctx := context.Background()
+	fix := "keelbox backup testbox --remove-unreadable 12121212"
+	var out strings.Builder
+
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.HasSuffix(err.Error(), fix) || !strings.HasPrefix(err.Error(), "the snapshots are saved, but applying the retention policy failed") {
+		t.Fatalf("backup with an unreadable snapshot: %v", err)
+	}
+	st, _ := backup.ReadStatus(e)
+	if st.LastSuccess.IsZero() || st.Error != "" || !strings.HasSuffix(st.RetentionError, fix) || !st.LastRetention.IsZero() {
+		t.Errorf("status: %+v", st)
+	}
+	finding := func(check string) engine.Finding {
+		for _, f := range engine.Doctor(ctx, e, All()) {
+			if f.Module == "backup" && f.Check == check {
+				return f
+			}
+		}
+		return engine.Finding{}
+	}
+	if f := finding("last-backup"); f.Level != engine.LevelOK {
+		t.Errorf("last-backup with the snapshots saved: %+v", f)
+	}
+	if f := finding("retention"); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "has not run yet") || !strings.HasSuffix(f.Detail, fix) {
+		t.Errorf("retention finding: %+v", f)
+	}
+	if got := BackupSummary(e); !strings.Contains(got, "retention policy failed") {
+		t.Errorf("status line: %s", got)
+	}
+
+	if err := backup.List(ctx, e, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("--list: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{}, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restore of the latest: %v", err)
+	}
+	r.calls = nil
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "cdcdcdcd"}, &out); err != nil {
+		t.Fatalf("a named restore while another snapshot is unreadable: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "snapshots" && !slices.Contains(c.Args, mine.ID) {
+			t.Errorf("a named restore loaded more than its snapshot: %s", c)
+		}
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "efefefef"}, &out); err == nil || !strings.Contains(err.Error(), "not one keelbox made of testbox") {
+		t.Errorf("another box's snapshot restored: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "12121212"}, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restore of the unreadable snapshot: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "99999999"}, &out); err == nil || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("an unknown snapshot: %v", err)
+	}
+
+	// The fix: a readable snapshot is refused; the unreadable one goes.
+	if err := backup.RemoveUnreadable(ctx, e, "cdcdcdcd", &out); err == nil || !strings.Contains(err.Error(), "restic reads snapshot cdcdcdcd") {
+		t.Errorf("--remove-unreadable of a readable snapshot: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" && slices.Contains(c.Args, mine.ID) {
+			t.Errorf("repair run on a readable snapshot: %s", c)
+		}
+	}
+	out.Reset()
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err != nil || !strings.Contains(out.String(), "removed unreadable snapshot 12121212") {
+		t.Fatalf("--remove-unreadable: %v\n%s", err, out.String())
+	}
+	if len(r.unreadable) != 0 {
+		t.Errorf("still unreadable: %v", r.unreadable)
+	}
+	if err := backup.Run(ctx, e, &out); err != nil {
+		t.Fatalf("backup after the fix: %v", err)
+	}
+	if st, _ := backup.ReadStatus(e); st.RetentionError != "" || st.LastRetention.IsZero() || st.Error != "" {
+		t.Errorf("status after the fix: %+v", st)
+	}
+	if f := finding("retention"); f.Check != "" {
+		t.Errorf("retention finding after the fix: %+v", f)
+	}
+	if err := backup.List(ctx, e, &out); err != nil {
+		t.Errorf("--list after the fix: %v", err)
+	}
+}
+
 func TestRestoreGoesToANewDirectoryUnlessOverwrite(t *testing.T) {
 	s, e := backupSim(t, "")
 	snap := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}

@@ -268,7 +268,7 @@ func TestBox(t *testing.T) {
 	sessionChecks(t, host, box, cfg)
 	remoteControlChecks(t, host, cfg)
 	previewChecks(t, host, box, cfg)
-	backupChecks(t, host, cfg)
+	backupChecks(t, host, box, cfg)
 	upgradeChecks(t, host, cfg)
 	if _, ok := tg.(*lxdTarget); ok {
 		allowChecks(t, host, cfg) // this machine is on the LXD bridge's private network

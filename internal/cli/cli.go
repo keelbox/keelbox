@@ -41,6 +41,7 @@ type options struct {
 	remote                                                               []string // keelbox ssh BOX -- CMD: the command, one word per argument
 	hasRemote                                                            bool     // a -- was given
 	name, remove, target, snapshot, signIn                               string
+	removeUnreadable                                                     string // keelbox backup --remove-unreadable: a snapshot ID
 	add                                                                  string // add: what to add to the box
 	sub, channel                                                         string // keelbox notify test --channel NAME
 	detail, area, send, show, del                                        string // keelbox report, keelbox reports
@@ -89,6 +90,7 @@ func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.remove, "remove", "", "")
 	fs.StringVar(&o.target, "target", "", "")
 	fs.BoolVar(&o.overwrite, "overwrite", false, "")
+	fs.StringVar(&o.removeUnreadable, "remove-unreadable", "", "")
 	fs.BoolVar(&o.all, "all", false, "")
 	fs.StringVar(&o.size, "size", "", "")
 	fs.StringVar(&o.location, "location", "", "")
@@ -420,6 +422,11 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		}
 	case "restore":
 		pos, o.snapshot = snapshotArg(pos)
+	case "backup":
+		if id := o.removeUnreadable; id != "" && (id == "latest" || !snapshotRe.MatchString(id) || o.list) {
+			failf(stderr, "--remove-unreadable takes the ID of a snapshot restic cannot read, as the error that named it gives it, and no --list: keelbox backup acme --remove-unreadable 4f3a9c1e")
+			return 2
+		}
 	case "login":
 		pos, o.signIn = signInArg(pos)
 	case "add":
@@ -437,7 +444,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		if o.all {
 			return cmdStatusAll(ctx, o, pos, stdout, stderr)
 		}
-	case "plan", "apply", "doctor", "create", "destroy", "resize", "park", "resume", "rollback", "attach", "sessions", "skills", "ssh", "backup", "previews-sync", "reports", "requests":
+	case "plan", "apply", "doctor", "create", "destroy", "resize", "park", "resume", "rollback", "attach", "sessions", "skills", "ssh", "previews-sync", "reports", "requests":
 	}
 
 	path, err := resolveConfig(cmd, pos, boxPrompt(ctx, asked, style))

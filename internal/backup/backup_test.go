@@ -57,3 +57,25 @@ func TestParseSummary(t *testing.T) {
 		t.Error("parseSummary accepted garbage")
 	}
 }
+
+// What restic 0.20.0 printed for a snapshot file whose contents no longer
+// match its ID, on a MinIO repository.
+func TestUnreadableReadsResticsErrors(t *testing.T) {
+	for _, stderr := range []string{
+		"failed to load snapshot bcd2bd9d: LoadRaw(<snapshot/bcd2bd9db4>): invalid data returned",                                                              // forget
+		`{"message_type":"exit_error","code":1,"message":"failed to load snapshot bcd2bd9d: LoadRaw(\u003csnapshot/bcd2bd9db4\u003e): invalid data returned"}`, // snapshots --json
+		"Fatal: failed loading snapshot: failed to load snapshot bcd2bd9d: LoadRaw(<snapshot/bcd2bd9db4>): invalid data returned",                              // prune
+	} {
+		err := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1, Stderr: stderr}}
+		if got := unreadable(err); got != "bcd2bd9d" {
+			t.Errorf("unreadable(%q) = %q", stderr, got)
+		}
+	}
+	other := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 11, Stderr: "Fatal: unable to create lock in backend: repository is already locked"}}
+	if got := unreadable(other); got != "" {
+		t.Errorf("a lock error read as an unreadable snapshot: %q", got)
+	}
+	if unreadable(nil) != "" {
+		t.Error("unreadable(nil)")
+	}
+}

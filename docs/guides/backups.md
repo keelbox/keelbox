@@ -53,7 +53,17 @@ keelbox restore acme --overwrite                 # over the original path
 
 ## Health
 
-`keelbox status acme` shows the last successful backup. `keelbox doctor acme` warns until the first backup succeeds or when the latest failed, and fails when the timer is not running, the box's copy of either file is missing or not root's with mode 600, or no backup has succeeded within `backup.stale_after` (48 hours by default). The log is `sudo journalctl -u keelbox-backup.service`, in `keelbox ssh acme --admin`.
+`keelbox status acme` shows the last successful backup. `keelbox doctor acme` warns until the first backup succeeds, when the latest failed, or when snapshots are saved but the retention policy failed, and fails when the timer is not running, the box's copy of either file is missing or not root's with mode 600, or no backup has succeeded within `backup.stale_after` (48 hours by default). The log is `sudo journalctl -u keelbox-backup.service`, in `keelbox ssh acme --admin`.
+
+## A snapshot restic cannot read
+
+A snapshot file damaged in the bucket stops restic at it, whichever box made it, so retention, `--list` and restoring the latest fail. Backups still land, and a restore that names its snapshot still works. The error names the file and ends with the fix:
+
+```sh
+keelbox backup acme --remove-unreadable 1d204771
+```
+
+This runs restic's `repair snapshots --forget` for that file only, and refuses a snapshot restic can read. The damaged snapshot cannot be restored by anyone, so nothing more is lost; if several are damaged, each error names the next.
 
 ## Who can read a backup
 
