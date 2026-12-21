@@ -12,6 +12,9 @@ func TestRedact(t *testing.T) {
 	in := strings.Join([]string{
 		"token ghp_" + strings.Repeat("a1", 15) + " and github_pat_" + strings.Repeat("B2_", 10),
 		"key sk-ant-api03-" + strings.Repeat("x", 30) + ", slack xoxb-1234567890-abcdef",
+		// Claude Code's OAuth tokens: oat02- as well as oat01-, per the
+		// self-hosted runner entry in Claude Code 2.1.332.
+		"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-" + strings.Repeat("y_", 20) + " then sk-ant-oat02-" + strings.Repeat("z-", 20),
 		"aws AKIAABCDEFGHIJKLMNOP aws_secret_access_key = wJalrXUtnFEMI/K7MDENG",
 		"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
 		"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEA\n-----END OPENSSH PRIVATE KEY-----",
@@ -21,7 +24,7 @@ func TestRedact(t *testing.T) {
 		"acme: /home/agent/projects/acme-api/src/server.ts failed; /root/x; ~/projects/public-demo",
 	}, "\n")
 	out, rs := Redact(in, "acme", []string{"public-demo"})
-	for _, gone := range []string{"ghp_", "github_pat_", "sk-ant", "xoxb", "AKIA", "wJalr", "eyJhbGci", "b3BlbnNz", "sam@", "tskey",
+	for _, gone := range []string{"ghp_", "github_pat_", "sk-ant", "oat01", "oat02", "xoxb", "AKIA", "wJalr", "eyJhbGci", "b3BlbnNz", "sam@", "tskey",
 		"tail1234", "100.101", "fd7a:115c", "203.0.113", "2a01:4f8", "/home/agent", "/root", "acme-api", "server.ts", "acme:"} {
 		if strings.Contains(out, gone) {
 			t.Errorf("%q survives redaction:\n%s", gone, out)
@@ -36,7 +39,7 @@ func TestRedact(t *testing.T) {
 	for _, r := range rs {
 		kinds[r.Kind] = r.Count
 	}
-	for k, n := range map[string]int{"GitHub token": 2, "public IP address": 2, "tailnet address": 2, "project name or path": 1, "home path": 2, "box name": 1} {
+	for k, n := range map[string]int{"GitHub token": 2, "API key": 3, "public IP address": 2, "tailnet address": 2, "project name or path": 1, "home path": 2, "box name": 1} {
 		if kinds[k] != n {
 			t.Errorf("%s: %d redactions, want %d (%v)", k, kinds[k], n, rs)
 		}
