@@ -228,6 +228,15 @@ Its log, as the agent: `journalctl --user -u keelbox-claude-remote-control.servi
 
 `remote-control-trust` warns about repositories in the Remote Control folder whose hooks or `.mcp.json` servers a session there would run without asking: [repositories in the folder](remote-control.md#repositories-in-the-folder).
 
+### Codex does not read the primer
+
+`codex-override` warns that `~/.codex/AGENTS.override.md` exists without the primer. Codex reads that file, when it is not empty, instead of `~/.codex/AGENTS.md`, so it no longer reads what keelbox tells it about the box. Move what it says into a project's `AGENTS.md`, then remove it:
+
+```sh
+keelbox ssh acme
+rm ~/.codex/AGENTS.override.md
+```
+
 ### Agent sandboxes
 
 Doctor fails `sandbox` or `codex-sandbox`, or Codex stops with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Claude Code and Codex run commands under bwrap, which Ubuntu allows only with an AppArmor profile; on 24.04 keelbox loads Ubuntu's as `/etc/apparmor.d/keelbox-bwrap`.

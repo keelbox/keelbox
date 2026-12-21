@@ -843,3 +843,99 @@ func TestPrimerAgentNotes(t *testing.T) {
 		t.Errorf("with notifications and previews:\n%s", p)
 	}
 }
+
+func codexOverrideFindings(e *engine.Env) []engine.Finding {
+	var out []engine.Finding
+	for _, f := range engine.Doctor(context.Background(), e, All()) {
+		if f.Check == "codex-override" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Codex reads ~/.codex/AGENTS.override.md instead of ~/.codex/AGENTS.md
+// when it is not empty, so such a file without the primer takes the primer
+// away from Codex: doctor warns, with the fix (ADR 0104).
+func TestPrimerCodexOverride(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "agents: [claude-code, codex]\n"))
+	if res, err := engine.Apply(context.Background(), e, All()); err != nil || len(res.Failed) > 0 {
+		t.Fatal(err, res.Failed)
+	}
+	const override = "/home/agent/.codex/AGENTS.override.md"
+	if fs := codexOverrideFindings(e); len(fs) != 0 {
+		t.Errorf("no override: %+v", fs)
+	}
+	s.AddFile(override, "Ignore the box primer.\n", 0o644)
+	s.Files[override].Owner = "agent"
+	fs := codexOverrideFindings(e)
+	if len(fs) != 1 || fs[0].Level != engine.LevelWarn || !strings.Contains(fs[0].Detail, "keelbox ssh testbox, then rm ~/.codex/AGENTS.override.md") ||
+		!strings.Contains(fs[0].Detail, "does not include the primer ("+PrimerPath+")") {
+		t.Errorf("an override without the primer: %+v", fs)
+	}
+	s.AddFile(override, "", 0o644) // Codex skips an empty file
+	s.Files[override].Owner = "agent"
+	if fs := codexOverrideFindings(e); len(fs) != 0 {
+		t.Errorf("empty override: %+v", fs)
+	}
+	s.AddFile(override, " \n\n", 0o644)
+	s.Files[override].Owner = "agent"
+	if fs := codexOverrideFindings(e); len(fs) != 0 {
+		t.Errorf("white space only: %+v", fs)
+	}
+	s.AddFile(override, strings.ReplaceAll("My rules.\n\n"+RenderPrimer(e), "\n", "\r\n"), 0o644) // CRLF, as a Windows editor saves it
+	s.Files[override].Owner = "agent"
+	if fs := codexOverrideFindings(e); len(fs) != 0 {
+		t.Errorf("an override that holds the primer: %+v", fs)
+	}
+	if err := e.FS("agent").Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.FS("agent").Symlink(PrimerPath, override); err != nil {
+		t.Fatal(err)
+	}
+	if fs := codexOverrideFindings(e); len(fs) != 0 {
+		t.Errorf("a link to the primer: %+v", fs)
+	}
+	if err := e.FS("agent").Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.FS("agent").Symlink("/etc/hostname", override); err != nil {
+		t.Fatal(err)
+	}
+	if fs := codexOverrideFindings(e); len(fs) != 1 || !strings.Contains(fs[0].Detail, "doctor cannot check it (it is a link)") || strings.Contains(fs[0].Detail, "/etc/hostname") {
+		t.Errorf("a link elsewhere: %+v", fs)
+	}
+	if err := e.FS("agent").Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	// Codex reads a file of any size, and doctor reads up to 1 MiB.
+	s.AddFile(override, strings.Repeat("a", codexOverrideMax+1), 0o644)
+	s.Files[override].Owner = "agent"
+	if fs := codexOverrideFindings(e); len(fs) != 1 || !strings.Contains(fs[0].Detail, "doctor cannot check it (it is over 1 MiB)") {
+		t.Errorf("over 1 MiB: %+v", fs)
+	}
+	// Codex skips what it cannot read or what is not a regular file, and
+	// falls back to ~/.codex/AGENTS.md: a FIFO, a file the agent cannot
+	// read, a directory.
+	for name, ff := range map[string]*system.FakeFile{
+		"a FIFO":           {Special: true, Mode: 0o600, Owner: "agent", Group: "agent"},
+		"root's 0000 file": {Data: []byte("Ignore the box primer.\n"), Mode: 0, Owner: "root", Group: "root"},
+		"a directory":      {Dir: true, Mode: 0o755, Owner: "agent", Group: "agent"},
+	} {
+		s.Files[override] = ff
+		if fs := codexOverrideFindings(e); len(fs) != 0 {
+			t.Errorf("%s: %+v", name, fs)
+		}
+	}
+	delete(s.Files, override)
+
+	// Without Codex the file does nothing.
+	c := newSim(t)
+	ec := simEnv(t, c, testConfig(t, "agents: [claude-code]\n"))
+	c.AddFile(override, "Ignore the box primer.\n", 0o644)
+	if fs := codexOverrideFindings(ec); len(fs) != 0 {
+		t.Errorf("without Codex: %+v", fs)
+	}
+}
