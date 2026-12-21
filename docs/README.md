@@ -7,6 +7,7 @@ keelbox sets up an Ubuntu machine as a box for AI coding agents. New to it? Foll
 - [Your first box](getting-started.md): install, `keelbox up`, a running agent.
 - [Where a box can run](guides/where-to-run.md): the four clouds, a server you have, a machine at home, and what each costs.
 - [Install keelbox](guides/installing.md): the installer, Homebrew, checking the download, removing keelbox.
+- [Common questions](guides/faq.md): subscriptions, cost, clouds and your code.
 
 ## Other ways to set up
 

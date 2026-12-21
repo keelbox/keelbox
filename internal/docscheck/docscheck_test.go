@@ -39,6 +39,7 @@ var userPages = []page{
 	{path: "getting-started.md", title: "Your first box", words: 900},
 	{path: "guides/where-to-run.md", title: "Where a box can run", words: 750},
 	{path: "guides/installing.md", title: "Install keelbox", words: 400},
+	{path: "guides/faq.md", title: "Common questions", words: 1250},
 	// Other ways to set up
 	{path: "guides/adopting-a-box.md", title: "A server you already have", words: 900},
 	{path: "guides/machine-in-use.md", title: "A machine already in use, at home or this one", words: 900},
