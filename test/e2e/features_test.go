@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1122,6 +1123,7 @@ func unattendedChecks(t *testing.T, host string) {
 		}
 	}
 	logf(t, "PASS unattended-upgrades config: vendor sites added to Ubuntu's origins; Docker candidates in the %s series", m.Docker.Series)
+	pinChecks(t, host, m.Docker.Series)
 	unattendedDockerChecks(t, host, m.Docker.Series)
 
 	apt := "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q"
@@ -1178,8 +1180,12 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 			prev = v
 		}
 	}
-	if installed != newest || prev == "" {
-		t.Errorf("want the newest %s.x installed and an older one to move back to: %s", series, vers)
+	if installed != newest {
+		t.Errorf("want the newest %s.x installed: %s", series, vers)
+		return
+	}
+	if prev == "" {
+		logf(t, "SKIP real unattended Docker update: the %s series has one release here, none to move back to", series)
 		return
 	}
 	must(t, host, "admin", apt+` --allow-downgrades docker-ce=`+prev+` docker-ce-cli=`+prev+` >/dev/null 2>&1; dpkg-query -W -f='${Version}' docker-ce`, prev)
@@ -1188,17 +1194,38 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 	if pid == "" || pid == "0" {
 		t.Fatalf("the agent's rootless Docker is not running: %q", pid)
 	}
+	sysPID := strings.TrimSpace(must(t, host, "admin", "systemctl show -p MainPID --value docker.service"))
+	if sysPID == "" || sysPID == "0" {
+		t.Fatalf("the system Docker daemon is not running: %q", sysPID)
+	}
 
+	// unattended-upgrade gives up at once when apt or dpkg is locked (by
+	// apt-daily, say): wait for the locks before each try, and run each
+	// try as a unit of its own.
+	waitLocks := `for i in $(seq 120); do sudo fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/run/unattended-upgrades.lock >/dev/null 2>&1 || { echo free; exit 0; }; sleep 5; done; echo busy`
 	got := ""
-	for try := 0; try < 3 && got != newest; try++ {
-		must(t, host, "admin", "sudo systemd-run --quiet --collect --unit=kb-e2e-uu unattended-upgrade && echo started", "started")
+	for try := 0; try < 4 && got != newest; try++ {
+		if try > 0 {
+			time.Sleep(30 * time.Second)
+		}
+		if out, _ := sshRun(t, host, "admin", nil, waitLocks); !strings.Contains(out, "free") {
+			logf(t, "apt still locked after 10 minutes (try %d): %s", try+1, firstLine(out))
+		}
+		unit := fmt.Sprintf("kb-e2e-uu-%d-%d", try, time.Now().Unix())
+		must(t, host, "admin", "sudo systemd-run --quiet --collect --unit="+unit+" unattended-upgrade && echo started", "started")
 		for i := 0; i < 120; i++ {
-			if out, _ := sshRun(t, host, "admin", nil, "systemctl is-active kb-e2e-uu.service"); strings.TrimSpace(out) != "active" && strings.TrimSpace(out) != "activating" {
+			// An SSH error (sshd restarted by the upgrade) counts as still running.
+			out, err := sshRun(t, host, "admin", nil, "systemctl is-active "+unit+".service; true")
+			if st := strings.TrimSpace(out); err == nil && st != "active" && st != "activating" && st != "deactivating" {
 				break
 			}
 			time.Sleep(15 * time.Second)
 		}
 		got = strings.TrimSpace(must(t, host, "admin", "dpkg-query -W -f='${Version}' docker-ce"))
+		if got != newest {
+			lock, _ := sshRun(t, host, "admin", nil, "sudo journalctl -u "+unit+".service --no-pager | grep -c 'Lock could not be acquired'; true")
+			logf(t, "unattended-upgrade try %d left docker-ce at %s (lock messages: %s)", try+1, got, strings.TrimSpace(lock))
+		}
 	}
 	if got != newest {
 		t.Errorf("unattended-upgrade left docker-ce at %s, want %s:\n%s", got, newest, must(t, host, "admin", "sudo tail -20 /var/log/unattended-upgrades/unattended-upgrades.log"))
@@ -1215,9 +1242,51 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 	if running != "true\nguard" {
 		t.Errorf("after the Docker update, want the container running and DOCKER-USER jumping to KEELBOX-DOCKER, got:\n%s", running)
 	}
+	if after := strings.TrimSpace(must(t, host, "admin", "systemctl show -p MainPID --value docker.service")); after == sysPID || after == "0" {
+		t.Errorf("the system Docker daemon did not restart: MainPID %s, then %s", sysPID, after)
+	}
 	if after := strings.TrimSpace(must(t, host, "agent", "systemctl --user show -p MainPID --value docker.service")); after != pid {
 		t.Errorf("the agent's rootless Docker restarted: MainPID %s, then %s", pid, after)
 	}
 	must(t, host, "admin", "sudo docker rm -f e2e-uu >/dev/null && echo removed", "removed")
-	logf(t, "PASS unattended-upgrade moved docker-ce %s to %s; the restart-policy container is running, the guard is in DOCKER-USER, the rootless daemon kept PID %s", prev, newest, pid)
+	logf(t, "PASS unattended-upgrade moved docker-ce %s to %s and restarted the system daemon (PID %s before); the restart-policy container is running, DOCKER-USER jumps to KEELBOX-DOCKER again, the rootless daemon kept PID %s", prev, newest, sysPID, pid)
+}
+
+// pinChecks read apt's own priorities for docker-ce: the newest version in
+// the series at 990, and a version of the series before at -1 where the
+// repository has one (Docker publishes none before 29 for Ubuntu 26.04).
+func pinChecks(t *testing.T, host, series string) {
+	t.Helper()
+	n, err := strconv.Atoi(series)
+	if err != nil {
+		t.Fatalf("series %q", series)
+	}
+	policy := must(t, host, "admin", "apt-cache policy docker-ce")
+	prio := map[string]string{}
+	var order []string
+	for _, l := range strings.Split(policy, "\n") {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(l), "*** "))
+		if len(f) == 2 && strings.HasPrefix(f[0], "5:") {
+			prio[f[0]] = f[1]
+			order = append(order, f[0])
+		}
+	}
+	newest, older := "", ""
+	for _, v := range order {
+		if newest == "" && strings.HasPrefix(v, "5:"+series+".") {
+			newest = v
+		}
+		if older == "" && strings.HasPrefix(v, fmt.Sprintf("5:%d.", n-1)) {
+			older = v
+		}
+	}
+	if newest == "" || prio[newest] != "990" {
+		t.Errorf("want the newest %s.x at priority 990 (%s at %q):\n%s", series, newest, prio[newest], policy)
+	}
+	if older == "" {
+		logf(t, "SKIP pin below the series: the repository has no %d.x here", n-1)
+	} else if prio[older] != "-1" {
+		t.Errorf("want %s at priority -1, got %q:\n%s", older, prio[older], policy)
+	}
+	logf(t, "PASS apt pin: %s at 990, %s at %s", newest, older, prio[older])
 }
