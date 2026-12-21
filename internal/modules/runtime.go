@@ -11,6 +11,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/projects"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -507,7 +508,11 @@ var (
 	miseLegacyHeader2  = "# repository's mise.toml instead of editing this file."
 	miseLegacyTools    = regexp.MustCompile(`^(node|pnpm) = "[^"]*"$`)
 	miseLegacySettings = regexp.MustCompile(`^(# Shims, not shell activation: they also work in non-interactive shells\.|not_found_auto_install = false)$`)
-	tomlTableHeader    = regexp.MustCompile(`^\[\s*([^\[\]]+?)\s*\]$`)
+	// tomlTableHeader is a plain [name] header, with an optional comment.
+	// Any other line that starts with [ (an array of tables, a quoted or
+	// dotted name) opens a table the migration does not know, and nothing
+	// in it is removed.
+	tomlTableHeader = regexp.MustCompile(`^\[\s*([A-Za-z0-9_-]+)\s*\]\s*(#.*)?$`)
 )
 
 // miseLegacyConfigStep takes keelbox's lines out of a config.toml that an
@@ -516,16 +521,25 @@ var (
 // the old pins would otherwise win.
 func miseLegacyConfigStep(u system.User) engine.Step {
 	path := u.Home + miseGlobalConfig
+	// giveBack is the error for a file or directory the agent cannot use,
+	// most often one root made: it ends with the fix. The group is named:
+	// Ubuntu 26.04's chown leaves it as it was for "agent:".
+	giveBack := func(e *engine.Env, verb, p string, err error) error {
+		return fmt.Errorf("%s cannot %s %s (%w); give it back: keelbox ssh %s --admin, then sudo chown %s:%s %s, then keelbox apply %s",
+			u.Name, verb, p, err, e.Cfg.Box, u.Name, u.Name, p, e.Cfg.Box)
+	}
 	read := func(e *engine.Env) ([]byte, system.FileInfo, bool, error) {
 		fs := e.FS(u.Name)
 		st, err := fs.Stat(path)
-		if err != nil || !st.Exists || st.IsDir || st.IsSymlink {
-			return nil, st, false, err
+		if err != nil {
+			return nil, st, false, giveBack(e, "look in", path[:strings.LastIndex(path, "/")], err)
+		}
+		if !st.Exists || st.IsDir || st.IsSymlink {
+			return nil, st, false, nil
 		}
 		data, err := fs.ReadFile(path)
 		if err != nil {
-			return nil, st, false, fmt.Errorf("%s cannot read %s (%w); give it back: keelbox ssh %s --admin, then sudo chown %s: %s, then keelbox apply %s",
-				u.Name, path, err, e.Cfg.Box, u.Name, path, e.Cfg.Box)
+			return nil, st, false, giveBack(e, "read", path, err)
 		}
 		return data, st, strings.HasPrefix(string(data), miseLegacyHeader), nil
 	}
@@ -546,21 +560,32 @@ func miseLegacyConfigStep(u system.User) engine.Step {
 			}
 			rest := stripMiseLegacy(string(data))
 			if rest == "" {
-				return e.FS(u.Name).Remove(path)
+				if err := e.FS(u.Name).Remove(path); err != nil {
+					return giveBack(e, "remove", path, err)
+				}
+				return nil
 			}
-			return e.FS(u.Name).WriteFile(path, []byte(rest), st.Mode, u.Name, st.Group)
+			if err := e.FS(u.Name).WriteFile(path, []byte(rest), st.Mode, u.Name, st.Group); err != nil {
+				return giveBack(e, "write", path, err)
+			}
+			return nil
 		},
 	}
 }
 
 // stripMiseLegacy removes keelbox's old lines, each only in the table
 // keelbox wrote it in, and a table header whose every line was keelbox's.
-// A table the agent left empty itself is kept. It returns "" when nothing
-// but blank lines would be left.
+// A table the agent left empty itself is kept. A file with a multi-line
+// string loses only the header: a line inside the string could look like
+// keelbox's, and the agent's content is never removed. It returns "" when
+// nothing but blank lines would be left.
 func stripMiseLegacy(s string) string {
 	type table struct {
 		header        int // index in lines, or -1 before any header
 		removed, kept int
+	}
+	if strings.Contains(s, `"""`) || strings.Contains(s, "'''") {
+		return stripMiseLegacyHeader(s)
 	}
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	drop := make([]bool, len(lines))
@@ -569,8 +594,11 @@ func stripMiseLegacy(s string) string {
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
 		cur := tables[len(tables)-1]
-		if m := tomlTableHeader.FindStringSubmatch(t); m != nil {
-			name = m[1]
+		if strings.HasPrefix(t, "[") {
+			name = "" // a table the migration does not know
+			if m := tomlTableHeader.FindStringSubmatch(t); m != nil {
+				name = m[1]
+			}
 			tables = append(tables, &table{header: i})
 			continue
 		}
@@ -604,12 +632,39 @@ func stripMiseLegacy(s string) string {
 	return r + "\n"
 }
 
+// miseKeelbox is a mise command run as the agent for keelbox's own pins:
+// it skips the agent's config.toml (MISE_IGNORED_CONFIG_PATHS) and runs
+// from /, away from any mise.toml in the agent's home, so a file the agent
+// broke cannot stop the release's Node and pnpm installing (ADR 0107).
+func miseKeelbox(e *engine.Env, args ...string) system.Cmd {
+	c := system.As(e.Cfg.Users.Agent.Name, miseBin, args...)
+	c.Env = []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
+	c.Dir = "/"
+	return c
+}
+
+// stripMiseLegacyHeader removes only keelbox's two header lines and leaves
+// the rest byte for byte.
+func stripMiseLegacyHeader(s string) string {
+	first, rest, _ := strings.Cut(s, "\n")
+	if !strings.HasPrefix(first, miseLegacyHeader) {
+		return s
+	}
+	if second, after, _ := strings.Cut(rest, "\n"); second == miseLegacyHeader2 {
+		rest = after
+	}
+	if strings.TrimSpace(rest) == "" {
+		return ""
+	}
+	return rest
+}
+
 // miseToolsStep installs the pinned Node and pnpm for the agent user.
 func miseToolsStep(user string) engine.Step {
 	missing := func(ctx context.Context, e *engine.Env) []string {
 		var m []string
 		for _, t := range []string{"node@" + e.M.Node, "pnpm@" + e.M.Pnpm} {
-			if !system.Succeeds(ctx, e.X, system.As(e.Cfg.Users.Agent.Name, miseBin, "where", t)) {
+			if !system.Succeeds(ctx, e.X, miseKeelbox(e, "where", t)) {
 				m = append(m, t)
 			}
 		}
@@ -632,11 +687,11 @@ func miseToolsStep(user string) engine.Step {
 			if len(m) == 0 {
 				return nil
 			}
-			_, err := e.X.Run(ctx, system.As(e.Cfg.Users.Agent.Name, miseBin, append([]string{"install", "--yes"}, m...)...))
+			_, err := e.X.Run(ctx, miseKeelbox(e, append([]string{"install", "--yes"}, m...)...))
 			if err != nil {
 				return err
 			}
-			_, err = e.X.Run(ctx, system.As(e.Cfg.Users.Agent.Name, miseBin, "reshim"))
+			_, err = e.X.Run(ctx, miseKeelbox(e, "reshim"))
 			return err
 		},
 	}
@@ -672,49 +727,67 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 }
 
 // miseSelection is what mise ls --current says the agent's mise selects
-// for a tool; Source is "" when it could not be read.
+// for a tool; Source is "" when it could not be read. ConfigBroken is set
+// when mise fails with the agent's config.toml and works without it.
 type miseSelection struct {
-	Version   string
-	Source    string
-	Installed bool
+	Version      string
+	Source       string
+	Installed    bool
+	ConfigBroken bool
 }
 
+var (
+	miseVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$`)
+	misePath    = regexp.MustCompile(`^/[A-Za-z0-9._@+/-]{1,255}$`)
+)
+
 func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection {
+	ls := func(c system.Cmd) (string, error) {
+		c.Timeout = time.Minute
+		return system.Output(ctx, e.X, c)
+	}
 	c := system.As(e.Cfg.Users.Agent.Name, miseBin, "ls", "--current", "--json", tool)
-	c.Timeout = time.Minute
-	raw, err := system.Output(ctx, e.X, c)
-	var ls []struct {
+	raw, err := ls(c)
+	if err != nil {
+		c.Env = []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
+		_, err2 := ls(c)
+		return miseSelection{ConfigBroken: err2 == nil}
+	}
+	var sel []struct {
 		Version   string `json:"version"`
 		Installed bool   `json:"installed"`
 		Source    struct {
 			Path string `json:"path"`
 		} `json:"source"`
 	}
-	if err != nil || json.Unmarshal([]byte(raw), &ls) != nil || len(ls) == 0 {
+	// What mise prints is the agent's to write: only a version and a path
+	// that look like one reach doctor's output.
+	if json.Unmarshal([]byte(raw), &sel) != nil || len(sel) == 0 ||
+		!miseVersion.MatchString(sel[0].Version) || !misePath.MatchString(sel[0].Source.Path) {
 		return miseSelection{}
 	}
-	return miseSelection{Version: ls[0].Version, Source: ls[0].Source.Path, Installed: ls[0].Installed}
+	return miseSelection{Version: sel[0].Version, Source: sel[0].Source.Path, Installed: sel[0].Installed}
 }
 
 // pinFinding is doctor's finding for a Node or pnpm that is not the
 // release's: have is what the shim printed (ran is false when it did not
 // run), sel what mise selects and from which file.
 func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel miseSelection) engine.Finding {
+	agent, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
+	if sel.ConfigBroken {
+		return fail("runtime", tool, fmt.Sprintf("mise cannot load ~%s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove that file",
+			miseGlobalConfig, tool, agent, agent, box))
+	}
 	home := e.AgentUser().Home
 	src := sel.Source
 	if home != "" && strings.HasPrefix(src, home+"/") {
 		src = "~" + strings.TrimPrefix(src, home)
 	}
-	var fix string
-	switch {
-	case src == "~"+miseGlobalConfig:
+	fix := "keelbox apply " + box
+	if src != "" && src != "~"+miseFragment {
 		// Not mise unuse -g: it removes the tool from every global file,
 		// keelbox's fragment too.
-		fix = fmt.Sprintf("to use the release's, run mise unuse --path ~%s %s as %s (keelbox ssh %s)", miseGlobalConfig, tool, e.Cfg.Users.Agent.Name, e.Cfg.Box)
-	case src != "" && src != "~"+miseFragment:
-		fix = fmt.Sprintf("to use the release's, remove %s from %s", tool, src)
-	default:
-		fix = "keelbox apply " + e.Cfg.Box
+		fix = fmt.Sprintf("to use the release's, run mise unuse --path %s %s as %s (keelbox ssh %s)", src, tool, agent, box)
 	}
 	switch {
 	case src != "" && !sel.Installed:
@@ -722,7 +795,7 @@ func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel mis
 	case !ran:
 		return fail("runtime", tool, fmt.Sprintf("%s not on the agent's PATH; %s", tool, fix))
 	case src != "" && src != "~"+miseFragment:
-		return warn("runtime", tool, fmt.Sprintf("%s %s from %s, release pins %s; %s", tool, have, src, want, fix))
+		return warn("runtime", tool, fmt.Sprintf("%s %s from %s, release pins %s; %s", tool, plain.Line(have), src, want, fix))
 	}
-	return warn("runtime", tool, fmt.Sprintf("%s %s, release pins %s; %s", tool, have, want, fix))
+	return warn("runtime", tool, fmt.Sprintf("%s %s, release pins %s; %s", tool, plain.Line(have), want, fix))
 }

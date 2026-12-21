@@ -255,6 +255,63 @@ func (s *sim) userGroups(u string) []string {
 	return g
 }
 
+// simMiseLs is what mise 2026.12.14 prints for mise ls --current --json
+// TOOL, with the version, tool, source path and installed filled in.
+const simMiseLs = `[
+  {
+    "version": "%s",
+    "requested_version": "%s",
+    "install_path": "/home/agent/.local/share/mise/installs/%s/%s",
+    "source": {
+      "type": "mise.toml",
+      "path": "%s"
+    },
+    "installed": %t,
+    "active": true
+  }
+]
+`
+
+// miseIgnores reports whether c runs mise without the agent's config.toml.
+func miseIgnores(c system.Cmd) bool {
+	for _, kv := range c.Env {
+		if kv == "MISE_IGNORED_CONFIG_PATHS="+agentMiseConfig {
+			return true
+		}
+	}
+	return false
+}
+
+// miseConfigBroken stands in for mise failing on a config.toml it cannot
+// parse: here, one with a key and no value.
+func (s *sim) miseConfigBroken(c system.Cmd) bool {
+	if c.User != "agent" || miseIgnores(c) {
+		return false
+	}
+	for _, l := range strings.Split(s.content(agentMiseConfig), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "=") {
+			return true
+		}
+	}
+	return false
+}
+
+// miseSelects is the version of tool the agent's mise selects and the file
+// it comes from: the agent's config.toml if it pins one, else keelbox's.
+func (s *sim) miseSelects(c system.Cmd, tool string) (string, string) {
+	if !miseIgnores(c) {
+		for _, l := range strings.Split(s.content(agentMiseConfig), "\n") {
+			if k, v, ok := strings.Cut(l, " = "); ok && k == tool {
+				return strings.Trim(v, `"`), agentMiseConfig
+			}
+		}
+	}
+	if tool == "node" {
+		return s.m.Node, agentMiseFragment
+	}
+	return s.m.Pnpm, agentMiseFragment
+}
+
 func (s *sim) run(c system.Cmd) (system.Result, error) {
 	a := c.Args
 	arg := func(i int) string {
@@ -865,7 +922,15 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "systemd-analyze":
 		return res("")
 	case miseBin:
+		if arg(0) != "--version" && s.miseConfigBroken(c) {
+			return failed(c)
+		}
 		switch arg(0) {
+		case "ls":
+			// mise ls --current --json TOOL, in mise's own shape.
+			tool := a[len(a)-1]
+			v, src := s.miseSelects(c, tool)
+			return res(fmt.Sprintf(simMiseLs, v, v, tool, v, src, s.mise[tool+"@"+v]))
 		case "--version":
 			if st, _ := s.Stat(miseBin); !st.Exists {
 				return failed(c)
@@ -999,16 +1064,16 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return failed(c)
 		}
 		return res("Chain DOCKER-USER (1 references)\nKEELBOX-DOCKER  all  --  0.0.0.0/0  0.0.0.0/0\n")
-	case "node":
-		if !s.mise["node@"+s.m.Node] {
+	case "node", "pnpm":
+		// The shim runs the version the agent's mise selects.
+		v, _ := s.miseSelects(c, c.Name)
+		if s.miseConfigBroken(c) || !s.mise[c.Name+"@"+v] {
 			return failed(c)
 		}
-		return res("v" + s.m.Node + "\n")
-	case "pnpm":
-		if !s.mise["pnpm@"+s.m.Pnpm] {
-			return failed(c)
+		if c.Name == "node" {
+			v = "v" + v
 		}
-		return res(s.m.Pnpm + "\n")
+		return res(v + "\n")
 	case "gh":
 		if _, ok := s.pkgs["gh"]; !ok {
 			return failed(c)

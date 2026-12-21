@@ -80,6 +80,16 @@ func TestApplyMovesTheOldMiseConfigOutOfTheAgentsFile(t *testing.T) {
 		// a table it left empty.
 		"look-alikes in other tables": {legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "\n[alias]\nnode = \"lts\"\n\n[env]\nnot_found_auto_install = false\n\n[tasks]\n",
 			"[alias]\nnode = \"lts\"\n\n[env]\nnot_found_auto_install = false\n\n[tasks]\n"},
+		"headers with comments": {strings.Replace(strings.Replace(legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0"), "[tools]\n", "[tools] # pins\n", 1), "[settings]\n", "[ settings ]  # mine\nexperimental = true\n", 1),
+			"[ settings ]  # mine\nexperimental = true\n"},
+		// A table the migration does not know (an array of tables, a
+		// quoted name) keeps every line, even one like keelbox's.
+		"unknown tables": {legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "\n[[hooks.enter]]\nnot_found_auto_install = false\n\n[\"tools\"]\nnode = \"22\"\n",
+			"[[hooks.enter]]\nnot_found_auto_install = false\n\n[\"tools\"]\nnode = \"22\"\n"},
+		// A multi-line string could hold a line like keelbox's: only the
+		// header goes, and the rest stays byte for byte, blank lines too.
+		"multi-line string": {legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "\n\n[env]\nNOTE = '''\n[tools]\n\n\nnode = \"24.22.2\"\n'''\n",
+			strings.SplitN(legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0"), "\n", 3)[2] + "\n\n[env]\nNOTE = '''\n[tools]\n\n\nnode = \"24.22.2\"\n'''\n"},
 	} {
 		s := newSim(t)
 		s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(c.old), Mode: 0o644, Owner: "agent", Group: "agent"}
@@ -160,7 +170,7 @@ func TestUnreadableMiseConfigFailsOnlyTheAgentsSteps(t *testing.T) {
 	if !legacy {
 		t.Errorf("mise-config-legacy did not fail: %+v", res.Failed)
 	}
-	if want := "then sudo chown agent: " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
+	if want := "then sudo chown agent:agent " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
 		t.Errorf("the failure does not end with the fix %q: %s", want, res.Failed[0].Detail)
 	}
 	if got := s.content(agentMiseConfig); got != data {
@@ -168,6 +178,31 @@ func TestUnreadableMiseConfigFailsOnlyTheAgentsSteps(t *testing.T) {
 	}
 	if _, ok := s.Files["/etc/keelbox/AGENTS.md"]; !ok {
 		t.Error("the primer, a box step after runtime, was not written")
+	}
+}
+
+// An old config.toml the agent can read but not write back (root's, mode
+// 644) fails only the agent's steps, with the fix.
+func TestUnwritableMiseConfigEndsWithTheFix(t *testing.T) {
+	s := newSim(t)
+	old := legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "experimental = true\n"
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(old), Mode: 0o644, Owner: "root", Group: "root"}
+	e := simEnv(t, s, testConfig(t, ""))
+	res, err := engine.Apply(context.Background(), e, All())
+	if err != nil {
+		t.Fatalf("apply stopped: %v", err)
+	}
+	if len(res.Failed) == 0 || res.Failed[0].Step != "mise-config-legacy" {
+		t.Fatalf("mise-config-legacy did not fail first: %+v", res.Failed)
+	}
+	if want := "agent cannot write " + agentMiseConfig; !strings.Contains(res.Failed[0].Detail, want) {
+		t.Errorf("the failure does not say %q: %s", want, res.Failed[0].Detail)
+	}
+	if want := "then sudo chown agent:agent " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
+		t.Errorf("the failure does not end with the fix %q: %s", want, res.Failed[0].Detail)
+	}
+	if got := s.content(agentMiseConfig); got != old {
+		t.Errorf("config.toml changed: %q", got)
 	}
 }
 
@@ -180,6 +215,9 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 		t.Fatal(err)
 	}
 	box := e.Cfg.Box
+	unuse := func(src string) string {
+		return "to use the release's, run mise unuse --path " + src + " node as agent (keelbox ssh " + box + ")"
+	}
 	for name, c := range map[string]struct {
 		have  string
 		ran   bool
@@ -187,19 +225,110 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 		level engine.Level
 		want  string
 	}{
-		"override in config.toml": {"v22.24.0", true, miseSelection{"22.24.0", "/home/agent/.config/mise/config.toml", true}, engine.LevelWarn,
-			"node v22.24.0 from ~/.config/mise/config.toml, release pins v24.24.0; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"},
-		"override not installed": {"", false, miseSelection{"20.20.2", "/home/agent/.config/mise/config.toml", false}, engine.LevelFail,
-			"mise selects node 20.20.2 from ~/.config/mise/config.toml, which is not installed; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"},
-		"another file": {"v22.24.0", true, miseSelection{"22.24.0", "/home/agent/.tool-versions", true}, engine.LevelWarn,
-			"node v22.24.0 from ~/.tool-versions, release pins v24.24.0; to use the release's, remove node from ~/.tool-versions"},
-		"the release's, missing": {"", false, miseSelection{"24.24.0", "/home/agent/.config/mise/conf.d/keelbox.toml", false}, engine.LevelFail,
+		"override in config.toml": {"v22.24.0", true, miseSelection{Version: "22.24.0", Source: agentMiseConfig, Installed: true}, engine.LevelWarn,
+			"node v22.24.0 from ~/.config/mise/config.toml, release pins v24.24.0; " + unuse("~/.config/mise/config.toml")},
+		"override not installed": {"", false, miseSelection{Version: "20.20.2", Source: agentMiseConfig}, engine.LevelFail,
+			"mise selects node 20.20.2 from ~/.config/mise/config.toml, which is not installed; " + unuse("~/.config/mise/config.toml")},
+		"another file": {"v22.24.0", true, miseSelection{Version: "22.24.0", Source: "/home/agent/.tool-versions", Installed: true}, engine.LevelWarn,
+			"node v22.24.0 from ~/.tool-versions, release pins v24.24.0; " + unuse("~/.tool-versions")},
+		"outside the home": {"v22.24.0", true, miseSelection{Version: "22.24.0", Source: "/srv/app/mise.toml", Installed: true}, engine.LevelWarn,
+			"node v22.24.0 from /srv/app/mise.toml, release pins v24.24.0; " + unuse("/srv/app/mise.toml")},
+		"the release's, missing": {"", false, miseSelection{Version: "24.24.0", Source: agentMiseFragment}, engine.LevelFail,
 			"mise selects node 24.24.0 from ~/.config/mise/conf.d/keelbox.toml, which is not installed; keelbox apply " + box},
 		"mise unreadable": {"", false, miseSelection{}, engine.LevelFail, "node not on the agent's PATH; keelbox apply " + box},
+		"config.toml broken": {"", false, miseSelection{ConfigBroken: true}, engine.LevelFail,
+			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove that file"},
 	} {
 		f := pinFinding(e, "node", c.have, c.ran, "v24.24.0", c.sel)
 		if f.Level != c.level || f.Detail != c.want {
 			t.Errorf("%s: %v %q\nwant %v %q", name, f.Level, f.Detail, c.level, c.want)
 		}
+	}
+}
+
+// nodeFinding is doctor's runtime/node finding.
+func nodeFinding(t *testing.T, e *engine.Env) engine.Finding {
+	t.Helper()
+	for _, f := range (Runtime{}).Verify(context.Background(), e) {
+		if f.Module == "runtime" && f.Check == "node" {
+			return f
+		}
+	}
+	t.Fatal("no runtime/node finding")
+	return engine.Finding{}
+}
+
+// Doctor reads mise ls --current --json in mise's own shape (sim.go's
+// simMiseLs) and names the file the agent's Node comes from.
+func TestDoctorNamesWhereTheAgentsNodeComesFrom(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	if _, err := engine.Apply(context.Background(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	box, pin := e.Cfg.Box, e.M.Node
+	if f := nodeFinding(t, e); f.Level != engine.LevelOK || f.Detail != "node v"+pin {
+		t.Errorf("release's Node: %v %q", f.Level, f.Detail)
+	}
+	fix := "; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte("[tools]\nnode = \"22.24.0\"\n"), Mode: 0o644, Owner: "agent", Group: "agent"}
+	if f, want := nodeFinding(t, e), "mise selects node 22.24.0 from ~/.config/mise/config.toml, which is not installed"+fix; f.Level != engine.LevelFail || f.Detail != want {
+		t.Errorf("override not installed: %v %q\nwant %q", f.Level, f.Detail, want)
+	}
+	s.mise["node@22.24.0"] = true
+	if f, want := nodeFinding(t, e), "node v22.24.0 from ~/.config/mise/config.toml, release pins v"+pin+fix; f.Level != engine.LevelWarn || f.Detail != want {
+		t.Errorf("override: %v %q\nwant %q", f.Level, f.Detail, want)
+	}
+	// A source that does not look like a path is not printed.
+	s.Files[agentMiseConfig].Data = []byte("[tools]\nnode = \"22.24.0\\u001b[2J\"\n")
+	if f := nodeFinding(t, e); strings.Contains(f.Detail, "\x1b") || strings.Contains(f.Detail, "u001b") || f.Level != engine.LevelFail {
+		t.Errorf("odd version: %v %q", f.Level, f.Detail)
+	}
+}
+
+// A config.toml mise cannot parse does not stop apply: keelbox's own mise
+// commands skip it, the release's pins install, and doctor names the file
+// and the agent's fix rather than keelbox apply.
+func TestBrokenMiseConfigDoesNotStopApply(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	ctx := context.Background()
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	const broken = "[tools]\nnode =\n"
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(broken), Mode: 0o644, Owner: "agent", Group: "agent"}
+	e.M.Node, e.M.Pnpm = "24.99.0", "12.99.0"
+	s.Calls = nil
+	res, err := engine.Apply(ctx, e, All())
+	if err != nil || len(res.Failed) != 0 {
+		t.Fatalf("apply with a broken config.toml: %v %+v", err, res.Failed)
+	}
+	if !s.mise["node@24.99.0"] || !s.mise["pnpm@12.99.0"] {
+		t.Errorf("pins not installed: %v", s.mise)
+	}
+	var mise int
+	for _, c := range s.Calls {
+		if c.Name == miseBin && c.User == "agent" {
+			mise++
+			if !miseIgnores(c) || c.Dir != "/" {
+				t.Errorf("%s runs with the agent's config (env %v, dir %q)", c, c.Env, c.Dir)
+			}
+		}
+	}
+	if mise == 0 {
+		t.Error("apply ran no mise command as the agent")
+	}
+	for _, it := range engine.Plan(ctx, e, All()) {
+		if !it.OK {
+			t.Errorf("after apply, %s/%s pending: %s", it.Module, it.Step, it.Detail)
+		}
+	}
+	want := "mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove that file"
+	if f := nodeFinding(t, e); f.Level != engine.LevelFail || f.Detail != want {
+		t.Errorf("doctor: %v %q\nwant %q", f.Level, f.Detail, want)
+	}
+	if got := s.content(agentMiseConfig); got != broken {
+		t.Errorf("config.toml changed: %q", got)
 	}
 }
