@@ -282,15 +282,25 @@ func miseIgnores(c system.Cmd) bool {
 	return false
 }
 
-// miseConfigBroken stands in for mise failing on a config.toml it cannot
-// parse: here, one with a key and no value.
+// miseConfigBroken stands in for mise failing on a config it cannot
+// parse (here, one with a key and no value): the agent's config.toml unless
+// c ignores it, and ~/mise.toml unless c runs away from the home directory.
 func (s *sim) miseConfigBroken(c system.Cmd) bool {
-	if c.User != "agent" || miseIgnores(c) {
+	if c.User != "agent" {
 		return false
 	}
-	for _, l := range strings.Split(s.content(agentMiseConfig), "\n") {
-		if strings.HasSuffix(strings.TrimSpace(l), "=") {
-			return true
+	var files []string
+	if !miseIgnores(c) {
+		files = append(files, agentMiseConfig)
+	}
+	if c.Dir != "/" {
+		files = append(files, agentHomeMiseToml)
+	}
+	for _, f := range files {
+		for _, l := range strings.Split(s.content(f), "\n") {
+			if strings.HasSuffix(strings.TrimSpace(l), "=") {
+				return true
+			}
 		}
 	}
 	return false

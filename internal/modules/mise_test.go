@@ -12,6 +12,7 @@ import (
 const (
 	agentMiseConfig   = "/home/agent/.config/mise/config.toml"
 	agentMiseFragment = "/home/agent/.config/mise/conf.d/keelbox.toml"
+	agentHomeMiseToml = "/home/agent/mise.toml"
 )
 
 // legacyMiseConfig is the config.toml keelbox wrote before the fragment.
@@ -181,12 +182,14 @@ func TestUnreadableMiseConfigFailsOnlyTheAgentsSteps(t *testing.T) {
 	}
 }
 
-// An old config.toml the agent can read but not write back (root's, mode
-// 644) fails only the agent's steps, with the fix.
+// An old config.toml in a directory the agent cannot write (root's) fails
+// only the agent's steps, and the fix gives back the directory and the file.
 func TestUnwritableMiseConfigEndsWithTheFix(t *testing.T) {
 	s := newSim(t)
 	old := legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "experimental = true\n"
-	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(old), Mode: 0o644, Owner: "root", Group: "root"}
+	s.Files["/home/agent/.config/mise"] = &system.FakeFile{Dir: true, Mode: 0o755, Owner: "root", Group: "root"}
+	s.Files["/home/agent/.config/mise/conf.d"] = &system.FakeFile{Dir: true, Mode: 0o755, Owner: "agent", Group: "agent"}
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(old), Mode: 0o644, Owner: "agent", Group: "agent"}
 	e := simEnv(t, s, testConfig(t, ""))
 	res, err := engine.Apply(context.Background(), e, All())
 	if err != nil {
@@ -195,14 +198,37 @@ func TestUnwritableMiseConfigEndsWithTheFix(t *testing.T) {
 	if len(res.Failed) == 0 || res.Failed[0].Step != "mise-config-legacy" {
 		t.Fatalf("mise-config-legacy did not fail first: %+v", res.Failed)
 	}
+	for _, f := range res.Failed[1:] {
+		if !strings.HasPrefix(f.Detail, "skipped: agent's step runtime/mise-config-legacy failed") {
+			t.Errorf("a failure that is not the agent's: %+v", f)
+		}
+	}
 	if want := "agent cannot write " + agentMiseConfig; !strings.Contains(res.Failed[0].Detail, want) {
 		t.Errorf("the failure does not say %q: %s", want, res.Failed[0].Detail)
 	}
-	if want := "then sudo chown agent:agent " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
+	if want := "then sudo chown agent:agent /home/agent/.config/mise " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
 		t.Errorf("the failure does not end with the fix %q: %s", want, res.Failed[0].Detail)
 	}
 	if got := s.content(agentMiseConfig); got != old {
 		t.Errorf("config.toml changed: %q", got)
+	}
+}
+
+// An old config.toml the agent owns but with a group it is not in (an
+// admin copied it in) is migrated, and takes the agent's group: the agent
+// cannot give it the old one.
+func TestOldMiseConfigWithAForeignGroupMigrates(t *testing.T) {
+	s := newSim(t)
+	old := legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "experimental = true\n"
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(old), Mode: 0o644, Owner: "agent", Group: "admin"}
+	e := simEnv(t, s, testConfig(t, ""))
+	res, err := engine.Apply(context.Background(), e, All())
+	if err != nil || len(res.Failed) != 0 {
+		t.Fatalf("apply: %v %+v", err, res.Failed)
+	}
+	f := s.Files[agentMiseConfig]
+	if string(f.Data) != "[settings]\nexperimental = true\n" || f.Owner != "agent" || f.Group != "agent" {
+		t.Errorf("config.toml is %s:%s\n%s", f.Owner, f.Group, f.Data)
 	}
 }
 
@@ -236,8 +262,12 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 		"the release's, missing": {"", false, miseSelection{Version: "24.24.0", Source: agentMiseFragment}, engine.LevelFail,
 			"mise selects node 24.24.0 from ~/.config/mise/conf.d/keelbox.toml, which is not installed; keelbox apply " + box},
 		"mise unreadable": {"", false, miseSelection{}, engine.LevelFail, "node not on the agent's PATH; keelbox apply " + box},
-		"config.toml broken": {"", false, miseSelection{ConfigBroken: true}, engine.LevelFail,
+		"config.toml broken": {"", false, miseSelection{Broken: "~/.config/mise/config.toml"}, engine.LevelFail,
 			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove that file"},
+		"a home file broken": {"", false, miseSelection{Broken: miseBrokenInHome}, engine.LevelFail,
+			"mise cannot load a mise config file in the agent's home directory, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove that file"},
+		"version not printable": {"", false, miseSelection{Source: agentMiseConfig}, engine.LevelFail,
+			"mise selects node from ~/.config/mise/config.toml, which is not installed; " + unuse("~/.config/mise/config.toml")},
 	} {
 		f := pinFinding(e, "node", c.have, c.ran, "v24.24.0", c.sel)
 		if f.Level != c.level || f.Detail != c.want {
@@ -279,56 +309,77 @@ func TestDoctorNamesWhereTheAgentsNodeComesFrom(t *testing.T) {
 	if f, want := nodeFinding(t, e), "node v22.24.0 from ~/.config/mise/config.toml, release pins v"+pin+fix; f.Level != engine.LevelWarn || f.Detail != want {
 		t.Errorf("override: %v %q\nwant %q", f.Level, f.Detail, want)
 	}
-	// A source that does not look like a path is not printed.
+	// A path: override is a version too, and its file is named.
+	s.Files[agentMiseConfig].Data = []byte("[tools]\nnode = \"path:/usr\"\n")
+	s.mise["node@path:/usr"] = true
+	if f, want := nodeFinding(t, e), "from ~/.config/mise/config.toml, release pins v"+pin+fix; f.Level != engine.LevelWarn || !strings.HasSuffix(f.Detail, want) {
+		t.Errorf("path: override: %v %q\nwant ...%q", f.Level, f.Detail, want)
+	}
+	// A version that does not look like one is not printed, but its file
+	// and the fix still are.
 	s.Files[agentMiseConfig].Data = []byte("[tools]\nnode = \"22.24.0\\u001b[2J\"\n")
-	if f := nodeFinding(t, e); strings.Contains(f.Detail, "\x1b") || strings.Contains(f.Detail, "u001b") || f.Level != engine.LevelFail {
-		t.Errorf("odd version: %v %q", f.Level, f.Detail)
+	if f, want := nodeFinding(t, e), "mise selects node from ~/.config/mise/config.toml, which is not installed"+fix; f.Level != engine.LevelFail || f.Detail != want {
+		t.Errorf("odd version: %v %q\nwant %q", f.Level, f.Detail, want)
 	}
 }
 
-// A config.toml mise cannot parse does not stop apply: keelbox's own mise
-// commands skip it, the release's pins install, and doctor names the file
-// and the agent's fix rather than keelbox apply.
+// A config mise cannot parse, the agent's config.toml or a mise.toml in its
+// home, does not stop apply: keelbox's own mise commands skip both, the
+// release's pins install, and doctor names the file and the agent's fix
+// rather than keelbox apply.
 func TestBrokenMiseConfigDoesNotStopApply(t *testing.T) {
-	s := newSim(t)
-	e := simEnv(t, s, testConfig(t, ""))
-	ctx := context.Background()
-	if _, err := engine.Apply(ctx, e, All()); err != nil {
-		t.Fatal(err)
-	}
 	const broken = "[tools]\nnode =\n"
-	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(broken), Mode: 0o644, Owner: "agent", Group: "agent"}
-	e.M.Node, e.M.Pnpm = "24.99.0", "12.99.0"
-	s.Calls = nil
-	res, err := engine.Apply(ctx, e, All())
-	if err != nil || len(res.Failed) != 0 {
-		t.Fatalf("apply with a broken config.toml: %v %+v", err, res.Failed)
-	}
-	if !s.mise["node@24.99.0"] || !s.mise["pnpm@12.99.0"] {
-		t.Errorf("pins not installed: %v", s.mise)
-	}
-	var mise int
-	for _, c := range s.Calls {
-		if c.Name == miseBin && c.User == "agent" {
-			mise++
-			if !miseIgnores(c) || c.Dir != "/" {
-				t.Errorf("%s runs with the agent's config (env %v, dir %q)", c, c.Env, c.Dir)
+	for name, c := range map[string]struct {
+		files []string
+		names string
+	}{
+		"config.toml": {[]string{agentMiseConfig}, "~/.config/mise/config.toml"},
+		"~/mise.toml": {[]string{agentHomeMiseToml}, miseBrokenInHome},
+		"both":        {[]string{agentMiseConfig, agentHomeMiseToml}, miseBrokenInHome},
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		ctx := context.Background()
+		if _, err := engine.Apply(ctx, e, All()); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range c.files {
+			s.Files[f] = &system.FakeFile{Data: []byte(broken), Mode: 0o644, Owner: "agent", Group: "agent"}
+		}
+		e.M.Node, e.M.Pnpm = "24.99.0", "12.99.0"
+		s.Calls = nil
+		res, err := engine.Apply(ctx, e, All())
+		if err != nil || len(res.Failed) != 0 {
+			t.Fatalf("%s: apply: %v %+v", name, err, res.Failed)
+		}
+		if !s.mise["node@24.99.0"] || !s.mise["pnpm@12.99.0"] {
+			t.Errorf("%s: pins not installed: %v", name, s.mise)
+		}
+		var mise int
+		for _, cmd := range s.Calls {
+			if cmd.Name == miseBin && cmd.User == "agent" {
+				mise++
+				if !miseIgnores(cmd) || cmd.Dir != "/" {
+					t.Errorf("%s: %s runs with the agent's config (env %v, dir %q)", name, cmd, cmd.Env, cmd.Dir)
+				}
 			}
 		}
-	}
-	if mise == 0 {
-		t.Error("apply ran no mise command as the agent")
-	}
-	for _, it := range engine.Plan(ctx, e, All()) {
-		if !it.OK {
-			t.Errorf("after apply, %s/%s pending: %s", it.Module, it.Step, it.Detail)
+		if mise == 0 {
+			t.Errorf("%s: apply ran no mise command as the agent", name)
 		}
-	}
-	want := "mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove that file"
-	if f := nodeFinding(t, e); f.Level != engine.LevelFail || f.Detail != want {
-		t.Errorf("doctor: %v %q\nwant %q", f.Level, f.Detail, want)
-	}
-	if got := s.content(agentMiseConfig); got != broken {
-		t.Errorf("config.toml changed: %q", got)
+		for _, it := range engine.Plan(ctx, e, All()) {
+			if !it.OK {
+				t.Errorf("%s: after apply, %s/%s pending: %s", name, it.Module, it.Step, it.Detail)
+			}
+		}
+		want := "mise cannot load " + c.names + ", so node does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove that file"
+		if f := nodeFinding(t, e); f.Level != engine.LevelFail || f.Detail != want {
+			t.Errorf("%s: doctor: %v %q\nwant %q", name, f.Level, f.Detail, want)
+		}
+		for _, f := range c.files {
+			if got := s.content(f); got != broken {
+				t.Errorf("%s: %s changed: %q", name, f, got)
+			}
+		}
 	}
 }

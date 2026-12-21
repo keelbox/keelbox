@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -521,25 +522,27 @@ var (
 // the old pins would otherwise win.
 func miseLegacyConfigStep(u system.User) engine.Step {
 	path := u.Home + miseGlobalConfig
+	dir := path[:strings.LastIndex(path, "/")]
 	// giveBack is the error for a file or directory the agent cannot use,
-	// most often one root made: it ends with the fix. The group is named:
+	// most often one root made: it ends with the fix, which gives back
+	// each of fix (the file, its directory or both). The group is named:
 	// Ubuntu 26.04's chown leaves it as it was for "agent:".
-	giveBack := func(e *engine.Env, verb, p string, err error) error {
+	giveBack := func(e *engine.Env, verb, p string, err error, fix ...string) error {
 		return fmt.Errorf("%s cannot %s %s (%w); give it back: keelbox ssh %s --admin, then sudo chown %s:%s %s, then keelbox apply %s",
-			u.Name, verb, p, err, e.Cfg.Box, u.Name, u.Name, p, e.Cfg.Box)
+			u.Name, verb, p, err, e.Cfg.Box, u.Name, u.Name, strings.Join(fix, " "), e.Cfg.Box)
 	}
 	read := func(e *engine.Env) ([]byte, system.FileInfo, bool, error) {
 		fs := e.FS(u.Name)
 		st, err := fs.Stat(path)
 		if err != nil {
-			return nil, st, false, giveBack(e, "look in", path[:strings.LastIndex(path, "/")], err)
+			return nil, st, false, giveBack(e, "look in", dir, err, dir)
 		}
 		if !st.Exists || st.IsDir || st.IsSymlink {
 			return nil, st, false, nil
 		}
 		data, err := fs.ReadFile(path)
 		if err != nil {
-			return nil, st, false, giveBack(e, "read", path, err)
+			return nil, st, false, giveBack(e, "read", path, err, path)
 		}
 		return data, st, strings.HasPrefix(string(data), miseLegacyHeader), nil
 	}
@@ -558,15 +561,22 @@ func miseLegacyConfigStep(u system.User) engine.Step {
 			if err != nil || !legacy {
 				return err
 			}
+			// Replacing or removing the file needs its directory too.
 			rest := stripMiseLegacy(string(data))
 			if rest == "" {
 				if err := e.FS(u.Name).Remove(path); err != nil {
-					return giveBack(e, "remove", path, err)
+					return giveBack(e, "remove", path, err, dir, path)
 				}
 				return nil
 			}
-			if err := e.FS(u.Name).WriteFile(path, []byte(rest), st.Mode, u.Name, st.Group); err != nil {
-				return giveBack(e, "write", path, err)
+			// The agent can give the file only a group it is in: keep the
+			// file's group if it is the agent's own, else use the agent's.
+			group := ""
+			if st.Group == u.Name {
+				group = st.Group
+			}
+			if err := e.FS(u.Name).WriteFile(path, []byte(rest), st.Mode, u.Name, group); err != nil {
+				return giveBack(e, "write", path, err, dir, path)
 			}
 			return nil
 		},
@@ -727,19 +737,25 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 }
 
 // miseSelection is what mise ls --current says the agent's mise selects
-// for a tool; Source is "" when it could not be read. ConfigBroken is set
-// when mise fails with the agent's config.toml and works without it.
+// for a tool; Source is "" when it could not be read. Broken names the
+// config mise cannot load when mise fails with the agent's own config and
+// works without it.
 type miseSelection struct {
-	Version      string
-	Source       string
-	Installed    bool
-	ConfigBroken bool
+	Version   string
+	Source    string
+	Installed bool
+	Broken    string
 }
 
 var (
-	miseVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$`)
+	// A version can be a path: or ref: request as well as a number.
+	miseVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_:/@~-]{0,127}$`)
 	misePath    = regexp.MustCompile(`^/[A-Za-z0-9._@+/-]{1,255}$`)
 )
+
+// miseBrokenInHome is Broken for a config file mise cannot load in the
+// agent's home directory, such as ~/mise.toml: doctor's mise runs there.
+const miseBrokenInHome = "a mise config file in the agent's home directory"
 
 func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection {
 	ls := func(c system.Cmd) (string, error) {
@@ -748,10 +764,31 @@ func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection 
 	}
 	c := system.As(e.Cfg.Users.Agent.Name, miseBin, "ls", "--current", "--json", tool)
 	raw, err := ls(c)
+	var xe *system.ExitError
+	if errors.As(err, &xe) && xe.Result.ExitCode > 0 {
+		// mise exited with an error, not a timeout: try again without
+		// config.toml, then away from the home directory, then both, and
+		// report the first that works.
+		ignore := []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
+		for _, try := range []struct {
+			env    []string
+			dir    string
+			broken string
+		}{
+			{ignore, "", "~" + miseGlobalConfig},
+			{nil, "/", miseBrokenInHome},
+			{ignore, "/", miseBrokenInHome},
+		} {
+			t := c
+			t.Env, t.Dir = try.env, try.dir
+			if _, err := ls(t); err == nil {
+				return miseSelection{Broken: try.broken}
+			}
+		}
+		return miseSelection{}
+	}
 	if err != nil {
-		c.Env = []string{"MISE_IGNORED_CONFIG_PATHS=" + e.AgentUser().Home + miseGlobalConfig}
-		_, err2 := ls(c)
-		return miseSelection{ConfigBroken: err2 == nil}
+		return miseSelection{}
 	}
 	var sel []struct {
 		Version   string `json:"version"`
@@ -760,13 +797,19 @@ func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection 
 			Path string `json:"path"`
 		} `json:"source"`
 	}
-	// What mise prints is the agent's to write: only a version and a path
-	// that look like one reach doctor's output.
-	if json.Unmarshal([]byte(raw), &sel) != nil || len(sel) == 0 ||
-		!miseVersion.MatchString(sel[0].Version) || !misePath.MatchString(sel[0].Source.Path) {
+	if json.Unmarshal([]byte(raw), &sel) != nil || len(sel) == 0 {
 		return miseSelection{}
 	}
-	return miseSelection{Version: sel[0].Version, Source: sel[0].Source.Path, Installed: sel[0].Installed}
+	// What mise prints is the agent's to write: only a version and a path
+	// that look like one reach doctor's output, each checked on its own.
+	out := miseSelection{Installed: sel[0].Installed}
+	if miseVersion.MatchString(sel[0].Version) {
+		out.Version = sel[0].Version
+	}
+	if misePath.MatchString(sel[0].Source.Path) {
+		out.Source = sel[0].Source.Path
+	}
+	return out
 }
 
 // pinFinding is doctor's finding for a Node or pnpm that is not the
@@ -774,9 +817,9 @@ func miseSelects(ctx context.Context, e *engine.Env, tool string) miseSelection 
 // run), sel what mise selects and from which file.
 func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel miseSelection) engine.Finding {
 	agent, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
-	if sel.ConfigBroken {
-		return fail("runtime", tool, fmt.Sprintf("mise cannot load ~%s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove that file",
-			miseGlobalConfig, tool, agent, agent, box))
+	if sel.Broken != "" {
+		return fail("runtime", tool, fmt.Sprintf("mise cannot load %s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove that file",
+			sel.Broken, tool, agent, agent, box))
 	}
 	home := e.AgentUser().Home
 	src := sel.Source
@@ -791,7 +834,7 @@ func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel mis
 	}
 	switch {
 	case src != "" && !sel.Installed:
-		return fail("runtime", tool, fmt.Sprintf("mise selects %s %s from %s, which is not installed; %s", tool, sel.Version, src, fix))
+		return fail("runtime", tool, fmt.Sprintf("mise selects %s from %s, which is not installed; %s", strings.TrimSpace(tool+" "+sel.Version), src, fix))
 	case !ran:
 		return fail("runtime", tool, fmt.Sprintf("%s not on the agent's PATH; %s", tool, fix))
 	case src != "" && src != "~"+miseFragment:
