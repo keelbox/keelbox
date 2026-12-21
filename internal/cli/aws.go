@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -84,13 +85,14 @@ func (a *awsCloud) destroy(ctx context.Context, srv *cloudServer, logf func(stri
 		return err
 	}
 	// A snapshot an interrupted park or resize left goes with the box.
-	return a.sweepSnapshots(ctx, logf)
+	return a.sweepSnapshots(ctx, time.Time{}, logf)
 }
 
-// sweepSnapshots deletes every snapshot keelbox made of the box: each is
-// a copy of its disk, and billed.
-func (a *awsCloud) sweepSnapshots(ctx context.Context, logf func(string, ...any)) error {
-	snaps, err := aws.SweepSnapshots(ctx, a.cl, a.cfg.Box)
+// sweepSnapshots deletes every snapshot keelbox made of the box, or those
+// created before a before that is not zero: each is a copy of its disk,
+// and billed. Those it leaves are an *errSnapshotsLeft.
+func (a *awsCloud) sweepSnapshots(ctx context.Context, before time.Time, logf func(string, ...any)) error {
+	snaps, err := aws.SweepSnapshots(ctx, a.cl, a.cfg.Box, before)
 	for _, name := range snaps {
 		logf("deleted snapshot %s", name)
 	}
@@ -108,20 +110,16 @@ func (a *awsCloud) sweepSnapshots(ctx context.Context, logf func(string, ...any)
 	return nil
 }
 
-// sweepLeft is sweep, with the snapshots it leaves as the error.
-func (a *awsCloud) sweepLeft(ctx context.Context, logf func(string, ...any)) error {
-	err := a.sweepSnapshots(ctx, logf)
+func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
+	return a.sweepBefore(ctx, time.Time{}, logf)
+}
+
+func (a *awsCloud) sweepBefore(ctx context.Context, at time.Time, logf func(string, ...any)) error {
+	err := a.sweepSnapshots(ctx, at, logf)
 	if ip, ierr := aws.ReleaseStaticIP(ctx, a.cl, a.cfg.Box); ierr == nil && ip != nil {
 		logf("released static IP %s (%s)", ip.Name, ip.IPAddress)
 	}
 	return err
-}
-
-func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) {
-	var left *errSnapshotsLeft
-	if err := a.sweepLeft(ctx, logf); errors.As(err, &left) {
-		logf("warning: %s", left.fix(a.cfg.Box))
-	}
 }
 
 func (a *awsCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {

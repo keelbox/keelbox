@@ -978,7 +978,7 @@ func TestRealCLIPark(t *testing.T) {
 	if got := last("StartInstance"); !reflect.DeepEqual(got, map[string]any{"instanceName": "acme"}) {
 		t.Errorf("StartInstance request: %v", got)
 	}
-	if done, err := SweepSnapshots(ctx, cl, "acme"); err != nil || len(done) != 1 || done[0] != temp.Name {
+	if done, err := SweepSnapshots(ctx, cl, "acme", time.Time{}); err != nil || len(done) != 1 || done[0] != temp.Name {
 		t.Errorf("sweep: %v, %v", done, err)
 	}
 }

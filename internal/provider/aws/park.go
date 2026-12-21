@@ -392,11 +392,30 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	// failure it is deleted, with a context that is not cancelled. One
 	// still pending is left at once: Lightsail refuses to delete it, and
 	// the instance is not to stay off while keelbox asks again.
-	fail := func(err error) (*Snapshot, error) {
+	limit := snapshotWait(cur.DiskGB())
+	late := fmt.Errorf("snapshot %s is not complete after %s, %s", name, provider.Span(limit), provider.LongestFor(cur.DiskGB()))
+	var fail func(err error) (*Snapshot, error)
+	// complete returns s, available, once it is the snapshot asked for.
+	complete := func(s *Snapshot) (*Snapshot, error) {
+		if !provider.Managed(s.Labels(), box) || s.FromInstanceName != cur.Name {
+			return fail(fmt.Errorf("snapshot %s is not the snapshot of %s keelbox asked for", name, cur.Name))
+		}
+		return s, nil
+	}
+	fail = func(err error) (*Snapshot, error) {
 		held := context.WithoutCancel(ctx)
 		left := &Unfinished{Name: name, Fix: c.deleteSnapshotFix(name), Cause: err}
-		if s, serr := c.Snapshot(held, name); serr == nil && s != nil && s.State == "pending" {
+		s, serr := c.Snapshot(held, name)
+		switch {
+		case serr != nil && errors.Is(err, late):
+			// It may be complete by now: a delete is not risked.
 			return nil, left
+		case serr != nil || s == nil:
+		case s.State == "pending":
+			return nil, left
+		case s.State == "available" && errors.Is(err, late):
+			// Complete since the last read: kept, not deleted.
+			return complete(s)
 		}
 		if derr := c.deleteSnapshot(held, name); refusedPending(derr) {
 			// The state could not be read, and the refusal says it.
@@ -414,10 +433,8 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 		}
 		return fail(err)
 	}
-	limit := snapshotWait(cur.DiskGB())
 	deadline := time.Now().Add(limit)
 	var reads provider.Reads
-	late := false
 	for missing := 0; ; {
 		s, err := c.Snapshot(ctx, name)
 		if reads.Ends(ctx, err) {
@@ -435,20 +452,14 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 				return fail(fmt.Errorf("snapshot %s does not exist after Lightsail accepted it", name))
 			}
 		case s.State == "available":
-			if !provider.Managed(s.Labels(), box) || s.FromInstanceName != cur.Name {
-				return fail(fmt.Errorf("snapshot %s is not the snapshot of %s keelbox asked for", name, cur.Name))
-			}
-			return s, nil
+			return complete(s)
 		case s.State != "pending":
 			return fail(fmt.Errorf("snapshot %s is in state %s", name, s.State))
 		}
 		if time.Now().After(deadline) {
-			// Complete since the read above: kept, not deleted.
-			if s, err := c.Snapshot(ctx, name); err == nil && s != nil && s.State == "available" && !late {
-				late = true
-				continue
-			}
-			return fail(fmt.Errorf("snapshot %s is not complete after %s, %s", name, provider.Span(limit), provider.LongestFor(cur.DiskGB())))
+			// fail reads the state once more and keeps a snapshot that
+			// is complete by then.
+			return fail(late)
 		}
 		if err := wait(ctx, poll); err != nil {
 			return fail(err)
@@ -523,18 +534,6 @@ func Pending(ctx context.Context, cl *Client, box string) ([]Snapshot, error) {
 	return PendingIn(all, box), nil
 }
 
-// MadeFor is the snapshots among all, the region's snapshots, that
-// keelbox made for the box at a park or a resize, in any state.
-func MadeFor(all []Snapshot, box string) []Snapshot {
-	var out []Snapshot
-	for _, s := range all {
-		if s.ofBox(box) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // PendingIn is the box's snapshots among all, the region's snapshots,
 // that Lightsail is still making, as Pending gives them.
 func PendingIn(all []Snapshot, box string) []Snapshot {
@@ -551,8 +550,9 @@ func PendingIn(all []Snapshot, box string) []Snapshot {
 // park or at a resize, whatever its state, and returns their names: what
 // is left of a box that is being destroyed. Lightsail deletes no snapshot
 // while it is pending: those are left, and the error is a *StillPending
-// that names them all.
-func SweepSnapshots(ctx context.Context, cl *Client, box string) ([]string, error) {
+// that names them all. A before that is not zero limits the sweep to the
+// snapshots created before it.
+func SweepSnapshots(ctx context.Context, cl *Client, box string, before time.Time) ([]string, error) {
 	all, err := cl.Snapshots(ctx)
 	if err != nil {
 		return nil, err
@@ -560,7 +560,7 @@ func SweepSnapshots(ctx context.Context, cl *Client, box string) ([]string, erro
 	var done []string
 	left := &StillPending{}
 	for i := range all {
-		if !all[i].ofBox(box) {
+		if !all[i].ofBox(box) || (!before.IsZero() && !all[i].CreatedAt.Before(before)) {
 			continue
 		}
 		if all[i].State == "pending" {

@@ -222,7 +222,7 @@ func (a *awsTarget) sweep(t *testing.T) {
 			continue
 		}
 		swept[box] = true
-		done, err := aws.SweepSnapshots(ctx, a.cl, box)
+		done, err := aws.SweepSnapshots(ctx, a.cl, box, time.Time{})
 		for _, name := range done {
 			logf(t, "sweep: deleted snapshot %s", name)
 		}

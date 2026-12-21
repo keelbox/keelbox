@@ -55,7 +55,9 @@ type cloud interface {
 	// interrupted create made, what park kept for resume, and any snapshot
 	// with the box's parked labels, such as one an interrupted park left
 	// unfinished. destroy calls it once nothing parked is left to ask about.
-	sweep(ctx context.Context, logf func(string, ...any))
+	// It logs what it cannot remove; the error is an *errSnapshotsLeft for
+	// snapshots it leaves that keelbox destroy deletes later (Lightsail).
+	sweep(ctx context.Context, logf func(string, ...any)) error
 	// firewall makes the provider's own firewall for the server exist and
 	// admit SSH or not; publicSSH nil keeps what it admits now. It returns
 	// each change made and a summary of the rules.
@@ -206,9 +208,6 @@ type snapshotsUnderWay interface {
 	// underWay lists the snapshots keelbox started of the box that the
 	// cloud is still making.
 	underWay(ctx context.Context) ([]pendingSnapshot, error)
-	// leftover reports whether the cloud has any snapshot keelbox made of
-	// the box at a park or resize, in any state.
-	leftover(ctx context.Context) (bool, error)
 }
 
 // snapshotResizer is a cloud whose resize saves the disk as a snapshot
@@ -276,7 +275,9 @@ func noServerNoted(cfg *config.Config, ref string) error {
 	if perr := parkedLocally(cfg, ref); perr != nil {
 		return perr
 	}
-	if m, ok := loadDestroyedMark(cfg.Box); ok {
+	if m, ok := loadDestroyedMark(cfg.Box); ok && m.Left {
+		return fmt.Errorf("%s has no server (keelbox destroy deleted it on %s), and snapshots of it are left, billed. Delete them: keelbox destroy %s", cfg.Box, day(m.At), ref)
+	} else if ok {
 		return fmt.Errorf("%s has no server (keelbox destroy deleted it on %s); %s", cfg.Box, day(m.At), provider.NoServerFix(ref))
 	}
 	return nil
@@ -428,15 +429,17 @@ func cloudDestroy(ctx context.Context, cl cloud, cfg *config.Config, o options, 
 			failf(stderr, "could not look for a parked snapshot: %v", perr)
 			return 1
 		}
-		if mark, ok := leftByDestroy(ctx, cl, cfg, p); ok {
-			return finishDestroy(ctx, cl, cfg, ref, p, mark, logf, stderr)
+		// What a destroy left: its questions were asked then. A parked
+		// snapshot newer than it is a box parked again since.
+		if m, ok := loadDestroyedMark(cfg.Box); ok && m.Left && (p == nil || p.since.Before(m.At)) {
+			return finishDestroy(ctx, cl, cfg, o, ref, m, logf, stdout, stderr)
 		}
 		if p != nil {
 			return destroyParked(ctx, cl, cfg, o, p, in, logf, stdout, stderr)
 		}
 		// No server: still remove what an interrupted create left.
-		if lerr := sweepLeftovers(ctx, cl, ref, logf); lerr != nil {
-			logf("warning: %v", lerr)
+		if serr := cl.sweep(ctx, logf); serr != nil {
+			logf("warning: %s", leftFix(serr, ref))
 		}
 		fail(stderr, err)
 		return 1
@@ -456,50 +459,39 @@ func cloudDestroy(ctx context.Context, cl cloud, cfg *config.Config, o options, 
 		}
 	}
 	signedOut := destroySignOut(ctx, cfg, srv.ip, o, stdout)
-	// Snapshots the cloud is still making stay: the rest of the box goes,
-	// and this computer forgets it, as after a destroy that deleted all.
-	var stay *errSnapshotsLeft
 	if err := cl.destroy(ctx, srv, logf); err != nil {
-		if !errors.As(err, &stay) {
+		var left *errSnapshotsLeft
+		if !errors.As(err, &left) {
 			fail(stderr, err)
 			return 1
 		}
-		if !stay.pending {
-			failf(stderr, "%s", stay.fix(ref))
-			return 1
-		}
+		// The server is gone, and snapshots of the box stay.
+		stillValid(cfg, signedOut, stdout)
+		return snapshotsLeft(cfg, ref, srv.ip, err, stderr)
 	}
 	// A resume that did not finish leaves the parked snapshot beside the
-	// server: it goes with the box. The sweep that left some has done it.
-	if stay == nil {
-		if p, err := cl.parked(ctx); err != nil {
-			failf(stderr, "the server is deleted, but looking for a parked snapshot of %s failed: %v. Run keelbox destroy %s again to remove one\n", cfg.Box, err, ref)
+	// server: it goes with the box.
+	if p, err := cl.parked(ctx); err != nil {
+		failf(stderr, "the server is deleted, but looking for a parked snapshot of %s failed: %v. Run keelbox destroy %s again to remove one\n", cfg.Box, err, ref)
+		return 1
+	} else if p != nil {
+		if err := cl.discard(ctx, p, logf); err != nil {
+			failf(stderr, "the server is deleted, but %s is not: %v. It is billed until it is deleted: keelbox destroy %s\n", p.ref, err, ref)
 			return 1
-		} else if p != nil {
-			if err := cl.discard(ctx, p, logf); err != nil {
-				failf(stderr, "the server is deleted, but %s is not: %v. It is billed until it is deleted: keelbox destroy %s\n", p.ref, err, ref)
-				return 1
-			}
 		}
 	}
 	forgetBox(cfg, srv.ip)
 	forgetUpState(cfg.Box)
 	forgetParkMark(cfg.Box)
 	stillValid(cfg, signedOut, stdout)
-	if stay != nil {
-		// keelbox up cannot create the box again beside its snapshots yet.
-		markDestroyed(cfg, o, stderr)
-		failf(stderr, "%s", stay.fix(ref))
-		return 1
-	}
-	noteDestroyed(cfg, o, stdout, stderr)
+	noteDestroyed(cfg, o, time.Now().UTC(), stdout, stderr)
 	return 0
 }
 
 // errSnapshotsLeft is a sweep of a box's snapshots that left some: ones
 // the cloud is still making (pending), which it deletes none of before
 // they are complete, or ones it failed to delete. Its Error has no fix:
-// fix adds it, with the box as the command line names it.
+// leftFix adds it, with the box as the command line names it.
 type errSnapshotsLeft struct {
 	msg     string
 	pending bool
@@ -507,71 +499,59 @@ type errSnapshotsLeft struct {
 
 func (e *errSnapshotsLeft) Error() string { return e.msg }
 
-// fix is the error with the command that deletes what is left, for the
-// box named ref.
-func (e *errSnapshotsLeft) fix(ref string) string {
-	if e.pending {
-		return e.msg + ". Once complete: keelbox destroy " + ref
-	}
-	return e.msg + ": keelbox destroy " + ref
-}
-
-// leftoverSweeper is a cloud whose sweep can leave snapshots (Lightsail):
-// sweepLeft is its sweep, with those as an *errSnapshotsLeft.
-type leftoverSweeper interface {
-	sweepLeft(ctx context.Context, logf func(string, ...any)) error
-}
-
-// sweepLeftovers is cl.sweep, with the snapshots it leaves as an error
-// that ends with the command for the box named ref.
-func sweepLeftovers(ctx context.Context, cl cloud, ref string, logf func(string, ...any)) error {
-	s, ok := cl.(leftoverSweeper)
-	if !ok {
-		cl.sweep(ctx, logf)
-		return nil
-	}
+// leftFix is err, ending with the command that deletes the snapshots it
+// names for the box named ref when it is an *errSnapshotsLeft.
+func leftFix(err error, ref string) string {
 	var left *errSnapshotsLeft
-	if err := s.sweepLeft(ctx, logf); errors.As(err, &left) {
-		return errors.New(left.fix(ref))
-	} else if err != nil {
-		return err
+	switch {
+	case !errors.As(err, &left):
+		return err.Error()
+	case left.pending:
+		return left.msg + ". Once complete: keelbox destroy " + ref
 	}
-	return nil
+	return left.msg + ": keelbox destroy " + ref
 }
 
-// leftByDestroy reports whether what is left of a box with no server is
-// what a destroy on this computer left: the box is noted destroyed here,
-// the cloud is one that leaves snapshots it is still making, there is one
-// of the box, and the parked snapshot p, if any, is older than the
-// destroy. Only boxes in the registry are noted (noteDestroyed).
-func leftByDestroy(ctx context.Context, cl cloud, cfg *config.Config, p *cloudParked) (destroyedMark, bool) {
-	mark, destroyed := loadDestroyedMark(cfg.Box)
-	u, keeps := cl.(snapshotsUnderWay)
-	if !destroyed || !keeps || (p != nil && !p.since.Before(mark.At)) {
-		return mark, false
+// snapshotsLeft ends a destroy that deleted the server, at ip, but left
+// snapshots of the box (err): the box stays as it is here, noted as
+// destroyed with snapshots left, so keelbox ls says so and the next
+// destroy deletes them without asking again.
+func snapshotsLeft(cfg *config.Config, ref, ip string, err error, stderr io.Writer) int {
+	if serr := saveDestroyedMark(cfg.Box, destroyedMark{At: time.Now().UTC(), Left: true, Address: ip}); serr != nil {
+		notef(stderr, "warning: could not note here that snapshots of %s are left: %v", cfg.Box, serr)
 	}
-	if p != nil {
-		return mark, true
-	}
-	left, err := u.leftover(ctx)
-	return mark, err == nil && left
+	failf(stderr, "%s\n", leftFix(err, ref))
+	return 1
 }
 
-// finishDestroy deletes what a destroy on this computer left of the box,
-// mark: snapshots the cloud was still making then, p among them once it
-// is complete. destroy asked its questions then, so none are asked again.
-func finishDestroy(ctx context.Context, cl cloud, cfg *config.Config, ref string, p *cloudParked, mark destroyedMark, logf func(string, ...any), stderr io.Writer) int {
-	if p != nil {
-		if err := cl.discard(ctx, p, logf); err != nil {
-			fail(stderr, err)
+// leftoverSweeper is a cloud whose destroy can leave snapshots
+// (Lightsail). sweepBefore is its sweep, limited to the snapshots of the
+// box created before at, with those it leaves as an *errSnapshotsLeft.
+type leftoverSweeper interface {
+	sweepBefore(ctx context.Context, at time.Time, logf func(string, ...any)) error
+}
+
+// finishDestroy deletes the snapshots a destroy left of a box with no
+// server, m, those taken before it only, without the questions that
+// destroy asked. Once none is left the box is forgotten as after any
+// destroy; one still being made ends it with exit 1 again.
+func finishDestroy(ctx context.Context, cl cloud, cfg *config.Config, o options, ref string, m destroyedMark, logf func(string, ...any), stdout, stderr io.Writer) int {
+	if s, ok := cl.(leftoverSweeper); ok {
+		if err := s.sweepBefore(ctx, m.At, logf); err != nil {
+			failf(stderr, "%s\n", leftFix(err, ref))
 			return 1
 		}
 	}
-	if err := sweepLeftovers(ctx, cl, ref, logf); err != nil {
-		fail(stderr, err)
-		return 1
+	st, _ := loadUpState(cfg)
+	forgetBox(cfg, m.Address)
+	if st.Address != "" && st.Address != m.Address {
+		provider.ForgetHost(knownHosts(cfg), st.Address)
 	}
-	logf("%s's server was destroyed %s; what it left is deleted now", cfg.Box, day(mark.At))
+	forgetUpState(cfg.Box)
+	forgetParkMark(cfg.Box)
+	forgetDestroyedMark(cfg.Box)
+	logf("deleted what the destroy of %s on %s left", cfg.Box, day(m.At))
+	noteDestroyed(cfg, o, m.At, stdout, stderr)
 	return 0
 }
 
@@ -646,6 +626,12 @@ func cloudCreate(ctx context.Context, cl cloud, cfg *config.Config, o options, l
 	// between, the server would run unrecorded or keep the host key its
 	// user data carried. Pressed twice, keelbox stops at once.
 	outer, ctx := ctx, context.WithoutCancel(ctx)
+	// Snapshots a destroy left go first: the note of them is this
+	// computer's only record that they are billed, and a create ends it.
+	if m, ok := loadDestroyedMark(cfg.Box); ok && m.Left {
+		failf(stderr, "nothing created: snapshots of %s that keelbox destroy left on %s are still in the cloud, billed. Delete them first: keelbox destroy %s\n", cfg.Box, day(m.At), boxRef(cfg, o.configFile))
+		return 1
+	}
 	// A parked box has no server, and creating one would leave the box
 	// twice: a new empty server and the snapshot that holds its disk.
 	if p, err := cl.parked(ctx); err != nil {

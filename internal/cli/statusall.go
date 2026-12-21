@@ -158,7 +158,7 @@ func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
 	}
 	// Nor has one whose server keelbox destroy deleted.
 	if m, ok := loadDestroyedMark(box); ok && isCloud(cfg.Target.Provider) {
-		return statusAllRow{Reach: reachDestroyed, Destroyed: &m.At, Error: destroyedStatus(box, m.At)}
+		return statusAllRow{Reach: reachDestroyed, Destroyed: &m.At, Error: destroyedStatus(box, m)}
 	}
 	public, err := statusAllPublic(ctx, cfg)
 	if err != nil {

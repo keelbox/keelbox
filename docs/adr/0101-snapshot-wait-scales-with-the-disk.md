@@ -12,15 +12,17 @@ Only Hetzner reports how far a server snapshot has got. DigitalOcean says one ta
 ## Decision
 - The wait is half an hour plus a minute per GB of the disk's size, at most 12 hours, and never less than each cloud's old bound. On Hetzner it covers the action too. `provider.SnapshotWait` holds the formula.
 - The park card, the AWS resize card and the snapshot step give the disk's size and the wait. Ctrl-C ends the wait of a park, or of a resize on AWS, and starts the server again.
-- A Lightsail snapshot still pending when the wait ends is left at once and named with the command that deletes it. The next park replaces a park's; resize says to try again once it is complete.
+- A Lightsail snapshot still pending when the wait ends is left at once and named with the command that deletes it. One found complete by the last read is kept; one whose state cannot be read then is left, not deleted, as it may be complete. The next park replaces a park's; resize says to try again once it is complete.
 - On Lightsail, park and resize first list the box's pending snapshots and change nothing while there is one: it may be another computer's park.
-- Destroy deletes the rest of the box, forgets it on this computer, and says to run it again once a pending snapshot is complete. For a box in the registry that run deletes what is left without asking again, because the snapshot is older than the destroy that asked; a box run from its own config file is asked again.
+- When destroy deletes the server but Lightsail is still making a snapshot of the box, or fails to delete one, the box is kept: its config, its registry entry and a note (`<box>.destroyed.json` with `left`) of when. Destroy exits 1 with `keelbox destroy BOX`. `ls` and `status --all` show `snapshots left`, `forget` shows them as still billed and says to destroy first, and `up` refuses to create a server beside them.
+- The next destroy that finds no server and that note deletes the box's snapshots created before it, without destroy's questions, which were asked then. A snapshot of the box taken later is not touched. Once none is left it ends as any destroy; one still pending ends it with exit 1 again. The note is kept by the box's name, as the parked note is, so a box run from its own config file gets the same; only `ls` and `status --all` cannot show it, as they list the registry.
 - Elsewhere the unfinished snapshot is deleted. Hetzner answers `locked` while an action runs on a resource; keelbox makes a locked power-on or image delete again for up to 10 minutes.
 
 ## Rejected
 - **Following progress, unbounded.** Three clouds report none.
 - **Keeping the server off on Lightsail until the snapshot completes.** The bound gives the owner the box back when a snapshot hangs.
 - **Untagging a pending snapshot.** It would hide it from every path that deletes it later.
+- **Forgetting the box at the destroy that leaves snapshots.** Nothing on this computer would then say they are billed, and the next destroy could not tell them from a box parked again since.
 - **A bound from the space used.** It needs SSH before the shutdown, so a box that no longer answers could not be parked.
 
 ## Consequences

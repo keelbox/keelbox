@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/modules"
@@ -109,7 +110,9 @@ func unfinished(err error) error {
 	var left *aws.Unfinished
 	if !errors.As(err, &left) {
 		if errors.Is(err, context.Canceled) {
-			return errors.New("it was interrupted")
+			// Said in words; what follows it, such as a snapshot that
+			// could not be deleted and the command that deletes it, stays.
+			return errors.New(strings.Replace(err.Error(), context.Canceled.Error(), "it was interrupted", 1))
 		}
 		return err
 	}
@@ -141,11 +144,6 @@ func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
 		out = append(out, pendingSnapshot{ref: "snapshot " + s.Name, check: a.cl.SnapshotStateCommand(s.Name)})
 	}
 	return out, nil
-}
-
-func (a *awsCloud) leftover(ctx context.Context) (bool, error) {
-	all, err := a.snapshots(ctx)
-	return len(aws.MadeFor(all, a.cfg.Box)) > 0, err
 }
 
 // resizesBySnapshot marks Lightsail's resize, which saves the disk as a

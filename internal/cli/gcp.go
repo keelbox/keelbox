@@ -86,12 +86,13 @@ func (g *gcpCloud) destroy(ctx context.Context, srv *cloudServer, logf func(stri
 // sweep removes what is left of a box without a VM: its firewall rules,
 // its address, and any snapshot labelled as its parked one, such as one
 // an interrupted park left unfinished.
-func (g *gcpCloud) sweep(ctx context.Context, logf func(string, ...any)) {
+func (g *gcpCloud) sweep(ctx context.Context, logf func(string, ...any)) error {
 	done, err := gcp.Sweep(ctx, g.cl, g.cfg.Box)
 	logChanges(logf, done)
 	if err != nil {
 		logf("not everything of %s could be removed: %v", g.cfg.Box, err)
 	}
+	return nil
 }
 
 func (g *gcpCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {

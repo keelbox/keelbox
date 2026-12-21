@@ -213,7 +213,7 @@ func TestParkSnapshotLeavesOnePendingAndSaysSo(t *testing.T) {
 	// A sweep deletes what it can and names each one still pending.
 	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
 	cli.Snapshots["older"] = &awstest.Snapshot{Name: "older", Tags: tags, Created: 100, State: "available"}
-	done, err := SweepSnapshots(ctx, cl, "acme")
+	done, err := SweepSnapshots(ctx, cl, "acme", time.Time{})
 	var still *StillPending
 	if !errors.As(err, &still) || strings.Join(done, " ") != "older" || cli.Snapshots[left.Name] == nil ||
 		err.Error() != "Lightsail is still making snapshot "+left.Name+" and deletes no snapshot before it is complete" ||
@@ -221,7 +221,7 @@ func TestParkSnapshotLeavesOnePendingAndSaysSo(t *testing.T) {
 		t.Errorf("sweep with a pending snapshot: %v, %v", done, err)
 	}
 	cli.Snapshots["another"] = &awstest.Snapshot{Name: "another", Tags: tags, Created: 200, State: "pending"}
-	if _, err := SweepSnapshots(ctx, cl, "acme"); !errors.As(err, &still) || len(still.Names) != 2 ||
+	if _, err := SweepSnapshots(ctx, cl, "acme", time.Time{}); !errors.As(err, &still) || len(still.Names) != 2 ||
 		!strings.Contains(err.Error(), "making snapshots ") || !strings.Contains(err.Error(), "another") || !strings.Contains(err.Error(), left.Name) {
 		t.Errorf("sweep with two pending snapshots: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestParkedIsTheNewestAvailableTaggedSnapshot(t *testing.T) {
 	}
 	// The sweep takes what keelbox made for the box, whatever its state:
 	// parked snapshots and the snapshot of a resize.
-	done, err := SweepSnapshots(ctx, cl, "acme")
+	done, err := SweepSnapshots(ctx, cl, "acme", time.Time{})
 	if err != nil || strings.Join(done, " ") != "failed newer older resize" {
 		t.Errorf("sweep: %v, %v", done, err)
 	}
@@ -643,6 +643,55 @@ func TestASnapshotCompleteAtTheDeadlineIsKept(t *testing.T) {
 	}
 }
 
+// readsThenFails answers n reads of a snapshot, then fails every other.
+type readsThenFails struct {
+	Runner
+	n int
+}
+
+func (r *readsThenFails) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == "get-instance-snapshot" {
+		if r.n == 0 {
+			return nil, []byte("\nAn error occurred (ThrottlingException) when calling the GetInstanceSnapshot operation: Rate exceeded\n"), 254, nil
+		}
+		r.n--
+	}
+	return r.Runner.Run(ctx, args)
+}
+
+// The read at the deadline that finds the snapshot complete returns it:
+// no later read, which could fail, decides whether it is deleted.
+func TestASnapshotCompleteAtTheDeadlineIsKeptWhateverFollows(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	cl.Run = &readsThenFails{Runner: cli, n: 2}
+	s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if err != nil || s == nil || s.State != "available" || called(cli, "lightsail delete-instance-snapshot") != 0 || len(cli.Snapshots) != 1 {
+		t.Errorf("snapshot complete at the deadline, reads failing after: %+v, %v, %v", s, err, cli.Snapshots)
+	}
+}
+
+// At the deadline, a snapshot whose state cannot be read is left, not
+// deleted: it may be complete.
+func TestASnapshotUnreadAtTheDeadlineIsLeft(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	cl.Run = &readsThenFails{Runner: cli, n: 1}
+	_, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	var left *Unfinished
+	if !errors.As(err, &left) || called(cli, "lightsail delete-instance-snapshot") != 0 || cli.Snapshots[left.Name] == nil {
+		t.Errorf("snapshot unread at the deadline: %v, %v", err, cli.Snapshots)
+	}
+}
+
 // cancelling stops the AWS CLI that creates the snapshot, as Ctrl-C does.
 type cancelling struct {
 	Runner
@@ -668,6 +717,24 @@ func TestASnapshotCancelledAtTheCreateSaysSo(t *testing.T) {
 	cl.Run = cancelling{Runner: cli, cancel: cancel}
 	if _, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled at the create: %v", err)
+	}
+}
+
+// A cancel at the create whose clean-up fails keeps the snapshot's name
+// and the command that deletes it in the error.
+func TestASnapshotCancelledAtTheCreateAndNotDeleted(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	if err := Stop(context.Background(), cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl.Run = cancelling{Runner: cli, cancel: cancel}
+	cli.Fail["lightsail delete-instance-snapshot"] = "throttled"
+	_, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "could not be deleted") ||
+		!strings.Contains(err.Error(), "delete it: aws lightsail delete-instance-snapshot --instance-snapshot-name keelbox-acme-parked-") {
+		t.Errorf("cancelled at the create, delete failed: %v", err)
 	}
 }
 
@@ -821,7 +888,7 @@ func TestParkCallsRefuseUntaggedResources(t *testing.T) {
 	if err := DeleteSnapshot(ctx, cl, "acme", "by-hand"); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Errorf("delete snapshot: %v", err)
 	}
-	if done, err := SweepSnapshots(ctx, cl, "acme"); err != nil || len(done) != 0 {
+	if done, err := SweepSnapshots(ctx, cl, "acme", time.Time{}); err != nil || len(done) != 0 {
 		t.Errorf("sweep: %v, %v", done, err)
 	}
 	for _, call := range cli.Calls() {

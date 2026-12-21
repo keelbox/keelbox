@@ -158,7 +158,12 @@ func forgetPlanFor(box string, cfg *config.Config) forgetPlan {
 		return plan
 	}
 	plan.serverKey = "the server"
-	if m, ok := loadDestroyedMark(box); ok {
+	if m, ok := loadDestroyedMark(box); ok && m.Left {
+		plan.stays = "Snapshots of its disk that keelbox destroy left on " + day(m.At) + " stay in the cloud and are billed until they are deleted"
+		plan.console = left[1]
+		plan.after = "Snapshots of its disk stay in the cloud and are billed until they are deleted in " + left[1] + ": keelbox no longer manages them."
+		return plan
+	} else if ok {
 		plan.server = "none: keelbox destroy deleted it on " + day(m.At)
 		plan.after = "keelbox destroy deleted its server on " + day(m.At) + "."
 		return plan

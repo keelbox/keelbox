@@ -23,6 +23,13 @@ import (
 // box's server.
 type destroyedMark struct {
 	At time.Time `json:"at"`
+	// Left marks a destroy that deleted the server but left snapshots of
+	// the box: the next destroy deletes them, those taken before At, and
+	// forgets the box. Address is the server's, for that. Unlike the rest
+	// of this note, it is kept for a box run from its own config file too,
+	// by the box's name, as the parked note is.
+	Left    bool   `json:"left,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 func destroyedMarkPath(box string) string { return filepath.Join(boxesDir(), box+".destroyed.json") }
@@ -53,9 +60,12 @@ func saveDestroyedMark(box string, m destroyedMark) error {
 func forgetDestroyedMark(box string) { _ = os.Remove(destroyedMarkPath(box)) }
 
 // destroyedStatus is a destroyed box's status in keelbox ls and keelbox
-// status --all: when, and the two ways on.
-func destroyedStatus(box string, at time.Time) string {
-	return "server destroyed " + day(at) + ": keelbox up " + box + " or keelbox forget " + box
+// status --all: when, and the ways on.
+func destroyedStatus(box string, m destroyedMark) string {
+	if m.Left {
+		return "server destroyed " + day(m.At) + "; snapshots left: keelbox destroy " + box
+	}
+	return "server destroyed " + day(m.At) + ": keelbox up " + box + " or keelbox forget " + box
 }
 
 // stdoutIsTerminal reports whether a person reads out as it is written;
@@ -65,26 +75,16 @@ var stdoutIsTerminal = func(out io.Writer) bool {
 	return ok && prompt.IsTerminal(f)
 }
 
-// markDestroyed notes here that the server of a box in the registry is
-// destroyed, and reports whether the box is in the registry.
-func markDestroyed(cfg *config.Config, o options, stderr io.Writer) bool {
+// noteDestroyed is the end of a keelbox destroy that deleted the server of
+// a box in the registry, at at: it notes here that the server is gone and,
+// on a terminal, says that the config is kept and what to do with it.
+func noteDestroyed(cfg *config.Config, o options, at time.Time, stdout, stderr io.Writer) {
 	box := cfg.Box
 	if boxRef(cfg, o.configFile) != box || !isRegistered(box) {
-		return false // a config file of the user's own: the registry has nothing to note
+		return // a config file of the user's own: the registry has nothing to note
 	}
-	if err := saveDestroyedMark(box, destroyedMark{At: time.Now().UTC()}); err != nil {
+	if err := saveDestroyedMark(box, destroyedMark{At: at}); err != nil {
 		notef(stderr, "warning: could not note here that the server is destroyed: %v", err)
-	}
-	return true
-}
-
-// noteDestroyed is the end of a keelbox destroy that deleted the server of
-// a box in the registry: it notes here that the server is gone and, on a
-// terminal, says that the config is kept and what to do with it.
-func noteDestroyed(cfg *config.Config, o options, stdout, stderr io.Writer) {
-	box := cfg.Box
-	if !markDestroyed(cfg, o, stderr) {
-		return
 	}
 	if stdoutIsTerminal(stdout) {
 		fmt.Fprintf(stdout, "keelbox: %s's config is kept: keelbox up %s creates the server again, keelbox forget %s removes the box from keelbox.\n", box, box, box)
