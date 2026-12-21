@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/manifest"
 )
 
 // upgradeFrom applies the box first with keelbox built from an older commit
@@ -688,16 +690,10 @@ func upgradeChecks(t *testing.T, host, cfg string) {
 	}
 }
 
-// symlinkChecks replay an agent-to-root attack: the agent points ~/.config
-// at /etc, so an apply that chowned through the link would give it
-// /etc/docker, and with it the system Docker daemon's config. apply
-// touches the agent's home only as the agent, so the run
-// stops at the agent's own permission error and /etc is unchanged. A link
-// from ~/.bashrc to /etc/shadow must not copy the shadow file anywhere the
-// agent can read. Afterwards the agent's home is restored and re-applied.
 // miseGlobalChecks: a tool the agent adds with mise use -g survives the
 // next apply, and the release's Node still comes from keelbox's conf.d
-// fragment (ADR 0107).
+// fragment; mise use -g node edits the fragment, and apply puts it back
+// (ADR 0107).
 func miseGlobalChecks(t *testing.T, host, cfg string) {
 	t.Helper()
 	must(t, host, "agent", "mise use -g jq@1.7.1 >/dev/null 2>&1; jq --version", "jq-1.7.1")
@@ -707,8 +703,30 @@ func miseGlobalChecks(t *testing.T, host, cfg string) {
 	}
 	must(t, host, "agent", "cat ~/.config/mise/config.toml; jq --version; mise ls node", `jq = "1.7.1"`, "jq-1.7.1", "~/.config/mise/conf.d/keelbox.toml")
 	logf(t, "PASS mise use -g jq as the agent survives an apply; node still from conf.d/keelbox.toml")
+
+	// For Node, which the fragment declares, mise use -g edits the
+	// fragment, and the next apply puts the release's pin back (the primer
+	// says so).
+	m, err := manifest.ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, host, "agent", "mise use -g node@22 >/dev/null 2>&1; grep '^node' ~/.config/mise/conf.d/keelbox.toml; node --version", `node = "22"`, "v22.")
+	out, err = kb(t, "apply", cfg)
+	if err != nil || !strings.Contains(out, "change  mise-config:") {
+		t.Fatalf("apply after mise use -g node (%v):\n%s", err, out)
+	}
+	must(t, host, "agent", "grep '^node' ~/.config/mise/conf.d/keelbox.toml; node --version", `node = "`+m.Node+`"`, "v"+m.Node)
+	logf(t, "PASS mise use -g node edits conf.d/keelbox.toml and apply puts the release's Node back")
 }
 
+// symlinkChecks replay an agent-to-root attack: the agent points ~/.config
+// at /etc, so an apply that chowned through the link would give it
+// /etc/docker, and with it the system Docker daemon's config. apply
+// touches the agent's home only as the agent, so the run
+// stops at the agent's own permission error and /etc is unchanged. A link
+// from ~/.bashrc to /etc/shadow must not copy the shadow file anywhere the
+// agent can read. Afterwards the agent's home is restored and re-applied.
 func symlinkChecks(t *testing.T, host, cfg string) {
 	t.Helper()
 	etc := func() string {
