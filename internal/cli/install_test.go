@@ -249,9 +249,11 @@ func TestInstallWithNoAnswer(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", w, errOut)
 		}
 	}
-	// The message gives the time waited, which on a loaded machine runs past installAckWait.
-	if !regexp.MustCompile(`root's install service did not take it up within [0-9]+ms\.`).MatchString(errOut) {
+	// The message gives the time waited: at least installAckWait, and more on a loaded machine.
+	if m := regexp.MustCompile(`root's install service did not take it up within ([0-9.a-zµ]+)\. `).FindStringSubmatch(errOut); m == nil {
 		t.Errorf("stderr lacks the time waited:\n%s", errOut)
+	} else if d, err := time.ParseDuration(m[1]); err != nil || d < installAckWait {
+		t.Errorf("time waited %q, want at least %s", m[1], installAckWait)
 	}
 	if n := <-writes; n < 2 {
 		t.Errorf("the request was written %d time(s); want it written again while root does not answer", n)
