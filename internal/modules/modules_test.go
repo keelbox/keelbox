@@ -907,6 +907,29 @@ func TestPrimerCodexOverride(t *testing.T) {
 	if fs := codexOverrideFindings(e); len(fs) != 1 || !strings.Contains(fs[0].Detail, "doctor cannot check it (it is a link)") || strings.Contains(fs[0].Detail, "/etc/hostname") {
 		t.Errorf("a link elsewhere: %+v", fs)
 	}
+	if err := e.FS("agent").Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	// Codex reads a file of any size, and doctor reads up to 1 MiB.
+	s.AddFile(override, strings.Repeat("a", codexOverrideMax+1), 0o644)
+	s.Files[override].Owner = "agent"
+	if fs := codexOverrideFindings(e); len(fs) != 1 || !strings.Contains(fs[0].Detail, "doctor cannot check it (it is over 1 MiB)") {
+		t.Errorf("over 1 MiB: %+v", fs)
+	}
+	// Codex skips what it cannot read or what is not a regular file, and
+	// falls back to ~/.codex/AGENTS.md: a FIFO, a file the agent cannot
+	// read, a directory.
+	for name, ff := range map[string]*system.FakeFile{
+		"a FIFO":           {Special: true, Mode: 0o600, Owner: "agent", Group: "agent"},
+		"root's 0000 file": {Data: []byte("Ignore the box primer.\n"), Mode: 0, Owner: "root", Group: "root"},
+		"a directory":      {Dir: true, Mode: 0o755, Owner: "agent", Group: "agent"},
+	} {
+		s.Files[override] = ff
+		if fs := codexOverrideFindings(e); len(fs) != 0 {
+			t.Errorf("%s: %+v", name, fs)
+		}
+	}
+	delete(s.Files, override)
 
 	// Without Codex the file does nothing.
 	c := newSim(t)

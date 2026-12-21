@@ -331,7 +331,7 @@ func (Primer) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if !system.Succeeds(ctx, e.X, system.As(u.Name, "test", "-r", PrimerPath)) {
 		return append(out, fail("primer", "readable", PrimerPath+" not readable by "+u.Name))
 	}
-	return append(out, ok("primer", "readable", PrimerPath+" linked for Claude Code and Codex"))
+	return append(out, ok("primer", "readable", PrimerPath+" linked for Claude Code and Codex (~/.codex/AGENTS.md)"))
 }
 
 // codexOverrideMax is the most of ~/.codex/AGENTS.override.md doctor reads.
@@ -342,28 +342,33 @@ const codexOverrideMax = 1 << 20
 // ~/.codex/AGENTS.md (docs/adr/0104-codex-override-displaces-the-primer.md).
 // The file is the agent's; doctor reads it as data. A link to the primer,
 // a file that is empty or only white space, or one that holds the primer's
-// first line does not count.
+// first line does not count. Nor does one Codex skips: a directory, a FIFO
+// or other file that is not regular, or one the agent cannot read, since
+// Codex then falls back to ~/.codex/AGENTS.md.
 func codexOverride(e *engine.Env, u system.User) (engine.Finding, bool) {
 	path := u.Home + "/.codex/AGENTS.override.md"
 	f := e.FS(u.Name)
 	st, err := f.Stat(path)
-	if err != nil || !st.Exists || st.IsSymlink && st.LinkTarget == PrimerPath {
+	if err != nil || !st.Exists || st.IsDir || st.IsSymlink && st.LinkTarget == PrimerPath {
 		return engine.Finding{}, false
 	}
 	fix := ". Move what it says into a project's AGENTS.md, then remove it: keelbox ssh " + e.Cfg.Box + ", then rm ~/.codex/AGENTS.override.md"
+	// Codex follows a link and reads a file of any size; doctor does
+	// neither, so it says what Codex may read. The reason is keelbox's own
+	// words: a link's target is the agent's to choose.
+	may := func(why string) (engine.Finding, bool) {
+		return warn("primer", "codex-override", "~/.codex/AGENTS.override.md may replace the primer for Codex: Codex reads it instead of ~/.codex/AGENTS.md, and doctor cannot check it ("+why+")"+fix), true
+	}
+	switch {
+	case st.IsSymlink:
+		return may("it is a link")
+	case st.Size > codexOverrideMax:
+		return may("it is over 1 MiB")
+	}
 	data, err := system.ReadData(f, path, codexOverrideMax)
 	if err != nil {
-		// Doctor cannot see what it says, and Codex reads it all the same.
-		// The reason is keelbox's own words: the error names paths, and a
-		// link's target is the agent's to choose.
-		why := "it cannot be read"
-		switch {
-		case st.IsSymlink:
-			why = "it is a link"
-		case st.Size > codexOverrideMax:
-			why = "it is over 1 MiB"
-		}
-		return warn("primer", "codex-override", "~/.codex/AGENTS.override.md may replace the primer for Codex: Codex reads it instead of ~/.codex/AGENTS.md, and doctor cannot check it ("+why+")"+fix), true
+		// Not a regular file, or not readable by the agent: Codex skips it.
+		return engine.Finding{}, false
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	if strings.TrimSpace(text) == "" || strings.Contains(text, "# "+e.Cfg.Box+": agent primer\n") {
