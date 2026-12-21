@@ -205,7 +205,7 @@ Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker
 | `~/.config/systemd/user/keelbox-tmux.service` | Starts the tmux server with session `main` at boot; the watchdog starts it again when the server is gone. Its stop saves the sessions. A change takes effect at the next start: apply never restarts it. |
 | `~/.config/systemd/user/keelbox-claude-remote-control.service` | With `sessions.remote_control.enabled`: Claude Code Remote Control in server mode, in `~/projects` or the configured directory. Skipped until Claude Code is signed in. |
 | `~/.claude/CLAUDE.md` | An `@/etc/keelbox/AGENTS.md` line, appended if missing. |
-| `~/.codex/AGENTS.md` | A symlink to the primer, unless you have your own file there; doctor then warns. |
+| `~/.codex/AGENTS.md` | A symlink to the primer, unless you have your own file there; doctor then warns. Doctor also warns when `~/.codex/AGENTS.override.md`, which Codex reads instead, does not hold the primer. |
 | `~/.local/state/keelbox/events.jsonl` | Lines the agent CLIs' hooks append through `keelbox event`. Only lines naming an agent event kind with checked fields become events; a `keelbox report` line becomes a report draft. Directory 0700, file 0600, both the agent's. |
 | `~/.local/state/keelbox/install-request.json` | The agent's newest package request from `keelbox install`, 0600. The install service reads it as the agent, follows no link and reads nothing over 16 KiB. `install.lock` beside it keeps two `keelbox install` commands apart. |
 | `~/.config/keelbox/previews.json` | The agent's previews, written by `keelbox expose`. |
