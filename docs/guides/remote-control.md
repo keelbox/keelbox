@@ -23,7 +23,7 @@ keelbox apply acme
 keelbox login acme claude-code
 ```
 
-Claude Code asks on your terminal whether to trust `~/projects` and whether to enable Remote Control. Answer `y` to both; keelbox answers neither for you. At `Connected`, keelbox hands over to a background service and gives your terminal back (press `Ctrl-C` if it does not).
+Claude Code asks on your terminal whether to trust `~/projects` and whether to enable Remote Control. Answer yes to both; keelbox answers neither for you. The trust question starts on No, so Enter alone declines it. At `Connected`, keelbox hands over to a background service and gives your terminal back (press `Ctrl-C` if it does not).
 
 If you decline, Remote Control stays off and `keelbox login` exits 1. Run the login again to retry.
 
@@ -31,7 +31,7 @@ Sessions start in `~/projects`; `directory` and `spawn` change that: [config](..
 
 ## Use it
 
-Open the Code tab in the Claude app, or claude.ai/code, and pick the box.
+Open the Code tab in the Claude app, or claude.ai/code, and start a session: pick the box as the computer, then the folder Remote Control runs in (`~/projects` unless `directory` says otherwise) or one inside it.
 
 ## Check it
 

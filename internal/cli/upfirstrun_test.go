@@ -418,7 +418,7 @@ func TestUpReadyWithRemoteControlDeclined(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if !saysSetUp(out, "lab") || !strings.Contains(out, "Left to do      Claude Code Remote Control: keelbox login lab claude-code, and answer y") {
+	if !saysSetUp(out, "lab") || !strings.Contains(out, "Left to do      Claude Code Remote Control: keelbox login lab claude-code, and answer yes") {
 		t.Errorf("output:\n%s", out)
 	}
 	if strings.Contains(out, "Claude app") {

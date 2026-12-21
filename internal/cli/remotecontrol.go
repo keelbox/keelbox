@@ -178,7 +178,7 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 			v.line(stdout, name, v.st.Tick(), running)
 			return true
 		}
-		msg := "Claude Code Remote Control is not running: Claude Code still needs both answers (enable Remote Control: y; trust " + dir + ": y)."
+		msg := "Claude Code Remote Control is not running: Claude Code still needs both answers: yes to enable Remote Control, and yes to trust " + dir + ", a question that starts on No."
 		if rcAnswers(ctx, cfg, sh) == rcBoth {
 			// Not the answers, then: Claude Code's own reason is in the journal.
 			msg = "Claude Code Remote Control is not running, though both first-run answers are recorded. Its errors: keelbox ssh " + cfg.Box + ", then journalctl --user -u " + modules.RemoteControlUnit + "."
@@ -222,10 +222,12 @@ var rcAsk, rcConnect = 2 * time.Second, 6 * time.Second
 // With answers that cannot be told (rcCannotTell) it promises nothing, and
 // only the user's Ctrl-C ends the run.
 func rcSeed(ctx context.Context, cfg *config.Config, sh *shell, v signInView, dir, cmd string, answers rcAnswer, stdout io.Writer) bool {
-	lead := "Claude Code asks two questions the first time. Answer y to both:"
+	lead := "Claude Code asks two questions the first time. Answer yes to both:"
 	// Claude Code has asked these in both orders, so they are not numbered.
-	q1 := fmt.Sprintf("- \"Trust %s?\" keelbox made this folder on %s for Remote Control sessions.", dir, cfg.Box)
-	q2 := "- \"Enable Remote Control?\""
+	// Since Claude Code 2.1.352 the trust question starts on No, so a
+	// reflex Enter declines it (ADR 0102).
+	q1 := fmt.Sprintf("- Trust %s? It starts on No: answer yes. keelbox made this folder on %s for Remote Control sessions.", dir, cfg.Box)
+	q2 := "- Enable Remote Control?"
 	// What happens next is the last thing keelbox can say: Claude Code then
 	// has the terminal, and its own "Press Ctrl+C to stop" reads as a
 	// warning not to. So this goes under the heading, where it stays in

@@ -296,7 +296,7 @@ func TestRemoteControlEndsTheTerminalRunOnceBothAnswersAreIn(t *testing.T) {
 	cfg, sh, _ = rcBox(t, 1, 0, rcUserAnswers+rcInterrupted)
 	buf.Reset()
 	if !remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) ||
-		!strings.Contains(buf.String(), `- "Enable Remote Control?" `+rcTakesOver+" keelbox then runs Remote Control as a service, so it keeps working after you close this terminal. "+rcOnlyTheCopy+"\n") ||
+		!strings.Contains(buf.String(), "Answer yes to both: - Trust ~/projects? It starts on No: answer yes. keelbox made this folder on lab for Remote Control sessions. - Enable Remote Control? "+rcTakesOver+" keelbox then runs Remote Control as a service, so it keeps working after you close this terminal. "+rcOnlyTheCopy+"\n") ||
 		!strings.Contains(buf.String(), "remote       both answers are in: "+rcStarting+"\n") {
 		t.Errorf("plain output:\n%s", buf.String())
 	}
@@ -368,7 +368,7 @@ func TestRemoteControlRunTheUserEnds(t *testing.T) {
 		t.Errorf("interrupts %q, on the terminal %q", sent, ran)
 	}
 	if !strings.Contains(buf.String(), "remote       "+rcStarting+"\n") ||
-		!strings.HasSuffix(buf.String(), "keelbox: Claude Code Remote Control is not running: Claude Code still needs both answers (enable Remote Control: y; trust ~/projects: y). Later: keelbox login lab claude-code\n") {
+		!strings.HasSuffix(buf.String(), "keelbox: Claude Code Remote Control is not running: Claude Code still needs both answers: yes to enable Remote Control, and yes to trust ~/projects, a question that starts on No. Later: keelbox login lab claude-code\n") {
 		t.Errorf("output:\n%s", buf.String())
 	}
 	// Nothing asks the box anything once the command has returned.
