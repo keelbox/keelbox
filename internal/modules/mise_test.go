@@ -97,3 +97,35 @@ func TestApplyMovesTheOldMiseConfigOutOfTheAgentsFile(t *testing.T) {
 		}
 	}
 }
+
+// The agent pins its own Node in config.toml, then a release moves the
+// pin: apply installs the release's version by name and converges, rather
+// than installing what the agent's config selects.
+func TestMiseToolsInstallsThePinsWhateverTheAgentSelects(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	ctx := context.Background()
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte("[tools]\nnode = \"22\"\n"), Mode: 0o644, Owner: "agent", Group: "agent"}
+	e.M.Node, e.M.Pnpm = "24.99.0", "12.99.0"
+	res, err := engine.Apply(ctx, e, All())
+	if err != nil || len(res.Failed) != 0 {
+		t.Fatalf("apply after the bump: %v %+v", err, res.Failed)
+	}
+	if !s.mise["node@24.99.0"] || !s.mise["pnpm@12.99.0"] {
+		t.Errorf("pins not installed: %v", s.mise)
+	}
+	if !s.Ran("(as agent) " + miseBin + " install --yes node@24.99.0 pnpm@12.99.0") {
+		t.Error("mise install did not name the pins")
+	}
+	for _, it := range engine.Plan(ctx, e, All()) {
+		if !it.OK {
+			t.Errorf("after apply, %s/%s pending: %s", it.Module, it.Step, it.Detail)
+		}
+	}
+	if got := s.content(agentMiseConfig); got != "[tools]\nnode = \"22\"\n" {
+		t.Errorf("the agent's config.toml changed:\n%s", got)
+	}
+}

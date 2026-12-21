@@ -876,7 +876,13 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 				return failed(c)
 			}
 		case "install":
-			s.mise["node@"+s.m.Node], s.mise["pnpm@"+s.m.Pnpm] = true, true
+			// Only the versions named: a bare install would follow the
+			// agent's own config, which the sim does not model.
+			for _, t := range a[1:] {
+				if strings.Contains(t, "@") {
+					s.mise[t] = true
+				}
+			}
 		}
 		return res("")
 	case "git":

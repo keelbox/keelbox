@@ -609,7 +609,14 @@ func miseToolsStep(user string) engine.Step {
 			return engine.Converged(), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			_, err := e.X.Run(ctx, system.As(e.Cfg.Users.Agent.Name, miseBin, "install", "--yes"))
+			// Only the release's versions, named: a bare mise install would
+			// install what the agent's config.toml selects instead, and the
+			// pins would stay missing (ADR 0107).
+			m := missing(ctx, e)
+			if len(m) == 0 {
+				return nil
+			}
+			_, err := e.X.Run(ctx, system.As(e.Cfg.Users.Agent.Name, miseBin, append([]string{"install", "--yes"}, m...)...))
 			if err != nil {
 				return err
 			}
