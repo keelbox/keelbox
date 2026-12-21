@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/provider/hetzner"
 )
@@ -63,6 +64,11 @@ func (h *hetznerCloud) resize(ctx context.Context, srv *cloudServer, size string
 // to 91 seconds, a park 47 to 118, a resume 58 to 131.
 func (h *hetznerCloud) typical() cloudTimes {
 	return cloudTimes{resize: "1 to 2 minutes", park: "1 to 2 minutes", resume: "1 to 3 minutes"}
+}
+
+func (h *hetznerCloud) snapshotWait(srv *cloudServer) (time.Duration, int) {
+	gb := srv.raw.(*hetzner.Server).DiskGB()
+	return hetzner.SnapshotWait(gb), gb
 }
 
 // parkCost has both prices from the Hetzner API. They are a courtesy:

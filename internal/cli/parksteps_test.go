@@ -162,7 +162,7 @@ var stepsOn = map[string]map[string][]string{
 	"aws": {
 		"park":   {`✓ Shut acme down \d+s`, `✓ Saved its disk as snapshot keelbox-acme-parked-\S+ \(60 GB disk\) \d+s`, `✓ Deleted instance acme \d+s ⎿ released static IP keelbox-acme \(203\.0\.113\.7\)`},
 		"resume": {`Resuming acme from snapshot keelbox-acme-parked-\S+ parked since`, `✓ Created instance acme at \S+ \d+s ⎿ creating acme from snapshot keelbox-acme-parked-\S+ small_3_0 in eu-central-1a ⎿ set the firewall of instance acme: in tcp 22, in udp 41641 ⎿ attached static IP keelbox-acme`, `✓ SSH answers at \S+ \d+s`, `✓ Deleted snapshot keelbox-acme-parked-\S+ \d+s`},
-		"resize": {`✓ Shut acme down \d+s`, `✓ Changed instance acme from small_3_0 to medium_3_0 \d+s ⎿ saving the disk of instance acme as a snapshot \(minutes\) ⎿ snapshot keelbox-acme-resize-\S+ is complete; deleting instance acme \(small_3_0\) to create it again as medium_3_0`, `⎿ deleted snapshot keelbox-acme-resize-\S+ instance acme has the disk`, `✓ Started instance acme at 203\.0\.113\.7 \d+s`, `✓ Set target\.aws\.bundle: medium_3_0 in`, `✓ SSH answers at 203\.0\.113\.7 \d+s`},
+		"resize": {`✓ Shut acme down \d+s`, `✓ Changed instance acme from small_3_0 to medium_3_0 \d+s ⎿ saving the disk of instance acme \(60 GB\) as a snapshot, for up to 1 hour 30 minutes ⎿ snapshot keelbox-acme-resize-\S+ is complete; deleting instance acme \(small_3_0\) to create it again as medium_3_0`, `⎿ deleted snapshot keelbox-acme-resize-\S+ instance acme has the disk`, `✓ Started instance acme at 203\.0\.113\.7 \d+s`, `✓ Set target\.aws\.bundle: medium_3_0 in`, `✓ SSH answers at 203\.0\.113\.7 \d+s`},
 	},
 	"digitalocean": {
 		"park":   {`✓ Shut acme down \d+s`, `✓ Saved its disk as snapshot \d+ \(2\.5 GB, about USD 0\.15 a month\) \d+s`, `✓ Deleted Droplet acme \(id \d+\) \d+s`},
@@ -259,7 +259,7 @@ func TestParkVerboseKeepsTheLog(t *testing.T) {
 	if code != 0 || strings.Contains(out, "✓ Shut") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
-	wantAll(t, "park --verbose", out, "keelbox: shutting acme down\n", "keelbox: server 42 is off; saving its disk as a snapshot (minutes for a full disk)\n",
+	wantAll(t, "park --verbose", out, "keelbox: shutting acme down\n", "keelbox: server 42 is off; saving its disk (40 GB) as a snapshot, for up to 1 hour 10 minutes\n",
 		"keelbox: snapshot 1001 is complete (2.5 GB, about EUR 0.04 a month)\n", "keelbox: deleted acme (id 42)\n")
 }
 

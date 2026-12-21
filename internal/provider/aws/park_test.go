@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/provider/aws/awstest"
 )
 
@@ -17,14 +18,25 @@ import (
 func parkedAccount(t *testing.T) (*awstest.CLI, *Client, *Instance) {
 	t.Helper()
 	cli, cl := fake(t)
-	oldStop, oldSnap := stopTimeout, snapshotTimeout
-	stopTimeout, snapshotTimeout = 30*time.Millisecond, time.Second
-	t.Cleanup(func() { stopTimeout, snapshotTimeout = oldStop, oldSnap })
+	oldStop, oldSnap := stopTimeout, snapshotWait
+	stopTimeout, snapshotWait = 30*time.Millisecond, waitFor(time.Second)
+	t.Cleanup(func() { stopTimeout, snapshotWait = oldStop, oldSnap })
 	in, err := Create(context.Background(), cl, boxConfig(t, ", bundle: small_3_0, tags: {team: web}"), testHostKey, func(string, ...any) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cli, cl, in
+}
+
+// waitFor is a snapshotWait of d whatever the disk, and records the disk
+// it was asked about in asked.
+func waitFor(d time.Duration, asked ...*int) func(int) time.Duration {
+	return func(gb int) time.Duration {
+		for _, a := range asked {
+			*a = gb
+		}
+		return d
+	}
 }
 
 func called(cli *awstest.CLI, op string) int {
@@ -160,24 +172,87 @@ func TestParkSnapshotIsReturnedOnlyWhenAvailable(t *testing.T) {
 		t.Errorf("refused snapshot: %v", err)
 	}
 	delete(cli.Fail, "lightsail create-instance-snapshot")
-	// It never completes.
-	cli.SnapshotPolls = 1 << 30
-	snapshotTimeout = 20 * time.Millisecond
-	if _, err := ParkSnapshot(ctx, cl, c, in); err == nil || !strings.Contains(err.Error(), "is not available after") {
-		t.Errorf("slow snapshot: %v", err)
-	}
-	// The wait is cancelled: the snapshot is deleted all the same.
-	snapshotTimeout = time.Minute
-	cancelled, cancel := context.WithCancel(ctx)
-	time.AfterFunc(20*time.Millisecond, cancel)
-	if _, err := ParkSnapshot(cancelled, cl, c, in); !errors.Is(err, context.Canceled) {
-		t.Errorf("cancelled snapshot: %v", err)
-	}
 	if len(cli.Snapshots) != 0 {
 		t.Errorf("snapshots left after failures: %v", cli.Snapshots)
 	}
 	if got := cli.Instances["acme"]; got == nil || got.State != "stopped" || cli.StaticIPs["keelbox-acme"] != "acme" || cli.Called("lightsail delete-instance") {
 		t.Errorf("the instance was touched: %+v", got)
+	}
+}
+
+// A snapshot that is still pending when keelbox stops waiting for it, at
+// the end of the wait or at Ctrl-C, cannot be deleted on Lightsail: it is
+// left at once, named in an *Unfinished, and the instance is untouched.
+func TestParkSnapshotLeavesOnePendingAndSaysSo(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	c := boxConfig(t, ", bundle: small_3_0")
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	// It never completes: the wait is the one for the instance's disk.
+	asked := 0
+	cli.SnapshotPolls, snapshotWait = 1<<30, waitFor(20*time.Millisecond, &asked)
+	_, err := ParkSnapshot(ctx, cl, c, in)
+	var left *Unfinished
+	if !errors.As(err, &left) || asked != 60 ||
+		!strings.Contains(err.Error(), "is not complete after 0 seconds, the longest keelbox waits for a disk of 60 GB; Lightsail deletes no snapshot before it is complete") {
+		t.Fatalf("slow snapshot: %v (wait asked for %d GB)", err, asked)
+	}
+	if !strings.HasPrefix(left.Name, "keelbox-acme-parked-") || left.Fix != "aws lightsail delete-instance-snapshot --instance-snapshot-name "+left.Name+" --region eu-central-1" ||
+		cli.Snapshots[left.Name] == nil || called(cli, "lightsail delete-instance-snapshot") != 0 {
+		t.Errorf("left %+v; snapshots %v; %d deletions tried", left, cli.Snapshots, called(cli, "lightsail delete-instance-snapshot"))
+	}
+	// It is listed as pending and is not the box's parked snapshot.
+	if p, err := Pending(ctx, cl, "acme"); err != nil || len(p) != 1 || p[0].Name != left.Name {
+		t.Errorf("pending: %+v, %v", p, err)
+	}
+	if p, err := Parked(ctx, cl, "acme"); err != nil || p != nil {
+		t.Errorf("parked while pending: %+v, %v", p, err)
+	}
+	// A sweep deletes what it can and names each one still pending.
+	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	cli.Snapshots["older"] = &awstest.Snapshot{Name: "older", Tags: tags, Created: 100, State: "available"}
+	done, err := SweepSnapshots(ctx, cl, "acme")
+	var still *StillPending
+	if !errors.As(err, &still) || strings.Join(done, " ") != "older" || cli.Snapshots[left.Name] == nil ||
+		err.Error() != "Lightsail is still making snapshot "+left.Name+" and deletes no snapshot before it is complete" ||
+		len(still.Fixes) != 1 || still.Fixes[0] != left.Fix {
+		t.Errorf("sweep with a pending snapshot: %v, %v", done, err)
+	}
+	cli.Snapshots["another"] = &awstest.Snapshot{Name: "another", Tags: tags, Created: 200, State: "pending"}
+	if _, err := SweepSnapshots(ctx, cl, "acme"); !errors.As(err, &still) || len(still.Names) != 2 ||
+		!strings.Contains(err.Error(), "making snapshots ") || !strings.Contains(err.Error(), "another") || !strings.Contains(err.Error(), left.Name) {
+		t.Errorf("sweep with two pending snapshots: %v", err)
+	}
+	delete(cli.Snapshots, "another")
+	// Once complete it is the box's newest parked snapshot, and goes.
+	cli.SnapshotPolls = 0
+	if p, err := Parked(ctx, cl, "acme"); err != nil || p == nil || p.Name != left.Name {
+		t.Errorf("parked once complete: %+v, %v", p, err)
+	}
+	if err := DeleteSnapshot(ctx, cl, "acme", left.Name); err != nil || len(cli.Snapshots) != 0 {
+		t.Fatalf("delete once complete: %v, %v", err, cli.Snapshots)
+	}
+	// The wait is cancelled: the same, with the context's error.
+	cli.SnapshotPolls, snapshotWait = 1<<30, waitFor(time.Minute)
+	cancelled, cancel := context.WithCancel(ctx)
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if _, err := ParkSnapshot(cancelled, cl, c, in); !errors.Is(err, context.Canceled) || !errors.As(err, &left) || len(cli.Snapshots) != 1 {
+		t.Errorf("cancelled snapshot: %v, %v", err, cli.Snapshots)
+	}
+	if got := cli.Instances["acme"]; got == nil || got.State != "stopped" || cli.StaticIPs["keelbox-acme"] != "acme" || cli.Called("lightsail delete-instance") {
+		t.Errorf("the instance was touched: %+v", got)
+	}
+}
+
+// The wait grows with the disk: the 320 GB disk whose snapshot was still
+// pending after the 45 minutes keelbox used to wait for any disk.
+func TestSnapshotWaitGrowsWithTheDisk(t *testing.T) {
+	for gb, want := range map[int]time.Duration{0: 45 * time.Minute, 60: 90 * time.Minute, 320: 5*time.Hour + 50*time.Minute} {
+		if got := SnapshotWait(gb); got != want {
+			t.Errorf("SnapshotWait(%d) = %s, want %s", gb, got, want)
+		}
 	}
 }
 
@@ -486,6 +561,289 @@ func TestResizeFailureBeforeTheDeletionLeavesTheInstance(t *testing.T) {
 	cli.SnapshotFails = true
 	if _, err := Resize(ctx, cl, c, in, "medium_3_0", t.Logf); err == nil || cli.Called("lightsail delete-instance") || len(cli.Snapshots) != 0 {
 		t.Errorf("failed snapshot: %v, %v", err, cli.Calls())
+	}
+}
+
+// A resize whose snapshot is still pending when the wait ends leaves it,
+// named in an *Unfinished with the command that deletes it, and deletes
+// neither it nor the instance.
+func TestResizeLeavesASnapshotStillPending(t *testing.T) {
+	c := boxConfig(t, ", bundle: small_3_0")
+	cli, cl, in, addr := resizeSetup(t)
+	asked := 0
+	cli.SnapshotPolls, snapshotWait = 1<<30, waitFor(20*time.Millisecond, &asked)
+	_, err := Resize(context.Background(), cl, c, in, "medium_3_0", t.Logf)
+	var left *Unfinished
+	var parked *LeftParked
+	if !errors.As(err, &left) || errors.As(err, &parked) || asked != 60 || !strings.HasPrefix(left.Name, "keelbox-acme-resize-") ||
+		left.Fix != "aws lightsail delete-instance-snapshot --instance-snapshot-name "+left.Name+" --region eu-central-1" {
+		t.Fatalf("resize with a pending snapshot: %v (wait asked for %d GB)", err, asked)
+	}
+	got := cli.Instances["acme"]
+	if got == nil || got.Bundle != "small_3_0" || got.State != "stopped" || got.IP != addr || cli.StaticIPs["keelbox-acme"] != "acme" {
+		t.Errorf("instance %+v, static IP %v", got, cli.StaticIPs)
+	}
+	snap := cli.Snapshots[left.Name]
+	if snap == nil || snap.Tags["keelbox-resize"] != "true" || snap.Tags["keelbox-parked"] != "" || called(cli, "lightsail delete-instance-snapshot") != 0 ||
+		cli.Called("lightsail delete-instance") || cli.Called("lightsail tag-resource") {
+		t.Errorf("snapshot %+v; calls %v", snap, cli.Calls())
+	}
+}
+
+// flaky fails the first n reads of a snapshot's state, as a throttled
+// call or a dropped connection does.
+type flaky struct {
+	Runner
+	n int
+}
+
+func (f *flaky) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == "get-instance-snapshot" && f.n > 0 {
+		f.n--
+		return nil, []byte("\nAn error occurred (ThrottlingException) when calling the GetInstanceSnapshot operation: Rate exceeded\n"), 254, nil
+	}
+	return f.Runner.Run(ctx, args)
+}
+
+// A wait can last hours: reads of the snapshot's state that fail are tried
+// again, and only provider.ReadTries of them in a row end the wait.
+func TestSnapshotReadsThatFailAreTriedAgain(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls = 2
+	cl.Run = &flaky{Runner: cli, n: provider.ReadTries - 1}
+	s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if err != nil || s == nil || s.State != "available" {
+		t.Fatalf("snapshot after %d failed reads: %+v, %v", provider.ReadTries-1, s, err)
+	}
+	if err := DeleteSnapshot(ctx, cl, "acme", s.Name); err != nil {
+		t.Fatal(err)
+	}
+	cl.Run = &flaky{Runner: cli, n: provider.ReadTries}
+	var left *Unfinished
+	if _, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in); !errors.As(err, &left) || !strings.Contains(err.Error(), "Rate exceeded") {
+		t.Errorf("snapshot after %d failed reads: %v", provider.ReadTries, err)
+	}
+}
+
+// A snapshot that completes as the wait runs out is kept, not deleted.
+func TestASnapshotCompleteAtTheDeadlineIsKept(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if err != nil || s == nil || s.State != "available" || called(cli, "lightsail delete-instance-snapshot") != 0 {
+		t.Errorf("snapshot complete at the deadline: %+v, %v", s, err)
+	}
+}
+
+// readsThenFails answers n reads of a snapshot, then fails every other.
+type readsThenFails struct {
+	Runner
+	n int
+}
+
+func (r *readsThenFails) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == "get-instance-snapshot" {
+		if r.n == 0 {
+			return nil, []byte("\nAn error occurred (ThrottlingException) when calling the GetInstanceSnapshot operation: Rate exceeded\n"), 254, nil
+		}
+		r.n--
+	}
+	return r.Runner.Run(ctx, args)
+}
+
+// The read at the deadline that finds the snapshot complete returns it:
+// no later read, which could fail, decides whether it is deleted.
+func TestASnapshotCompleteAtTheDeadlineIsKeptWhateverFollows(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	cl.Run = &readsThenFails{Runner: cli, n: 2}
+	s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if err != nil || s == nil || s.State != "available" || called(cli, "lightsail delete-instance-snapshot") != 0 || len(cli.Snapshots) != 1 {
+		t.Errorf("snapshot complete at the deadline, reads failing after: %+v, %v, %v", s, err, cli.Snapshots)
+	}
+}
+
+// At the deadline, a snapshot whose state cannot be read is left, not
+// deleted: it may be complete.
+func TestASnapshotUnreadAtTheDeadlineIsLeft(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	cl.Run = &readsThenFails{Runner: cli, n: 1}
+	_, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	var left *Unfinished
+	if !errors.As(err, &left) || called(cli, "lightsail delete-instance-snapshot") != 0 || cli.Snapshots[left.Name] == nil {
+		t.Errorf("snapshot unread at the deadline: %v, %v", err, cli.Snapshots)
+	}
+}
+
+// retagged changes the snapshot create-instance-snapshot makes as fix
+// says, as if something other than keelbox had touched it.
+type retagged struct {
+	*awstest.CLI
+	fix func(*awstest.Snapshot)
+}
+
+func (r retagged) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	out, errOut, code, err := r.CLI.Run(ctx, args)
+	if len(args) > 1 && args[1] == "create-instance-snapshot" {
+		for _, s := range r.Snapshots {
+			r.fix(s)
+		}
+	}
+	return out, errOut, code, err
+}
+
+// A snapshot that is not the one keelbox asked for, without its tags or
+// of another instance, is neither returned nor deleted, whatever state
+// it ends in.
+func TestASnapshotNotAskedForIsLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fix  func(*awstest.Snapshot)
+	}{
+		{"untagged, complete", func(s *awstest.Snapshot) { s.Tags = nil }},
+		{"untagged, failed", func(s *awstest.Snapshot) { s.Tags, s.State = nil, "error" }},
+		{"of another instance, failed", func(s *awstest.Snapshot) { s.From, s.State = "other", "error" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, cl, in := parkedAccount(t)
+			ctx := context.Background()
+			if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+				t.Fatal(err)
+			}
+			cl.Run = retagged{CLI: cli, fix: tc.fix}
+			s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+			if s != nil || err == nil || !strings.Contains(err.Error(), "it is left, not deleted") ||
+				called(cli, "lightsail delete-instance-snapshot") != 0 || len(cli.Snapshots) != 1 {
+				t.Errorf("%+v, %v, %v", s, err, cli.Snapshots)
+			}
+		})
+	}
+}
+
+// cancelling stops the AWS CLI that creates the snapshot, as Ctrl-C does.
+type cancelling struct {
+	Runner
+	cancel func()
+}
+
+func (c cancelling) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == "create-instance-snapshot" {
+		c.cancel()
+		return nil, []byte("signal: interrupt\n"), 130, nil
+	}
+	return c.Runner.Run(ctx, args)
+}
+
+// A cancel that stops the create call is reported as the cancel.
+func TestASnapshotCancelledAtTheCreateSaysSo(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	if err := Stop(context.Background(), cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl.Run = cancelling{Runner: cli, cancel: cancel}
+	if _, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled at the create: %v", err)
+	}
+}
+
+// cancelsAt stops the AWS CLI at the named operation, as Ctrl-C does.
+type cancelsAt struct {
+	Runner
+	op     string
+	cancel func()
+}
+
+func (c cancelsAt) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == c.op {
+		c.cancel()
+		return nil, []byte("signal: interrupt\n"), 130, nil
+	}
+	return c.Runner.Run(ctx, args)
+}
+
+// A cancel during the reads before a resize's snapshot is reported as the
+// cancel, whichever read the AWS CLI was stopped in.
+func TestAResizeCancelledBeforeItsSnapshotSaysSo(t *testing.T) {
+	for _, op := range []string{"get-instance", "get-bundles", "get-instance-port-states", "get-static-ip"} {
+		cli, cl, in, _ := resizeSetup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cl.Run = cancelsAt{Runner: cli, op: op, cancel: cancel}
+		if _, err := Resize(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in, "medium_3_0", t.Logf); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled at %s: %v", op, err)
+		}
+		cancel()
+	}
+}
+
+// A cancel at the create whose clean-up fails keeps the snapshot's name
+// and the command that deletes it in the error.
+func TestASnapshotCancelledAtTheCreateAndNotDeleted(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	if err := Stop(context.Background(), cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl.Run = cancelling{Runner: cli, cancel: cancel}
+	cli.Fail["lightsail delete-instance-snapshot"] = "throttled"
+	_, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "could not be deleted") ||
+		!strings.Contains(err.Error(), "delete it: aws lightsail delete-instance-snapshot --instance-snapshot-name keelbox-acme-parked-") {
+		t.Errorf("cancelled at the create, delete failed: %v", err)
+	}
+}
+
+// When the snapshot's state cannot be read, Lightsail's refusal to delete
+// it while it is pending is taken as the answer.
+func TestASnapshotRefusedAsPendingIsLeft(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls = 1 << 30
+	cli.Fail["lightsail get-instance-snapshot"] = "throttled"
+	_, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	var left *Unfinished
+	if !errors.As(err, &left) || !strings.Contains(err.Error(), "throttled") || cli.Snapshots[left.Name] == nil {
+		t.Errorf("pending snapshot whose state cannot be read: %v, %v", err, cli.Snapshots)
+	}
+	// Lightsail's refusal holds until the snapshot is complete: it is
+	// asked once, not again and again.
+	if n := called(cli, "lightsail delete-instance-snapshot"); n != 1 {
+		t.Errorf("the deletion was tried %d times", n)
+	}
+}
+
+// A delete Lightsail refuses in other words, of a snapshot that reads as
+// pending, is taken as the refusal: not tried again and again.
+func TestADeleteRefusedInOtherWordsWhilePendingIsTheRefusal(t *testing.T) {
+	cli, cl, _ := parkedAccount(t)
+	cli.Snapshots["keelbox-acme-parked-20261216T114543Z"] = &awstest.Snapshot{Name: "keelbox-acme-parked-20261216T114543Z", State: "pending",
+		Tags: map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}}
+	cli.Fail["lightsail delete-instance-snapshot"] = "the snapshot is busy"
+	err := cl.deleteSnapshot(context.Background(), "keelbox-acme-parked-20261216T114543Z")
+	if !refusedPending(err) || called(cli, "lightsail delete-instance-snapshot") != 1 || !strings.Contains(err.Error(), "the snapshot is busy") || strings.Contains(err.Error(), "pending") {
+		t.Errorf("%v, after %d deletes", err, called(cli, "lightsail delete-instance-snapshot"))
 	}
 }
 

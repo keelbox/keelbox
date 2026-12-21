@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/provider/gcp"
 )
@@ -24,10 +24,7 @@ func (g *gcpCloud) sizes(ctx context.Context, srv *cloudServer) ([]cloudSize, st
 		return nil, "", err
 	}
 	// The disk is the VM's at every size: a machine type has none.
-	disk := 0
-	if d := in.BootDisk(); d != nil {
-		disk, _ = strconv.Atoi(d.DiskSizeGb)
-	}
+	disk := in.DiskGB()
 	var out []cloudSize
 	for _, o := range gcp.ResizeOffers(types, in.TypeName()) {
 		cpu := fmt.Sprintf("%d vCPU", o.Type.GuestCPUs)
@@ -69,6 +66,11 @@ func (g *gcpCloud) resize(ctx context.Context, srv *cloudServer, size string, _ 
 // resume about two.
 func (g *gcpCloud) typical() cloudTimes {
 	return cloudTimes{resize: "2 to 3 minutes", park: "2 to 3 minutes", resume: "2 minutes"}
+}
+
+func (g *gcpCloud) snapshotWait(srv *cloudServer) (time.Duration, int) {
+	gb := srv.raw.(*gcp.Instance).DiskGB()
+	return gcp.SnapshotWait(gb), gb
 }
 
 // parkCost has no prices, because gcloud has none, and names Google's

@@ -27,8 +27,8 @@ Times are for a box with little on its disk; resize and resume include their app
 
 On all four:
 
-- keelbox resizes, parks and deletes only a server with those marks, together with the firewall and address it created for it.
-- The public address stays at a resize and is given up at a park.
+- keelbox resizes, parks and deletes only a server with those marks, together with the firewall and address it created.
+- The public address stays at a resize and goes at a park.
 - The firewall admits Tailscale's UDP port 41641, and SSH until [public SSH closes](../guides/public-ssh.md).
 - The server's first SSH host key is made on your computer and passed in at create. keelbox checks it at the first connection, then replaces it with keys made on the server. The same host keys come back at resume.
 - keelbox switches off a server that has not shut down after 5 minutes. DigitalOcean can take up to five minutes more. Google Cloud switches a VM off itself.
@@ -56,7 +56,7 @@ aws lightsail allocate-static-ip --static-ip-name keelbox-acme --region REGION
 aws lightsail attach-static-ip --static-ip-name keelbox-acme --instance-name acme --region REGION
 ```
 
-Lightsail cannot change an instance's plan. To resize, keelbox snapshots the stopped instance, deletes it, and creates one of the same name from the snapshot on the larger plan. The menu lists only plans whose disk, memory and vCPUs are all at least the box's.
+Lightsail cannot change an instance's plan. To resize, keelbox snapshots the stopped instance, deletes it, and creates one of the same name from the snapshot on the larger plan. The menu lists only plans at least as large in disk, memory and vCPUs.
 
 | If | Then |
 |---|---|
@@ -64,7 +64,9 @@ Lightsail cannot change an instance's plan. To resize, keelbox snapshots the sto
 | That fails too, or the resize is interrupted after the delete | The box is parked, with its static IP kept. `keelbox resume acme` brings it back at the same address. |
 | `target.aws.bundle` is smaller than the plan a parked snapshot was taken on | Resume exits before creating anything and lists the plans that fit. |
 
-Park releases the static IP, which Lightsail bills while unused, and resume allocates a new one.
+Park releases the static IP, which Lightsail bills while unused; resume allocates a new one.
+
+Lightsail deletes no snapshot still being made: one that park or resize stops waiting for stays, billed once complete. Until then park, resize and destroy exit `nothing changed`. Each prints the command that deletes it; a later park replaces a park's; destroy deletes either.
 
 A new Lightsail instance makes new SSH host keys unless a file on its disk tells cloud-init to keep them. Apply writes that file, `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`, on every AWS box. Resize and park exit with `nothing changed` without it; this puts it there:
 

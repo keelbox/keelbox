@@ -249,12 +249,19 @@ func TestParkThenResume(t *testing.T) {
 // parkCardWords is the card before park's question as one line of words
 // (flat), from its first row to its last: what is deleted, what that
 // saves, what stays billed, how long a park and a resume typically take on
-// the cloud, and the address given up.
-func parkCardWords(deleted, saves, billed, park, resume, ip string) string {
+// the cloud, the size of the disk and the longest the snapshot is waited
+// for (wait), and the address given up.
+func parkCardWords(deleted, saves, billed, park, resume string, diskGB int, wait, ip string, unfinishedStays bool) string {
+	ends := " and the unfinished snapshot is deleted "
+	if unfinishedStays {
+		ends = ", and the unfinished snapshot stays, billed from when the cloud completes it until it is deleted "
+	}
 	return "what happens acme shuts down: running sessions, agents, dev servers and containers stop. " +
 		"Its disk is saved as a snapshot and, once the cloud reports the snapshot complete, " + deleted + " is deleted " +
 		"saves " + saves + " still billed " + billed + " " +
-		"takes typically " + park + " to park and " + resume + " to resume, for a box with little on its disk; a fuller disk takes longer " +
+		"takes typically " + park + " to park and " + resume + " to resume, for a box with little on its disk. " +
+		fmt.Sprintf("Its disk is %d GB: the more it holds, the longer the snapshot takes. ", diskGB) +
+		"If the cloud has not completed it within " + wait + ", acme starts again" + ends +
 		"comes back at a new address (" + ip + " is given up), with its files and sign-ins as they were. Sessions and dev servers have to be started again, as after a reboot " +
 		snapshotHolds + " bring it back keelbox resume acme"
 }
@@ -310,7 +317,7 @@ func TestParkAsksFirst(t *testing.T) {
 	wantAll(t, "the question", flat(out), "Park acme: "+parkCardWords("server acme (id 42)",
 		"the server's price, about EUR 3.79 a month (EUR 0.14 a day)",
 		"the snapshot: EUR 0.0143 per GB a month for what the disk holds, so up to about EUR 0.57 a month for its 40 GB (an estimate from Hetzner's prices, with VAT)",
-		"1 to 2 minutes", "1 to 3 minutes", "203.0.113.7")+" Park acme? [y/N] Nothing changed.")
+		"1 to 2 minutes", "1 to 3 minutes", 40, "1 hour 10 minutes", "203.0.113.7", false)+" Park acme? [y/N] Nothing changed.")
 	// How long to park for is the reader's to decide: the card gives the
 	// figures and names no length of time.
 	for _, word := range []string{"weeks", "overnight", "night", "long pause", "use it for"} {

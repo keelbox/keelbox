@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // DefaultEndpoint is the public API.
@@ -64,6 +66,10 @@ type APIError struct {
 func (e *APIError) Error() string {
 	return fmt.Sprintf("hetzner api: %d %s: %s", e.Status, e.Code, e.Message)
 }
+
+// Permanent reports whether the API refused the request itself: asking
+// again gets the same answer (provider.Reads).
+func (e *APIError) Permanent() bool { return provider.PermanentStatus(e.Status) }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
@@ -679,19 +685,24 @@ func (c *Client) WaitActions(ctx context.Context, acts []Action, poll time.Durat
 	return nil
 }
 
-// WaitAction polls an action until it finishes.
+// WaitAction polls an action until it finishes. A read of it that fails
+// is tried again, unless the API refused it; provider.ReadTries in a row
+// end the wait.
 func (c *Client) WaitAction(ctx context.Context, id int64, poll time.Duration) error {
+	var reads provider.Reads
 	for {
 		var r struct {
 			Action Action `json:"action"`
 		}
-		if err := c.do(ctx, "GET", "/actions/"+strconv.FormatInt(id, 10), nil, &r); err != nil {
+		err := c.do(ctx, "GET", "/actions/"+strconv.FormatInt(id, 10), nil, &r)
+		if reads.Ends(ctx, err) {
 			return err
 		}
-		switch r.Action.Status {
-		case "success":
+		switch {
+		case err != nil:
+		case r.Action.Status == "success":
 			return nil
-		case "error":
+		case r.Action.Status == "error":
 			if r.Action.Error != nil {
 				return fmt.Errorf("hetzner action %d failed: %s: %s", id, r.Action.Error.Code, r.Action.Error.Message)
 			}

@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -41,6 +43,10 @@ func openAWS(ctx context.Context, cfg *config.Config) (*awsCloud, error) {
 type awsCloud struct {
 	cl  *aws.Client
 	cfg *config.Config
+	// listed is the region's snapshots as parked last read them, for the
+	// underWay that follows it in park and destroy: one list for both.
+	// underWay uses it once.
+	listed []aws.Snapshot
 }
 
 func (a *awsCloud) title() string { return "aws" }
@@ -89,7 +95,12 @@ func (a *awsCloud) sweepSnapshots(ctx context.Context, logf func(string, ...any)
 	for _, name := range snaps {
 		logf("deleted snapshot %s", name)
 	}
-	if err != nil {
+	var still *aws.StillPending
+	switch {
+	case errors.As(err, &still):
+		// Started since destroy checked for one: said, not waited for.
+		logf("warning: %v. Once complete: %s", err, strings.Join(still.Fixes, "; "))
+	case err != nil:
 		return fmt.Errorf("a snapshot of %s could not be deleted: %w. It is billed until it is: keelbox destroy %s", a.cfg.Box, err, a.cfg.Box)
 	}
 	return nil

@@ -214,7 +214,7 @@ func TestResizeAsks(t *testing.T) {
 		"Resize acme from cx23 to cpx22: from cx23: 2 vCPU (shared), 4 GB, EUR 3.79/month "+
 			"to cpx22: 2 vCPU (shared), 4 GB, EUR 7.49/month "+
 			"costs about EUR 3.70 a month more than now "+
-			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is back in 1 to 2 minutes, typically "+
+			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is typically back in 1 to 2 minutes "+
 			"what stays its 40 GB disk, its address and everything on it "+
 			"change back keelbox resize acme --size cx23 Resize acme? [y/N] Nothing changed.")
 	// The disk is said once, where it stays. A type's own disk, 80 GB for

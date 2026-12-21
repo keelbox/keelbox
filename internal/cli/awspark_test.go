@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/provider/aws"
 	"github.com/keelbox/keelbox/internal/provider/aws/awstest"
 	"github.com/keelbox/keelbox/internal/snapshot"
 )
@@ -34,6 +37,9 @@ type awsWorld struct {
 	hasFile bool
 	fileErr error
 	asked   []string
+	// ctx, when set, is the context the commands run with: cancelling it is
+	// Ctrl-C.
+	ctx context.Context
 }
 
 func newAWSWorld(t *testing.T) *awsWorld {
@@ -93,9 +99,14 @@ func (w *awsWorld) do(t *testing.T, cmd string, o options, input *string) (int, 
 	if input != nil {
 		p = prompt.New(strings.NewReader(*input), &out, true)
 	}
-	o.configFile = boxConfigPath("acme")
+	if o.configFile == "" {
+		o.configFile = boxConfigPath("acme")
+	}
 	logf := func(f string, a ...any) { fmt.Fprintf(&out, "keelbox: "+f+"\n", a...) }
 	ctx := context.Background()
+	if w.ctx != nil {
+		ctx = w.ctx
+	}
 	var code int
 	switch cmd {
 	case "park":
@@ -170,7 +181,7 @@ func TestAWSParkThenResume(t *testing.T) {
 	wantAll(t, "the go-ahead", flat(out), "Park acme: "+parkCardWords("Lightsail instance acme (eu-central-1)",
 		"the server's price, about USD 12.00 a month (USD 0.40 a day), before tax. Its static IP is released, so that is not billed either",
 		"the snapshot, at Lightsail's price per GB a month for the whole disk, 60 GB, full or not. The Lightsail API gives no price for it",
-		"2 minutes", "1 to 2 minutes", "203.0.113.7")+" Park acme? [y/N]")
+		"2 minutes", "1 to 2 minutes", 60, "1 hour 30 minutes", "203.0.113.7", true)+" Park acme? [y/N]")
 	wantAll(t, "park", out,
 		"keelbox: shutting acme down\n", "keelbox: snapshot "+snap.Name+" is complete (60 GB disk)\n", "keelbox: deleted instance acme\n",
 		"keelbox: released static IP keelbox-acme (203.0.113.7)\n", "\nacme is parked in ")
@@ -333,7 +344,9 @@ func TestAWSResize(t *testing.T) {
 		"Resize acme from small_3_0 to medium_3_0: from small_3_0: 2 vCPU, 2 GB, 60 GB disk, 3072 GB transfer, USD 12.00/month; small for agents "+
 			"to medium_3_0: 2 vCPU, 4 GB, 80 GB disk, 4096 GB transfer, USD 24.00/month "+
 			"costs about USD 12.00 a month more than now "+
-			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is back in about 9 minutes, typically "+
+			"what happens acme restarts: running sessions, agents, dev servers and containers stop. It is typically back in about 9 minutes, for a box with little on its disk: "+
+			"keelbox first saves the disk as a snapshot. Its disk is 60 GB: the more it holds, the longer the snapshot takes. "+
+			"If the cloud has not completed it within 1 hour 30 minutes, acme starts again as small_3_0, and the unfinished snapshot stays, billed from when the cloud completes it until it is deleted "+
 			"what stays its address and everything on its disk "+
 			"warning "+warning+" Resize acme? [y/N] Nothing changed.")
 	if strings.Contains(out, "change back") || strings.Contains(out, "--size small_3_0") {
@@ -360,7 +373,7 @@ func TestAWSResize(t *testing.T) {
 		t.Errorf("the config does not say the new size:\n%s", data)
 	}
 	wantAll(t, "resize", out, "keelbox: shutting acme down\n", "instance acme is off; changing it from small_3_0 to medium_3_0\n",
-		"saving the disk of instance acme as a snapshot", "is complete; deleting instance acme (small_3_0) to create it again as medium_3_0\n",
+		"keelbox: saving the disk of instance acme (60 GB) as a snapshot, for up to 1 hour 30 minutes\n", "is complete; deleting instance acme (small_3_0) to create it again as medium_3_0\n",
 		"attached static IP keelbox-acme (203.0.113.7)\n", "keelbox: deleted snapshot keelbox-acme-resize-", "set target.aws.bundle: medium_3_0",
 		"instance acme is medium_3_0 and running at 203.0.113.7; waiting for SSH\n", "\nacme is medium_3_0 now in ")
 	// The disk is beside each size, because here it grew, and there is no
@@ -570,4 +583,440 @@ func TestAWSDestroyTakesLeftoverSnapshots(t *testing.T) {
 		t.Errorf("exit %d, left %v %v %v\n%s", code, w.cli.Instances, w.cli.StaticIPs, w.cli.Snapshots, out)
 	}
 	wantAll(t, "destroy", out, "keelbox: deleted instance acme\n", "keelbox: deleted snapshot of-a-resize\n", "keelbox: deleted snapshot parked\n")
+}
+
+// Ctrl-C, or the end of the wait, while Lightsail is still making the
+// snapshot: Lightsail refuses to delete a pending snapshot, so park leaves
+// it at once, starts the instance again and says what stays billed and
+// what replaces it. Until Lightsail completes it, park and resize stop
+// before any change; the next park then replaces it, and destroy says
+// when it can delete it.
+func TestAWSParkLeavesASnapshotStillBeingMade(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cli.SnapshotPolls = 1 << 30
+	ctx, cancel := context.WithCancel(context.Background())
+	w.ctx = ctx
+	time.AfterFunc(50*time.Millisecond, cancel)
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	w.ctx = nil
+	snap := w.snapshot(t)
+	in := w.cli.Instances["acme"]
+	if code != 1 || in == nil || in.State != "" || w.cli.StaticIPs["keelbox-acme"] != "acme" {
+		t.Fatalf("park stopped while the snapshot is pending: exit %d, instance %+v\n%s", code, in, out)
+	}
+	if got := strings.Join(w.writes(0), " "); got != "stop-instance create-instance-snapshot start-instance" {
+		t.Errorf("calls: %s", got)
+	}
+	if _, ok := loadParkMark("acme"); ok {
+		t.Error("the box is noted as parked")
+	}
+	wantAll(t, "park", out,
+		"keelbox: the snapshot was not completed: the wait was interrupted; Lightsail deletes no snapshot before it is complete\n",
+		"keelbox: acme is not parked: instance acme was not deleted and runs again at 203.0.113.7. Nothing is lost. Snapshot "+snap.Name+
+			" stays, billed from when the cloud completes it until it is deleted. Once it is complete, park again to replace it: keelbox park acme. "+
+			"Or delete it: aws lightsail delete-instance-snapshot --instance-snapshot-name "+snap.Name+" --region eu-central-1\n")
+
+	// While it is pending, park and resize change nothing.
+	stops := func(cmd string) string {
+		return "keelbox: nothing changed: snapshot " + snap.Name + " of acme is still being made. A park or resize that stopped waiting left it, or another computer is taking it now. " +
+			"A " + cmd + " now could leave it behind. Its state: aws lightsail get-instance-snapshot --instance-snapshot-name " + snap.Name +
+			" --region eu-central-1 --query instanceSnapshot.state. Once complete: keelbox " + cmd + " acme\n"
+	}
+	from := len(w.cli.Calls())
+	if code, out := w.do(t, "park", options{yes: true}, nil); code != 1 || len(w.writes(from)) != 0 || !strings.Contains(out, stops("park")) {
+		t.Errorf("park beside a pending snapshot: exit %d, %v\n%s", code, w.writes(from), out)
+	}
+	if code, out := w.do(t, "resize", options{size: "medium_3_0", yes: true}, nil); code != 1 || len(w.writes(from)) != 0 || !strings.Contains(out, stops("resize")) {
+		t.Errorf("resize beside a pending snapshot: exit %d, %v\n%s", code, w.writes(from), out)
+	}
+
+	// Once Lightsail completes it, the next park replaces it. It was taken
+	// days before.
+	w.cli.SnapshotPolls = 0
+	delete(w.cli.Snapshots, snap.Name)
+	snap.Name = "keelbox-acme-parked-20261216T114543Z"
+	w.cli.Snapshots[snap.Name] = snap
+	from = len(w.cli.Calls())
+	if code, out := w.do(t, "park", options{yes: true}, nil); code != 0 || !strings.Contains(out, "keelbox: deleted snapshot "+snap.Name+"\n") {
+		t.Fatalf("park once it is complete: exit %d\n%s", code, out)
+	}
+	if got := strings.Join(w.writes(from), " "); got != "stop-instance create-instance-snapshot delete-instance release-static-ip delete-instance-snapshot" {
+		t.Errorf("park once it is complete, calls: %s", got)
+	}
+	if s := w.snapshot(t); s.Name == snap.Name {
+		t.Errorf("the older snapshot %s was kept", s.Name)
+	}
+}
+
+// While Lightsail is still making a snapshot of the box, destroy changes
+// nothing, as park and resize: it names the snapshot, the command that
+// prints its state and the destroy to run once it is complete. Then
+// destroy deletes the box and every snapshot of it.
+func TestAWSDestroyChangesNothingWhileASnapshotIsBeingMade(t *testing.T) {
+	w := newAWSWorld(t)
+	parked := "keelbox-acme-parked-20261216T114543Z"
+	pending := &awstest.Snapshot{Name: parked, State: "pending", Tags: map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}}
+	w.cli.Snapshots[parked] = pending
+	stops := "keelbox: nothing changed: snapshot " + parked + " of acme is still being made. A park or resize that stopped waiting left it, or another computer is taking it now. " +
+		"A destroy now could leave it behind. Its state: aws lightsail get-instance-snapshot --instance-snapshot-name " + parked +
+		" --region eu-central-1 --query instanceSnapshot.state. Once complete: keelbox destroy "
+	code, out := w.do(t, "destroy", options{yes: true, discardWork: true}, nil)
+	if code != 1 || len(w.writes(0)) != 0 || !strings.HasSuffix(out, stops+"acme\n") {
+		t.Errorf("destroy beside a pending snapshot: exit %d, %v\n%s", code, w.writes(0), out)
+	}
+	// Run from its own config file, the fix names the file.
+	file := filepath.Join(t.TempDir(), "acme.yaml")
+	if code, out := w.do(t, "destroy", options{yes: true, discardWork: true, configFile: file}, nil); code != 1 || len(w.writes(0)) != 0 || !strings.HasSuffix(out, stops+file+"\n") {
+		t.Errorf("destroy from a config file: exit %d\n%s", code, out)
+	}
+	// With no server, the same, before any question.
+	delete(w.cli.Instances, "acme")
+	if code, out := w.do(t, "destroy", options{}, nil); code != 1 || len(w.writes(0)) != 0 || !strings.HasSuffix(out, stops+"acme\n") {
+		t.Errorf("destroy with no server: exit %d, %v\n%s", code, w.writes(0), out)
+	}
+
+	// Once complete, destroy deletes everything.
+	w = newAWSWorld(t)
+	pending.State = ""
+	w.cli.Snapshots[parked] = pending
+	code, out = w.do(t, "destroy", options{yes: true, discardWork: true}, nil)
+	if code != 0 || len(w.cli.Instances) != 0 || len(w.cli.Snapshots) != 0 || len(w.cli.StaticIPs) != 0 {
+		t.Errorf("destroy once complete: exit %d, left %v %v %v\n%s", code, w.cli.Instances, w.cli.Snapshots, w.cli.StaticIPs, out)
+	}
+	wantAll(t, "destroy", out, "keelbox: deleted instance acme\n", "keelbox: deleted snapshot "+parked+"\n")
+}
+
+// Two parks that stopped waiting left two snapshots, both complete since:
+// the next park deletes both once its own is complete, not only the
+// newest.
+func TestAWSParkReplacesEveryOlderSnapshot(t *testing.T) {
+	w := newAWSWorld(t)
+	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	for i, name := range []string{"keelbox-acme-parked-20261214T090000Z", "keelbox-acme-parked-20261216T114543Z"} {
+		w.cli.Snapshots[name] = &awstest.Snapshot{Name: name, Tags: tags, Created: int64(1000 + i)}
+	}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 0 || len(w.cli.Snapshots) != 1 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, w.cli.Snapshots, out)
+	}
+	wantAll(t, "park", out, "keelbox: deleted snapshot keelbox-acme-parked-20261214T090000Z\n", "keelbox: deleted snapshot keelbox-acme-parked-20261216T114543Z\n")
+}
+
+// Park deletes only the box's complete parked snapshots older than its
+// own: none of these.
+func TestAWSParkLeavesSnapshotsThatAreNotOlderParkedOnes(t *testing.T) {
+	parked := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	without := func(key string) map[string]string {
+		l := map[string]string{}
+		for k, v := range parked {
+			if k != key {
+				l[k] = v
+			}
+		}
+		return l
+	}
+	for _, c := range []struct {
+		name string
+		snap awstest.Snapshot
+		gone bool
+	}{
+		{"older, complete, parked", awstest.Snapshot{Tags: parked, Created: 1000}, true},
+		{"newer", awstest.Snapshot{Tags: parked, Created: 3000}, false},
+		{"pending", awstest.Snapshot{Tags: parked, Created: 1000, State: "pending"}, false},
+		{"of box other", awstest.Snapshot{Tags: map[string]string{"keelbox": "true", "keelbox-box": "other", "keelbox-parked": "true"}, Created: 1000}, false},
+		{"without keelbox-parked", awstest.Snapshot{Tags: without("keelbox-parked"), Created: 1000}, false},
+		{"without keelbox=true", awstest.Snapshot{Tags: without("keelbox"), Created: 1000}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newAWSWorld(t)
+			own := &awstest.Snapshot{Name: "keelbox-acme-parked-20261221T090000Z", Tags: parked, Created: 2000}
+			snap := c.snap
+			snap.Name = "candidate"
+			w.cli.Snapshots[own.Name], w.cli.Snapshots[snap.Name] = own, &snap
+			a := w.cl.(*awsCloud)
+			s, err := a.cl.Snapshot(context.Background(), own.Name)
+			if err != nil || s == nil {
+				t.Fatalf("own snapshot: %v", err)
+			}
+			got, err := a.parkedBefore(context.Background(), a.parkedSnapshot(s))
+			if err != nil || len(got) != map[bool]int{true: 1, false: 0}[c.gone] {
+				t.Errorf("parkedBefore: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// The card before park's question gives the size of a large disk and the
+// longest keelbox waits for its snapshot, worked out from that size.
+func TestAWSParkCardGivesALargeDiskItsWait(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cli.Instances["acme"].DiskGB = 320
+	code, out := w.do(t, "park", options{}, str("\n"))
+	if code != 1 || len(w.writes(0)) != 0 {
+		t.Fatalf("park, declined: exit %d, %v\n%s", code, w.writes(0), out)
+	}
+	wantAll(t, "the card", flat(out), "takes typically 2 minutes to park and 1 to 2 minutes to resume, for a box with little on its disk. "+
+		"Its disk is 320 GB: the more it holds, the longer the snapshot takes. If the cloud has not completed it within 5 hours 50 minutes, acme starts again, "+
+		"and the unfinished snapshot stays, billed from when the cloud completes it until it is deleted ")
+}
+
+// leftBehind is a cloud whose snapshot and resize stop with a snapshot
+// left that the cloud is still making, and whose start fails with
+// startErr when it is set.
+type leftBehind struct {
+	cloud
+	left     *errSnapshotLeft
+	startErr error
+}
+
+func (l leftBehind) snapshot(context.Context, *cloudServer, func(string, ...any)) (*cloudParked, error) {
+	return nil, l.left
+}
+
+func (l leftBehind) resize(context.Context, *cloudServer, string, func(string, ...any)) (*cloudServer, error) {
+	return nil, l.left
+}
+
+func (l leftBehind) start(ctx context.Context, srv *cloudServer) (*cloudServer, error) {
+	if l.startErr != nil {
+		return nil, l.startErr
+	}
+	return l.cloud.start(ctx, srv)
+}
+
+var resizeLeft = &errSnapshotLeft{ref: "snapshot keelbox-acme-resize-20261216T114543Z",
+	fix: "aws lightsail delete-instance-snapshot --instance-snapshot-name keelbox-acme-resize-20261216T114543Z --region eu-central-1",
+	why: "snapshot keelbox-acme-resize-20261216T114543Z is not complete after 1 hour 30 minutes, the longest keelbox waits for a disk of 60 GB; Lightsail deletes no snapshot before it is complete"}
+
+// A Lightsail resize that stops waiting for its snapshot returns it as
+// left behind; resize starts the instance again at its old size, gives
+// the command that deletes the snapshot, and says when to try again.
+func TestAWSResizeLeavesASnapshotStillBeingMade(t *testing.T) {
+	w := newAWSWorld(t)
+	srv, err := w.cl.find(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.cl.stop(context.Background(), srv, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	// The provider's error becomes one the commands know.
+	w.cli.SnapshotPolls = 1 << 30
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err = w.cl.resize(ctx, srv, "medium_3_0", t.Logf)
+	var left *errSnapshotLeft
+	if !errors.As(err, &left) || !errors.Is(err, context.Canceled) || !strings.HasPrefix(left.ref, "snapshot keelbox-acme-resize-") ||
+		left.fix != "aws lightsail delete-instance-snapshot --instance-snapshot-name "+strings.TrimPrefix(left.ref, "snapshot ")+" --region eu-central-1" ||
+		err.Error() != "the wait was interrupted; Lightsail deletes no snapshot before it is complete" {
+		t.Fatalf("resize stopped while its snapshot is pending: %v", err)
+	}
+	if w.cli.Called("lightsail delete-instance-snapshot") || w.cli.Called("lightsail delete-instance") {
+		t.Errorf("calls: %v", w.cli.Calls())
+	}
+
+	// What resize says.
+	w = newAWSWorld(t)
+	w.cl = leftBehind{cloud: w.cl, left: resizeLeft}
+	code, out := w.do(t, "resize", options{size: "medium_3_0", yes: true}, nil)
+	in := w.cli.Instances["acme"]
+	if code != 1 || in == nil || in.State != "" || in.Bundle != "small_3_0" || w.cli.Called("lightsail delete-instance-snapshot") {
+		t.Fatalf("exit %d, instance %+v\n%s", code, in, out)
+	}
+	wantAll(t, "resize", out,
+		"keelbox: the size was not changed: "+resizeLeft.why+"\n",
+		"keelbox: Snapshot keelbox-acme-resize-20261216T114543Z stays, billed from when the cloud completes it until it is deleted. Delete it once it is complete: "+resizeLeft.fix+"\n",
+		"keelbox: acme is still small_3_0 and runs again at 203.0.113.7. Once snapshot keelbox-acme-resize-20261216T114543Z is complete, try again: keelbox resize acme\n")
+}
+
+// Ctrl-C during the wait for a resize's snapshot ends it, as at park: the
+// instance starts again at its old size, and the snapshot is left and
+// named with the command that deletes it.
+func TestAWSResizeInterruptedDuringTheSnapshotWait(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cli.SnapshotPolls = 1 << 30
+	ctx, cancel := context.WithCancel(context.Background())
+	w.ctx = ctx
+	time.AfterFunc(50*time.Millisecond, cancel)
+	code, out := w.do(t, "resize", options{size: "medium_3_0", yes: true}, nil)
+	w.ctx = nil
+	snap := w.snapshot(t)
+	in := w.cli.Instances["acme"]
+	if code != 1 || in == nil || in.State != "" || in.Bundle != "small_3_0" || snap.Tags["keelbox-resize"] != "true" ||
+		w.cli.Called("lightsail delete-instance-snapshot") || w.cli.Called("lightsail delete-instance") {
+		t.Fatalf("resize interrupted during the snapshot wait: exit %d, instance %+v, snapshot %+v\n%s", code, in, snap, out)
+	}
+	fix := "aws lightsail delete-instance-snapshot --instance-snapshot-name " + snap.Name + " --region eu-central-1"
+	wantAll(t, "resize", out,
+		"keelbox: the size was not changed: the wait was interrupted; Lightsail deletes no snapshot before it is complete\n",
+		"keelbox: Snapshot "+snap.Name+" stays, billed from when the cloud completes it until it is deleted. Delete it once it is complete: "+fix+"\n",
+		"keelbox: acme is still small_3_0 and runs again at 203.0.113.7. Once snapshot "+snap.Name+" is complete, try again: keelbox resize acme\n")
+}
+
+// cancelledAtCreate is a cloud whose snapshot is cancelled at the create
+// and whose clean-up then fails, as aws.ParkSnapshot reports it.
+type cancelledAtCreate struct{ cloud }
+
+const cancelledName = "keelbox-acme-parked-20261216T114543Z"
+const cancelledFix = "aws lightsail delete-instance-snapshot --instance-snapshot-name " + cancelledName + " --region eu-central-1"
+
+func (c cancelledAtCreate) snapshot(context.Context, *cloudServer, func(string, ...any)) (*cloudParked, error) {
+	return nil, unfinished(fmt.Errorf("%w (and the unfinished snapshot %s could not be deleted: throttled; delete it: %s)", context.Canceled, cancelledName, cancelledFix))
+}
+
+// Ctrl-C at the create, with a snapshot keelbox then could not delete:
+// park says it was interrupted and keeps the name and the command.
+func TestAWSParkCancelledAtTheCreateAndNotDeleted(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cl = cancelledAtCreate{w.cl}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 1 || w.cli.Instances["acme"].State != "" {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	wantAll(t, "park", out, "keelbox: the snapshot was not completed: it was interrupted (and the unfinished snapshot "+cancelledName+
+		" could not be deleted: throttled; delete it: "+cancelledFix+")")
+	if unfinished(context.Canceled).Error() != "it was interrupted" {
+		t.Errorf("a bare cancel: %v", unfinished(context.Canceled))
+	}
+}
+
+// cancelledWait is a cloud whose snapshot wait ends at a cancel, as the
+// other clouds report it: no snapshot is left.
+type cancelledWait struct{ cloud }
+
+func (cancelledWait) snapshot(context.Context, *cloudServer, func(string, ...any)) (*cloudParked, error) {
+	return nil, fmt.Errorf("snapshot 42: %w", context.Canceled)
+}
+
+// On every cloud park says a cancel in words.
+func TestParkSaysACancelInWords(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cl = cancelledWait{w.cl}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 1 || strings.Contains(out, "context canceled") || !strings.Contains(out, "keelbox: the snapshot was not completed: snapshot 42: it was interrupted\n") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// When the server cannot be started again after park left a snapshot
+// behind, park says both, and ends with the command that starts it.
+func TestAWSParkLeftASnapshotAndCouldNotStart(t *testing.T) {
+	w := newAWSWorld(t)
+	left := &errSnapshotLeft{ref: "snapshot keelbox-acme-parked-20261216T114543Z", fix: "aws lightsail delete-instance-snapshot --instance-snapshot-name keelbox-acme-parked-20261216T114543Z --region eu-central-1",
+		why: "the wait was interrupted; Lightsail deletes no snapshot before it is complete"}
+	w.cl = leftBehind{cloud: w.cl, left: left, startErr: errors.New("no capacity")}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 1 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	wantAll(t, "park", out,
+		"keelbox: the snapshot was not completed: the wait was interrupted; Lightsail deletes no snapshot before it is complete\n",
+		"keelbox: Snapshot keelbox-acme-parked-20261216T114543Z stays, billed from when the cloud completes it until it is deleted. Once it is complete, park again to replace it: keelbox park acme. Or delete it: "+left.fix+"\n",
+		"keelbox: acme is not parked and not deleted, but starting it again failed: no capacity. Start it: keelbox resume acme\n")
+	if !strings.HasSuffix(out, "Start it: keelbox resume acme\n") {
+		t.Errorf("does not end with the fix:\n%s", out)
+	}
+}
+
+// Where the cloud does not report the disk's size, the card says what a
+// fuller disk means without one.
+func TestParkTakesWithoutADiskSize(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cli.Instances["acme"].DiskGB = 0
+	srv, err := w.cl.find(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "typically 2 minutes to park and 1 to 2 minutes to resume, for a box with little on its disk. The more its disk holds, the longer the snapshot takes. " +
+		"If the cloud has not completed it within 45 minutes, acme starts again, and the unfinished snapshot stays, billed from when the cloud completes it until it is deleted"
+	if got := parkTakes(w.cl, srv, "acme"); got != want {
+		t.Errorf("parkTakes:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Two snapshots still being made are named together, each with the
+// command that shows its state.
+func TestAWSParkBesideTwoSnapshotsStillBeingMade(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cli.SnapshotPolls = 1 << 30
+	tags := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	for _, n := range []string{"keelbox-acme-parked-20261216T114543Z", "keelbox-acme-parked-20261218T090000Z"} {
+		w.cli.Snapshots[n] = &awstest.Snapshot{Name: n, Tags: tags}
+	}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	state := func(n string) string {
+		return "aws lightsail get-instance-snapshot --instance-snapshot-name " + n + " --region eu-central-1 --query instanceSnapshot.state"
+	}
+	if code != 1 || len(w.writes(0)) != 0 || !strings.Contains(out, "keelbox: nothing changed: snapshot keelbox-acme-parked-20261216T114543Z and snapshot keelbox-acme-parked-20261218T090000Z of acme are still being made. "+
+		"A park or resize that stopped waiting left them, or another computer is taking them now. A park now could leave them behind. "+
+		"Their states: "+state("keelbox-acme-parked-20261216T114543Z")+"; "+state("keelbox-acme-parked-20261218T090000Z")+". Once complete: keelbox park acme\n") {
+		t.Errorf("exit %d, %v\n%s", code, w.writes(0), out)
+	}
+	// One list of the snapshots serves the parked one and those under way.
+	lists := 0
+	for _, c := range w.cli.Calls() {
+		if strings.HasPrefix(c, "lightsail get-instance-snapshots") {
+			lists++
+		}
+	}
+	if lists != 1 {
+		t.Errorf("the snapshots were listed %d times", lists)
+	}
+}
+
+// unlisted is a cloud whose snapshots under way cannot be listed.
+type unlisted struct{ cloud }
+
+func (unlisted) underWay(context.Context) ([]pendingSnapshot, error) {
+	return nil, errors.New("listing snapshots: throttled")
+}
+
+// When the snapshots under way cannot be listed, park, resize and destroy
+// stop before any change.
+func TestParkResizeAndDestroyStopWhenSnapshotsCannotBeListed(t *testing.T) {
+	w := newAWSWorld(t)
+	w.cl = unlisted{w.cl}
+	for _, c := range []struct {
+		cmd string
+		o   options
+	}{{"park", options{yes: true}}, {"resize", options{size: "medium_3_0", yes: true}}, {"destroy", options{yes: true, discardWork: true}}} {
+		from := len(w.cli.Calls())
+		if code, out := w.do(t, c.cmd, c.o, nil); code != 1 || len(w.writes(from)) != 0 || !strings.Contains(out, "keelbox: nothing changed: the snapshots of acme still being made could not be listed: listing snapshots: throttled. Try again: keelbox "+c.cmd+" acme\n") {
+			t.Errorf("%s: exit %d, %v\n%s", c.cmd, code, w.writes(from), out)
+		}
+	}
+}
+
+// expires is a cloud whose snapshot wait runs out while the AWS CLI's
+// sign-in expires, as a wait of hours can.
+type expires struct {
+	cloud
+	cli  *awstest.CLI
+	left error
+}
+
+func (e expires) snapshot(context.Context, *cloudServer, func(string, ...any)) (*cloudParked, error) {
+	e.cli.SignedIn = false
+	return nil, e.left
+}
+
+// Park's wait runs out with the snapshot still pending, and the sign-in
+// has expired meanwhile: park names the snapshot left, and the instance it
+// cannot start, with how to sign in and the command that starts it.
+func TestAWSParkWaitRunsOutAndTheSignInExpired(t *testing.T) {
+	w := newAWSWorld(t)
+	name := "keelbox-acme-parked-20261216T114543Z"
+	fix := "aws lightsail delete-instance-snapshot --instance-snapshot-name " + name + " --region eu-central-1"
+	left := unfinished(&aws.Unfinished{Name: name, Fix: fix,
+		Cause: errors.New("snapshot " + name + " is not complete after 1 hour 30 minutes, the longest keelbox waits for a disk of 60 GB")})
+	w.cl = expires{cloud: w.cl, cli: w.cli, left: left}
+	code, out := w.do(t, "park", options{yes: true}, nil)
+	if code != 1 || w.cli.Instances["acme"].State != "stopped" {
+		t.Fatalf("exit %d, instance %+v\n%s", code, w.cli.Instances["acme"], out)
+	}
+	wantAll(t, "park", out,
+		"keelbox: the snapshot was not completed: snapshot "+name+" is not complete after 1 hour 30 minutes, the longest keelbox waits for a disk of 60 GB; Lightsail deletes no snapshot before it is complete\n",
+		"keelbox: Snapshot "+name+" stays, billed from when the cloud completes it until it is deleted. Once it is complete, park again to replace it: keelbox park acme. Or delete it: "+fix+"\n",
+		"starting it again failed: not signed in to AWS with the default profile",
+		"Sign in with one of: aws login; aws sso login (after aws configure sso); aws configure (access keys). Start it: keelbox resume acme\n")
 }

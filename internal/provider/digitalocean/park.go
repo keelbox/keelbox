@@ -57,9 +57,10 @@ var (
 	// takes about a minute; a power-off sent after a shutdown the system
 	// ignored waits until DigitalOcean gives that shutdown up.
 	actionTimeout = 20 * time.Minute
-	// snapshotTimeout bounds one snapshot. DigitalOcean says up to a minute
-	// for each GB the disk holds; 2 GB take half a minute.
-	snapshotTimeout = 2 * time.Hour
+	// snapshotWait bounds the action of one snapshot of a disk of that
+	// size. DigitalOcean says up to a minute for each GB the disk holds;
+	// 2 GB take half a minute. 2 hours was the bound for any disk.
+	snapshotWait = func(diskGB int) time.Duration { return provider.SnapshotWait(2*time.Hour, diskGB) }
 	// settleTimeout is how long a snapshot whose action is done gets to be
 	// reported available.
 	settleTimeout = 5 * time.Minute
@@ -68,6 +69,10 @@ var (
 	// active.
 	firewallTimeout = 5 * time.Minute
 )
+
+// SnapshotWait is how long park waits for DigitalOcean to report a
+// snapshot of a disk of diskGB taken before it gives it up.
+func SnapshotWait(diskGB int) time.Duration { return snapshotWait(diskGB) }
 
 // HasTag reports whether the image carries the tag.
 func (i *Image) HasTag(tag string) bool { return contains(i.Tags, tag) }
@@ -154,12 +159,20 @@ func (c *Client) dropletAction(ctx context.Context, id int64, verb string, args 
 	return &acts[0], nil
 }
 
+// actionLate is the error of an action still running when waitAction
+// gives up on it.
+type actionLate struct{ msg string }
+
+func (e *actionLate) Error() string { return e.msg }
+
 // waitAction polls an action of a Droplet until it is completed. An action
 // DigitalOcean reports as errored, or one still running after timeout, is
-// an error.
+// an error. A read of it that fails is tried again, unless the API
+// refused it; provider.ReadTries in a row end the wait.
 func (c *Client) waitAction(ctx context.Context, droplet int64, a *Action, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	cur := *a
+	var reads provider.Reads
 	for i := 0; ; i++ {
 		switch cur.Status {
 		case "completed":
@@ -168,7 +181,7 @@ func (c *Client) waitAction(ctx context.Context, droplet int64, a *Action, timeo
 			return fmt.Errorf("DigitalOcean reports that the %s of Droplet %d failed (action %d)", cur.Type, droplet, cur.ID)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the %s of Droplet %d is still %s after %s (action %d)", cur.Type, droplet, cur.Status, timeout.Round(time.Second), cur.ID)
+			return &actionLate{fmt.Sprintf("the %s of Droplet %d is still %s after %s (action %d)", cur.Type, droplet, cur.Status, timeout.Round(time.Second), cur.ID)}
 		}
 		// The answer to the call that started it always says in-progress:
 		// the first look comes at once.
@@ -180,10 +193,11 @@ func (c *Client) waitAction(ctx context.Context, droplet int64, a *Action, timeo
 			return err
 		}
 		var acts []Action
-		if err := c.compute(ctx, &acts, "droplet-action", "get", strconv.FormatInt(droplet, 10), "--action-id", strconv.FormatInt(cur.ID, 10)); err != nil {
+		err := c.compute(ctx, &acts, "droplet-action", "get", strconv.FormatInt(droplet, 10), "--action-id", strconv.FormatInt(cur.ID, 10))
+		if reads.Ends(ctx, err) {
 			return err
 		}
-		if len(acts) == 1 {
+		if err == nil && len(acts) == 1 {
 			cur = acts[0]
 		}
 	}
@@ -425,7 +439,12 @@ func Snapshot(ctx context.Context, cl *Client, c *config.Config, d *Droplet) (*I
 			return fail(fmt.Errorf("tag snapshot %d: %w", img.ID, err))
 		}
 	}
-	if err := cl.waitAction(ctx, d.ID, act, snapshotTimeout); err != nil {
+	limit := snapshotWait(cur.Disk)
+	if err := cl.waitAction(ctx, d.ID, act, limit); err != nil {
+		var late *actionLate
+		if ctx.Err() == nil && errors.As(err, &late) {
+			return fail(fmt.Errorf("snapshot %d is still being made after %s, %s", img.ID, provider.Span(limit), provider.LongestFor(cur.Disk)))
+		}
 		return fail(fmt.Errorf("snapshot %d: %w", img.ID, err))
 	}
 	deadline := time.Now().Add(settleTimeout)

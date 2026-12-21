@@ -30,7 +30,7 @@ It checks git in each directory directly under the agent's `~/projects`, nothing
 | DigitalOcean | the Droplet, the firewall `keelbox-acme` and the tags keelbox made |
 | Google Cloud | the VM and its disk, the firewall rules `keelbox-acme-allow` and `keelbox-acme-deny`, and the address `keelbox-acme` |
 
-destroy deletes only resources that carry keelbox's label, tag or description for this box. A resource of the same name that keelbox did not make stops the command and is left alone. On a parked box, it deletes the snapshot, after asking `Delete it without knowing?`.
+destroy deletes only resources that carry keelbox's label, tag or description for this box. A resource of the same name that keelbox did not make stops the command and is left alone. On a parked box, it deletes the snapshot, after asking `Delete it without knowing?`. On AWS, while Lightsail is still making a snapshot of the box, destroy changes nothing and says when to run it again.
 
 Afterwards the config stays, and `keelbox ls` shows `server destroyed`. `keelbox up acme` creates a new, empty server from it; `keelbox forget acme` removes it.
 

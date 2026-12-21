@@ -118,8 +118,9 @@ type CLI struct {
 	// Hook, when set, is called with each call before it is answered.
 	Hook func(call string)
 	// Fail makes the named command ("compute firewall create") fail with
-	// a server error.
-	Fail map[string]string
+	// a server error, or with the HTTP status FailStatus gives it.
+	Fail       map[string]string
+	FailStatus map[string]int
 	// Secrets must never appear in an argument; Leaked records any that did.
 	Secrets []string
 	Leaked  []string
@@ -357,6 +358,9 @@ func (c *CLI) Run(_ context.Context, args []string) ([]byte, []byte, int, error)
 		return fail(403, "Forbidden", "You are not authorized to perform this operation")
 	}
 	if msg, ok := c.Fail[cmd]; ok {
+		if st, ok := c.FailStatus[cmd]; ok {
+			return fail(st, "Error", msg)
+		}
 		return fail(500, "Internal Server Error", msg)
 	}
 	missing := func() ([]byte, []byte, int, error) {

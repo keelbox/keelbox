@@ -53,9 +53,11 @@ type API struct {
 	// fake answers it, and may change the fake's fields (it runs with the
 	// fake locked).
 	OnCall func(call string)
-	// Refuse makes create_server or change_type answer with an error of
-	// Hetzner's own, as it does when it will not take an order: by the
-	// call's name, or "create_server fsn1" for one location only.
+	// Refuse makes create_server, change_type, poweron, delete_image,
+	// get_action or get_image answer with an error of Hetzner's own, as it
+	// does when it will not take an order, a resource is locked or a call
+	// is throttled: by the call's name, or "create_server fsn1" for one
+	// location only.
 	Refuse map[string]Error
 	// SnapshotFails makes the action of a create_image call end in an
 	// error, leaving the image in status creating, as a failed snapshot
@@ -64,6 +66,8 @@ type API struct {
 	// SnapshotStatus is the status a new snapshot reports once its action
 	// is done; default available.
 	SnapshotStatus string
+	// ActionsRun keeps every action running, as one that does not finish.
+	ActionsRun bool
 	// IgnoresShutdown leaves a server running after a shutdown request, as
 	// a hung operating system does; poweroff still stops it.
 	IgnoresShutdown bool
@@ -380,9 +384,16 @@ func (a *API) project(w http.ResponseWriter, r *http.Request, body map[string]an
 		send(map[string]any{"pricing": map[string]any{"currency": "EUR", "vat_rate": "19.00",
 			"image": map[string]any{"price_per_gb_month": map[string]string{"net": "0.0120", "gross": "0.0143"}}}})
 	case strings.HasPrefix(p, "/actions/") && r.Method == "GET":
+		if a.refused("get_action", "", fail) {
+			return true
+		}
 		id := strings.TrimPrefix(p, "/actions/")
 		if a.failed[id] {
 			send(map[string]any{"action": map[string]any{"id": 1, "status": "error", "error": map[string]string{"code": "action_failed", "message": "Action failed"}}})
+			return true
+		}
+		if a.ActionsRun {
+			send(map[string]any{"action": map[string]any{"id": 1, "status": "running"}})
 			return true
 		}
 		send(map[string]any{"action": map[string]any{"id": 1, "status": "success"}})
@@ -436,6 +447,9 @@ func (a *API) project(w http.ResponseWriter, r *http.Request, body map[string]an
 		case "poweroff":
 			s["status"] = "off"
 		case "poweron":
+			if a.refused("poweron", "", fail) {
+				return true
+			}
 			s["status"] = "running"
 		case "change_type":
 			t := serverType(fmt.Sprint(body["server_type"]))
@@ -491,6 +505,9 @@ func (a *API) project(w http.ResponseWriter, r *http.Request, body map[string]an
 		}
 		send(map[string]any{"images": out, "meta": page})
 	case strings.HasPrefix(p, "/images/") && r.Method == "GET":
+		if a.refused("get_image", "", fail) {
+			return true
+		}
 		_, img := find(a.Images, strings.TrimPrefix(p, "/images/"))
 		if img == nil {
 			fail(404, "not_found", "image not found")
@@ -503,7 +520,7 @@ func (a *API) project(w http.ResponseWriter, r *http.Request, body map[string]an
 			fail(404, "not_found", "image not found")
 			return true
 		}
-		if broken("delete_image") {
+		if broken("delete_image") || a.refused("delete_image", "", fail) {
 			return true
 		}
 		a.Images = append(a.Images[:i], a.Images[i+1:]...)

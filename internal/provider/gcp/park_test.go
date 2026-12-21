@@ -19,9 +19,9 @@ import (
 func parkBox(t *testing.T, extra string) (*gcptest.CLI, *Client, *config.Config, *Instance) {
 	t.Helper()
 	cli, cl := fake(t)
-	oldStop, oldSnap, oldSlow := stopTimeout, snapshotTimeout, slowStop
-	stopTimeout, snapshotTimeout = 200*time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { stopTimeout, snapshotTimeout, slowStop = oldStop, oldSnap, oldSlow })
+	oldStop, oldSnap, oldSlow := stopTimeout, snapshotWait, slowStop
+	stopTimeout, snapshotWait = 200*time.Millisecond, func(int) time.Duration { return 200 * time.Millisecond }
+	t.Cleanup(func() { stopTimeout, snapshotWait, slowStop = oldStop, oldSnap, oldSlow })
 	c := boxConfig(t, extra)
 	in, err := Create(context.Background(), cl, c, testHostKey, func(string, ...any) {})
 	if err != nil {
@@ -307,6 +307,39 @@ func TestSnapshotReleaseRestore(t *testing.T) {
 
 // Whatever keeps the snapshot from completing, none is left and the VM is
 // as it was.
+// A wait can last hours: reads of the snapshot that fail are tried again,
+// and only provider.ReadTries of them in a row end it.
+func TestSnapshotReadsThatFailAreTriedAgain(t *testing.T) {
+	for _, fails := range []int{provider.ReadTries - 1, provider.ReadTries} {
+		cli, cl, c, in := parkBox(t, "")
+		ctx := context.Background()
+		if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+		cli.SnapshotPolls = 2
+		created, failed := false, 0
+		cli.Hook = func(call string) {
+			switch {
+			case strings.HasPrefix(call, "compute snapshots create"):
+				created = true
+			case created && strings.HasPrefix(call, "compute snapshots describe") && failed < fails:
+				failed++
+				cli.Fail["compute snapshots describe"] = "Rate Limit Exceeded"
+			default:
+				delete(cli.Fail, "compute snapshots describe")
+			}
+		}
+		snap, err := TakeSnapshot(ctx, cl, c, in)
+		cli.Hook = nil
+		if fails < provider.ReadTries && (err != nil || snap == nil || snap.Status != "READY") {
+			t.Errorf("%d failed reads: %+v, %v", fails, snap, err)
+		}
+		if fails == provider.ReadTries && (err == nil || !strings.Contains(err.Error(), "Rate Limit Exceeded") || len(cli.Snapshots) != 0) {
+			t.Errorf("%d failed reads: %v, %d snapshot(s) left", fails, err, len(cli.Snapshots))
+		}
+	}
+}
+
 func TestSnapshotFailureLeavesNoSnapshot(t *testing.T) {
 	for name, tc := range map[string]struct {
 		breakIt func(cli *gcptest.CLI, cancel context.CancelFunc)
@@ -316,7 +349,7 @@ func TestSnapshotFailureLeavesNoSnapshot(t *testing.T) {
 			cli.Fail["compute snapshots create"] = "Quota 'SNAPSHOTS' exceeded.  Limit: 1000.0 globally."
 		}, "Quota 'SNAPSHOTS' exceeded"},
 		"Google reports it failed": {func(cli *gcptest.CLI, _ context.CancelFunc) { cli.SnapshotPolls, cli.SnapshotFails = 2, true }, "as FAILED"},
-		"it takes too long":        {func(cli *gcptest.CLI, _ context.CancelFunc) { cli.SnapshotPolls = 1 << 30 }, "is still CREATING after"},
+		"it takes too long":        {func(cli *gcptest.CLI, _ context.CancelFunc) { cli.SnapshotPolls = 1 << 30 }, "is still CREATING after 0 seconds, the longest keelbox waits for a disk of 50 GB"},
 		"the wait is cancelled": {func(cli *gcptest.CLI, cancel context.CancelFunc) {
 			cli.SnapshotPolls = 1 << 30
 			reads := 0

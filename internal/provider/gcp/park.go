@@ -32,10 +32,26 @@ var (
 	// itself is stopped in about a minute; one that does not is switched
 	// off, which took two and a quarter minutes when it was measured.
 	slowStop = 2 * time.Minute
-	// snapshotTimeout bounds one snapshot. A 20 GB disk with a few GB used
-	// takes about a minute; a full large one much longer.
-	snapshotTimeout = 60 * time.Minute
+	// snapshotWait bounds one snapshot of a disk of that size. A 20 GB disk
+	// with a few GB used takes about a minute; a full large one much
+	// longer. 60 minutes was the bound for any disk.
+	snapshotWait = func(diskGB int) time.Duration { return provider.SnapshotWait(60*time.Minute, diskGB) }
 )
+
+// SnapshotWait is how long park waits for Google Cloud to report a
+// snapshot of a disk of diskGB READY before it gives it up.
+func SnapshotWait(diskGB int) time.Duration { return snapshotWait(diskGB) }
+
+// DiskGB is the size of the VM's boot disk in GB, or 0 when Google Cloud
+// does not say.
+func (i *Instance) DiskGB() int {
+	if d := i.BootDisk(); d != nil {
+		if n, err := strconv.Atoi(d.DiskSizeGb); err == nil {
+			return n
+		}
+	}
+	return 0
+}
 
 // own returns the box's VM as Google Cloud holds it now. It refuses a VM
 // that is not named after the box and labelled as keelbox's, on the
@@ -410,12 +426,16 @@ func TakeSnapshot(ctx context.Context, cl *Client, c *config.Config, in *Instanc
 	if err != nil {
 		return fail(err)
 	}
-	deadline := time.Now().Add(snapshotTimeout)
+	limit := snapshotWait(cur.DiskGB())
+	deadline := time.Now().Add(limit)
+	var reads provider.Reads
 	for {
 		got, err := cl.snapshotNamed(ctx, name)
 		switch {
-		case err != nil:
+		case reads.Ends(ctx, err):
 			return fail(fmt.Errorf("snapshot %s: %w", name, err))
+		case err != nil:
+			// Tried again: a wait can last hours.
 		case got == nil:
 			return fail(fmt.Errorf("snapshot %s is gone before it was complete", name))
 		case got.Status == "READY":
@@ -425,8 +445,13 @@ func TakeSnapshot(ctx context.Context, cl *Client, c *config.Config, in *Instanc
 			return got, nil
 		case got.Status == "FAILED":
 			return fail(fmt.Errorf("snapshot %s: Google Cloud reports it as FAILED", name))
-		case time.Now().After(deadline):
-			return fail(fmt.Errorf("snapshot %s is still %s after %s", name, got.Status, snapshotTimeout.Round(time.Second)))
+		}
+		if time.Now().After(deadline) {
+			status := "being made"
+			if err == nil && got != nil && got.Status != "" {
+				status = got.Status
+			}
+			return fail(fmt.Errorf("snapshot %s is still %s after %s, %s", name, status, provider.Span(limit), provider.LongestFor(cur.DiskGB())))
 		}
 		if err := wait(ctx, poll); err != nil {
 			return fail(err)

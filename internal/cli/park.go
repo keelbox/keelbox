@@ -310,6 +310,89 @@ func keepsHostKeys(ctx context.Context, cl cloud, cfg *config.Config, public add
 	return false
 }
 
+// parkTakes is the "takes" row of park's card: how long a park and a
+// resume typically took, for a box with little on its disk, and what this
+// box's disk means for the snapshot: its size, where the cloud gives it,
+// and the longest keelbox waits before it starts the server again.
+func parkTakes(cl cloud, srv *cloudServer, box string) string {
+	times := cl.typical()
+	return fmt.Sprintf("typically %s to park and %s to resume, for a box with little on its disk. ", times.park, times.resume) +
+		snapshotLimit(cl, srv, box, "")
+}
+
+// snapshotLimit is what the disk means for the snapshot park or resize
+// takes: its size, where the cloud gives it, the longest keelbox waits,
+// and what is left when the snapshot is not complete by then. as is the
+// size the box starts again at, for a resize ("" for park).
+func snapshotLimit(cl cloud, srv *cloudServer, box, as string) string {
+	wait, gb := cl.snapshotWait(srv)
+	s := "The more its disk holds, the longer the snapshot takes"
+	if gb > 0 {
+		s = fmt.Sprintf("Its disk is %d GB: the more it holds, the longer the snapshot takes", gb)
+	}
+	again := box + " starts again"
+	if as != "" {
+		again += " as " + as
+	}
+	s += fmt.Sprintf(". If the cloud has not completed it within %s, %s", provider.Span(wait), again)
+	// Only a cloud that keeps an unfinished snapshot lists those under way.
+	if _, ok := cl.(snapshotsUnderWay); ok {
+		return s + ", and the unfinished snapshot stays, billed from when the cloud completes it until it is deleted"
+	}
+	return s + " and the unfinished snapshot is deleted"
+}
+
+// diskSize is " (320 GB)" for a disk the cloud gives the size of.
+func diskSize(gb int) string {
+	if gb <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d GB)", gb)
+}
+
+// snapshotUnderWay reports whether the cloud is still making a snapshot of
+// the box that it deletes only once complete (snapshotsUnderWay), and says
+// so: cmd then stops before any change.
+func snapshotUnderWay(ctx context.Context, cl cloud, cfg *config.Config, cmd, ref string, stderr io.Writer) (bool, error) {
+	u, ok := cl.(snapshotsUnderWay)
+	if !ok {
+		return false, nil
+	}
+	pending, err := u.underWay(ctx)
+	if err != nil {
+		return false, fmt.Errorf("nothing changed: the snapshots of %s still being made could not be listed: %w. Try again: keelbox %s %s", cfg.Box, err, cmd, ref)
+	}
+	if len(pending) == 0 {
+		return false, nil
+	}
+	var refs, checks []string
+	for _, p := range pending {
+		refs, checks = append(refs, p.ref), append(checks, p.check)
+	}
+	is, it := "is", "it"
+	if len(refs) > 1 {
+		is, it = "are", "them"
+	}
+	its := "Its state"
+	if len(refs) > 1 {
+		its = "Their states"
+	}
+	fmt.Fprintf(stderr, "keelbox: nothing changed: %s of %s %s still being made. A park or resize that stopped waiting left %s, or another computer is taking %s now. "+
+		"A %s now could leave %s behind. %s: %s. Once complete: keelbox %s %s\n",
+		provider.And(refs), cfg.Box, is, it, it, cmd, it, its, strings.Join(checks, "; "), cmd, ref)
+	return true, nil
+}
+
+// inWords is err as a message, with a cancel said in words: "it was
+// interrupted". What follows it, such as a snapshot that could not be
+// deleted and the command that deletes it, stays.
+func inWords(err error) string {
+	if !errors.Is(err, context.Canceled) {
+		return err.Error()
+	}
+	return strings.ReplaceAll(err.Error(), context.Canceled.Error(), "it was interrupted")
+}
+
 // cloudPark is keelbox park.
 func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *prompt.Prompter, logf func(string, ...any), stdout, stderr io.Writer) int {
 	box, ref := cfg.Box, boxRef(cfg, o.configFile)
@@ -341,6 +424,11 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 	if err != nil {
 		return fail(err)
 	}
+	if busy, err := snapshotUnderWay(ctx, cl, cfg, "park", ref, stderr); err != nil {
+		return fail(err)
+	} else if busy {
+		return 1
+	}
 	if !o.yes && !p.Interactive() {
 		fmt.Fprintf(stderr, "keelbox: park asks first; %s\n", orOwner("without a terminal: keelbox park "+ref+" --yes", "keelbox park "+ref))
 		return 2
@@ -370,12 +458,11 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		st := o.style
 		// The address has a row of its own.
 		server := strings.Replace(srv.about, ", "+srv.ip+")", ")", 1)
-		times := cl.typical()
 		rows := []ui.Line{
 			ui.Row("what happens", fmt.Sprintf("%s shuts down: running sessions, agents, dev servers and containers stop. Its disk is saved as a snapshot and, once the cloud reports the snapshot complete, %s is deleted", box, server)),
 			ui.Row("saves", linked(st, billed(st, bill.saves))),
 			ui.Row("still billed", linked(st, billed(st, bill.billed))),
-			ui.Row("takes", fmt.Sprintf("typically %s to park and %s to resume, for a box with little on its disk; a fuller disk takes longer", times.park, times.resume)),
+			ui.Row("takes", parkTakes(cl, srv, box)),
 			ui.Row("comes back", fmt.Sprintf("at a new address (%s is given up), with its files and sign-ins as they were. Sessions and dev servers have to be started again, as after a reboot", srv.ip)),
 			ui.Row("the snapshot", holds),
 		}
@@ -408,14 +495,29 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 	stdout, stderr = v.writer(stdout), v.writer(stderr)
 	back := func(why string, err error) int {
 		v.failed()
-		fmt.Fprintf(stderr, "keelbox: %s: %v\n", why, err)
+		fmt.Fprintf(stderr, "keelbox: %s: %s\n", why, inWords(err))
+		// A snapshot the cloud is still making and will not delete yet: the
+		// next park replaces it once it is complete.
+		var left *errSnapshotLeft
+		stays := ""
+		if errors.As(err, &left) {
+			stays = fmt.Sprintf("%s stays, billed from when the cloud completes it until it is deleted. Once it is complete, park again to replace it: keelbox park %s. Or delete it: %s",
+				capitalFirst(left.ref), ref, left.fix)
+		}
 		v.begin("Starting "+srv.ref+" again", "")
 		if s, serr := cl.start(held, srv); serr != nil {
 			v.failed()
+			if stays != "" {
+				fmt.Fprintf(stderr, "keelbox: %s\n", stays)
+			}
 			fmt.Fprintf(stderr, "keelbox: %s is not parked and not deleted, but starting it again failed: %v. Start it: keelbox resume %s\n", box, serr, ref)
 		} else {
 			v.finished(fmt.Sprintf("%s runs again at %s", s.ref, s.ip), "")
-			fmt.Fprintf(stderr, "keelbox: %s is not parked: %s was not deleted and runs again at %s. Nothing is lost; try again: keelbox park %s\n", box, s.ref, s.ip, ref)
+			next := "; try again: keelbox park " + ref
+			if stays != "" {
+				next = ". " + stays
+			}
+			fmt.Fprintf(stderr, "keelbox: %s is not parked: %s was not deleted and runs again at %s. Nothing is lost%s\n", box, s.ref, s.ip, next)
 		}
 		return 1
 	}
@@ -425,9 +527,13 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		return back("the server did not shut down", err)
 	}
 	v.finished("Shut "+box+" down", "")
-	v.begin("Saving its disk as a snapshot", "nothing is deleted before the snapshot is complete")
-	v.say("%s is off; saving its disk as a snapshot (minutes for a full disk)", srv.ref)
+	wait, gb := cl.snapshotWait(srv)
+	v.begin("Saving its disk as a snapshot", fmt.Sprintf("nothing is deleted before the snapshot is complete; keelbox waits up to %s, and Ctrl-C ends the wait and starts %s again", provider.Span(wait), srv.ref))
+	v.say("%s is off; saving its disk%s as a snapshot, for up to %s", srv.ref, diskSize(gb), provider.Span(wait))
+	// Ctrl-C during the wait ends it at once and starts the server again.
+	setInterruptNote("ending the wait and starting " + srv.ref + " again; a second Ctrl-C stops at once and leaves it off")
 	pk, err := cl.snapshot(ctx, srv, v.note)
+	setInterruptNote(stepNote)
 	if err != nil {
 		return back("the snapshot was not completed", err)
 	}
@@ -446,9 +552,21 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		return 1
 	}
 	v.finished("", "Deleted "+srv.ref)
+	// The box as it was before an earlier park or resume that did not
+	// finish, and on Lightsail any snapshot an earlier park stopped waiting
+	// for: the new snapshot replaces them.
+	var olds []*cloudParked
 	if old != nil {
-		// The box as it was before an earlier park or resume that did not
-		// finish: the new snapshot replaces it.
+		olds = append(olds, old)
+	}
+	if l, ok := cl.(olderParked); ok {
+		if all, err := l.parkedBefore(held, pk); err != nil {
+			fmt.Fprintf(stderr, "keelbox: warning: could not look for older snapshots of %s (%v). Any older one stays billed until it is deleted: list the snapshots with %s, or keelbox destroy %s deletes every snapshot of the box, this park's too.\n", box, err, l.listCommand(), ref)
+		} else {
+			olds = all
+		}
+	}
+	for _, old := range olds {
 		v.begin("Deleting the older "+old.ref, "")
 		if err := cl.discard(held, old, v.note); err != nil {
 			v.failed()
