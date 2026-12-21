@@ -6,7 +6,8 @@ Turning it on means:
 
 - anyone signed in to your Claude account can run commands on the box as the agent;
 - session content passes through Anthropic's servers;
-- the box opens no port: Claude Code connects out over HTTPS.
+- the box opens no port: Claude Code connects out over HTTPS;
+- a session in a repository inside the folder, when you have not trusted that repository, runs its hooks and `.mcp.json` servers without asking: [repositories in the folder](#repositories-in-the-folder).
 
 ## Turn it on
 
@@ -35,12 +36,14 @@ Open the Code tab in the Claude app, or claude.ai/code, and start a session: pic
 
 ## Repositories in the folder
 
-Claude Code asks before it trusts a repository you open in a terminal, but not before a Remote Control session started in one inside `~/projects`. Such a session would use the repository's hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect the servers in its `.mcp.json`, without asking. Doctor warns (`remote-control-trust`) about each repository there that has these and that Claude Code was not told to trust, looking up to three folders down, skipping hidden folders and `node_modules`, and not checking folders that are not repositories. Read its `.claude/` folders and `.mcp.json` files, subfolders included, then open Claude Code in it once and answer yes:
+Claude Code asks before it trusts a repository you open in a terminal, but not before a Remote Control session started in one inside `~/projects`. Such a session runs the repository's hooks and other settings and connects its `.mcp.json` servers without asking: [a repository with hostile instructions](../security-model.md#a-repository-with-hostile-instructions) lists what runs. Doctor warns (`remote-control-trust`) about each repository there that has such files and that Claude Code was not told to trust. Read its `.claude/` folders and `.mcp.json` files, subfolders included, then open Claude Code in it once and answer yes:
 
 ```sh
 keelbox ssh acme
 cd ~/projects/shop-api && claude
 ```
+
+Folders in `~/projects` that are not repositories are covered by its trust, and doctor does not check them: [a repository with hostile instructions](../security-model.md#a-repository-with-hostile-instructions).
 
 ## Check it
 

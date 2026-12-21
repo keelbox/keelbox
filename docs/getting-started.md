@@ -87,7 +87,7 @@ keelbox runs each vendor's own sign-in on your terminal and never sees the crede
 |---|---|
 | Tailscale | Open the link and approve the machine. |
 | Claude Code | Open the link, sign in, and paste the code it gives you into the terminal. |
-| Codex | Open the link and type the code Codex shows into the browser. |
+| Codex | Turn on device code sign-in in ChatGPT's security settings first; for a workspace, see [sign in](guides/signing-in.md). Then open the link and type the code Codex shows into the browser. |
 | GitHub | Paste a fine-grained token for the repositories you choose (keelbox says how to make one), or sign in in the browser. |
 
 A skipped sign-in is listed at the end with its command, such as `keelbox login acme codex`.
@@ -112,7 +112,7 @@ Type `claude` or `codex` to start an agent. To leave, press `Ctrl-b`, let go, th
 
 ## Stop paying for it
 
-A powered-off server is still billed. A parked box's snapshot is billed per GB stored.
+A switched-off server is still billed: [where a box can run](guides/where-to-run.md#a-new-cloud-server) says for what on each cloud. A parked box's snapshot is billed per GB stored.
 
 ```sh
 keelbox park acme       # delete the server, keep its disk as a snapshot

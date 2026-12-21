@@ -23,7 +23,7 @@ keelbox creates the server, and can later resize, park and delete it.
 On every cloud:
 
 - The preselected size is the cheapest with 2 vCPU and 4 GB.
-- A powered-off server is still billed. `keelbox park` deletes the server and keeps its disk as a snapshot, billed per GB stored (on AWS, per GB of the disk's size); `keelbox destroy` deletes both.
+- A switched-off server is still billed in full on Hetzner, AWS and DigitalOcean, and for its disk and reserved address on Google Cloud. `keelbox park` deletes the server and keeps its disk as a snapshot, billed per GB stored (on AWS, per GB of the disk's size); `keelbox destroy` deletes both.
 - A parked box comes back at a new public address.
 - keelbox changes only resources that carry its `keelbox` label or tag. The cloud enforces that only as far as you narrow the sign-in.
 
