@@ -210,6 +210,7 @@ agents: []
 		{"cuts", "8080/tcp", "container web (Docker) is published to the network now"},
 		{"cuts", "sam", "logs in over SSH with a password now"},
 		{"restarts", "docker", "web comes back (restart policy); scratch has no restart policy and stays stopped"},
+		{"restarts", "docker updates", "each restarts the system daemon: web comes back (restart policy); scratch has no restart policy and stays stopped"},
 		{"keeps", "ufw", "UFW is on already: its "},
 		{"keeps", "docker", "the system Docker daemon and its 2 containers stay"},
 		{"keeps", "sam", "tmux runs as sam now: keelbox leaves it running"},
