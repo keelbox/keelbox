@@ -243,18 +243,21 @@ func previewChecks(t *testing.T, host, box, cfg string) {
 
 // backupChecks: back up the agent's home to a MinIO bucket on the box,
 // list, restore into a new directory and compare, then delete a file and
-// restore over the original. Secrets never show up in output, logs or the
-// agent's reach.
-func backupChecks(t *testing.T, host, cfg string) {
+// restore over the original. Then back up with no status file, and with
+// another box's snapshot made unreadable (recoveryChecks). Secrets never
+// show up in output, logs or the agent's reach.
+func backupChecks(t *testing.T, host, box, cfg string) {
 	t.Helper()
 	ok := func(format string, args ...any) { logf(t, "PASS "+format, args...) }
 	// Secrets go over stdin into root-only files: sudo logs command lines.
 	sshInput(t, host, "admin", fmt.Sprintf("MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-minio.env")
 	sshInput(t, host, "admin", backupSecret+"\n"+backupPassword+"\n", "sudo install -m 600 /dev/stdin /root/kb-e2e-patterns")
+	// curl signs requests to MinIO with this, to damage a snapshot file.
+	sshInput(t, host, "admin", fmt.Sprintf("user = \"%s:%s\"\naws-sigv4 = \"aws:amz:us-east-1:s3\"\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-curl.cfg")
 	must(t, host, "admin", "sudo docker run -d --name e2e-minio -p 127.0.0.1:9000:9000 --env-file /root/kb-e2e-minio.env "+minioImage+" server /data >/dev/null && "+
 		"for i in $(seq 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && break; sleep 2; done")
 	defer func() {
-		_, _ = sshRun(t, host, "admin", nil, "sudo docker rm -f e2e-minio; sudo rm -f /root/kb-e2e-minio.env /root/kb-e2e-patterns")
+		_, _ = sshRun(t, host, "admin", nil, "sudo docker rm -f e2e-minio; sudo rm -f /root/kb-e2e-minio.env /root/kb-e2e-patterns /root/kb-e2e-curl.cfg")
 	}()
 
 	must(t, host, "agent", "mkdir -p ~/projects/e2e-backup/node_modules/x ~/projects/e2e-backup/src && echo keep-me > ~/projects/e2e-backup/a.txt && "+
@@ -312,6 +315,8 @@ func backupChecks(t *testing.T, host, cfg string) {
 	must(t, host, "agent", "cat ~/projects/e2e-backup/a.txt", "keep-me")
 	ok("restore --overwrite brought back a deleted file")
 
+	recoveryChecks(t, host, box, cfg, run)
+
 	must(t, host, "admin", "sudo stat -c '%a %U' /etc/keelbox/backup/s3.credentials /etc/keelbox/backup/restic.password", "600 root")
 	if out, err := sshRun(t, host, "agent", nil, "cat /etc/keelbox/backup/s3.credentials"); err == nil {
 		t.Errorf("the agent can read the bucket credentials:\n%s", out)
@@ -331,6 +336,102 @@ func backupChecks(t *testing.T, host, cfg string) {
 		ok("doctor reports the last successful backup")
 	}
 	must(t, host, "admin", "systemctl is-active keelbox-backup.timer", "active")
+}
+
+// recoveryChecks (ADR 0108): a box with no status file finds the existing
+// S3 repository and backs up; another box's snapshot in the same
+// repository, overwritten in MinIO, does not stop backups or a named
+// restore; retention, --list and the latest restore fail with the fix,
+// doctor warns, and the fix removes only that file.
+func recoveryChecks(t *testing.T, host, box, cfg string, run func(...string) string) {
+	t.Helper()
+	ok := func(format string, args ...any) { logf(t, "PASS "+format, args...) }
+	bad := false // a fails check below did not hold
+	fails := func(want string, args ...string) string {
+		t.Helper()
+		out, err := kb(t, args...)
+		if err == nil || !strings.Contains(out, want) {
+			bad = true
+			t.Errorf("keelbox %s: want a failure saying %q: %v\n%s", strings.Join(args, " "), want, err, out)
+		}
+		return out
+	}
+
+	must(t, host, "admin", "sudo rm /var/lib/keelbox/backup/status.json")
+	if out := run("backup", cfg); strings.Contains(out, "initialised") || !strings.Contains(out, "backed up /home/agent") {
+		t.Errorf("backup with no status file:\n%s", out)
+	} else {
+		ok("with status.json deleted, backup finds the existing S3 repository and backs up")
+	}
+
+	restic := "sudo env -i PATH=/usr/bin:/bin RESTIC_REPOSITORY=s3:http://127.0.0.1:9000/keelbox-e2e/" + box +
+		" RESTIC_PASSWORD_FILE=/etc/keelbox/backup/restic.password AWS_SHARED_CREDENTIALS_FILE=/etc/keelbox/backup/s3.credentials" +
+		" AWS_PROFILE=default RESTIC_CACHE_DIR=/var/cache/keelbox/restic /usr/local/bin/restic"
+	// --no-cache: as another box made it, this box's restic cache does not
+	// hold the file, and reads the damaged copy from the bucket.
+	out := must(t, host, "admin", restic+" backup --json --no-cache --host e2e-other --tag keelbox --tag keelbox-path=/home/agent --stdin-filename home-agent.tar --stdin-from-command -- echo other")
+	m := regexp.MustCompile(`"snapshot_id":"([0-9a-f]{64})"`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no snapshot ID from restic:\n%s", out)
+	}
+	broken := m[1]
+	must(t, host, "admin", "echo damaged | sudo curl -fsS -K /root/kb-e2e-curl.cfg -X PUT --data-binary @- http://127.0.0.1:9000/keelbox-e2e/"+box+"/snapshots/"+broken)
+	fix := "keelbox backup " + box + " --remove-unreadable " + broken[:8]
+	logf(t, "another box's snapshot %s overwritten in MinIO", broken[:8])
+
+	out = fails("the snapshots are saved, but applying the retention policy failed", "backup", cfg)
+	if !strings.HasSuffix(strings.TrimSpace(out), fix) {
+		bad = true
+		t.Errorf("backup's error does not end with %q:\n%s", fix, out)
+	}
+	m = regexp.MustCompile(`backed up /home/agent as agent: snapshot ([0-9a-f]{8})`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("the backup did not land:\n%s", out)
+	}
+	mine := m[1]
+	if !bad {
+		ok("backup lands with an unreadable snapshot (%s), and retention fails with: %s", mine, fix)
+	}
+	if out, err := kb(t, "doctor", cfg); err != nil || !strings.Contains(out, "snapshots are saved, but the retention policy") || !strings.Contains(out, fix) || !strings.Contains(out, "last successful backup") {
+		t.Errorf("doctor with retention failing: %v\n%s", err, out)
+	} else {
+		ok("doctor: the backup counts, and retention warns with the fix")
+	}
+	bad = false
+	fails(fix, "backup", "--list", cfg)
+	fails(fix, "restore", cfg)
+	fails(fix, "restore", broken[:8], cfg)
+	if !bad {
+		ok("--list, the latest restore and a restore of the unreadable snapshot fail with the fix")
+	}
+	out = run("restore", mine, "--target", "/home/agent/e2e-named-restore", cfg)
+	if !strings.Contains(out, "from snapshot "+mine) || !strings.Contains(out, "into /home/agent/e2e-named-restore") {
+		t.Errorf("named restore:\n%s", out)
+	} else {
+		ok("a named restore works while another snapshot is unreadable")
+	}
+	bad = false
+	fails("restic reads snapshot "+mine, "backup", "--remove-unreadable", mine, cfg)
+	if out := run("backup", "--remove-unreadable", broken[:8], cfg); !strings.Contains(out, "removed unreadable snapshot "+broken[:8]) {
+		bad = true
+		t.Errorf("--remove-unreadable:\n%s", out)
+	}
+	if out := must(t, host, "admin", restic+" list snapshots"); strings.Contains(out, broken) {
+		bad = true
+		t.Errorf("the unreadable snapshot is still in the repository:\n%s", out)
+	}
+	if !bad {
+		ok("--remove-unreadable refuses a readable snapshot and removes the unreadable one")
+	}
+	run("backup", cfg)
+	if out := run("backup", "--list", cfg); !strings.Contains(out, "/home/agent") {
+		t.Errorf("--list after the fix:\n%s", out)
+	}
+	if out, _ := kb(t, "doctor", cfg); strings.Contains(out, "retention policy") {
+		t.Errorf("doctor still warns about retention after the fix:\n%s", out)
+	} else {
+		ok("after the fix, backup, retention and --list work again")
+	}
 }
 
 // sshInput runs remote with input on its stdin, so secrets stay out of

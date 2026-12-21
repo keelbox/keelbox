@@ -196,6 +196,18 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	default:
 		out = append(out, ok(mod, "last-backup", fmt.Sprintf("last successful backup %s ago", time.Since(st.LastSuccess).Round(time.Minute))))
 	}
+	// Snapshots that land while retention fails are still backups, so this
+	// is a warning of its own: old snapshots stay and the bucket grows.
+	// last_retention is new in 2026.12.1: unset, it says nothing of
+	// earlier runs. A retention error from before a failed backup is
+	// stale; last-backup reports that failure.
+	if found && st.RetentionError != "" && st.Error == "" {
+		last := ""
+		if !st.LastRetention.IsZero() {
+			last = fmt.Sprintf(" (it last succeeded %s ago)", time.Since(st.LastRetention).Round(time.Minute))
+		}
+		out = append(out, warn(mod, "retention", "snapshots are saved, but the retention policy failed"+last+", so old snapshots stay: "+st.RetentionError))
+	}
 	return out
 }
 
@@ -207,6 +219,8 @@ func BackupSummary(e *engine.Env) string {
 		return "no successful backup yet"
 	case st.Error != "":
 		return fmt.Sprintf("last success %s ago; latest attempt failed", time.Since(st.LastSuccess).Round(time.Minute))
+	case st.RetentionError != "":
+		return fmt.Sprintf("last success %s ago; retention policy failed", time.Since(st.LastSuccess).Round(time.Minute))
 	}
 	return fmt.Sprintf("last success %s ago", time.Since(st.LastSuccess).Round(time.Minute))
 }

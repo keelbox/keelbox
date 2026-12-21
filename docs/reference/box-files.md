@@ -34,7 +34,7 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/etc/keelbox/outside-addresses` | 0644 root | Addresses the box's sshd is reached at from outside that none of its interfaces carries (a cloud's public address, a forwarded port), one `ADDRESS:PORT` or `[IPV6]:PORT` a line. apply adds those keelbox commands report, keeping the 16 newest. You may edit it: remove an address the box is no longer reached at, or add one, then run `keelbox apply`. |
 | `/etc/keelbox/backup/` | 0700 root | `s3.credentials` and `restic.password`, 0600 copies of `backup.credentials_file` and `backup.password_file`. |
 | `/var/lib/keelbox/public-ssh.json` | 0644 root | Whether public SSH is open or closed, why, and the tailnet proof. Your computer reads it to set the cloud firewall's SSH rule. |
-| `/var/lib/keelbox/backup/status.json` | 0600 root, dir 0700 | The last backup attempt and success, for `doctor` and `status`. |
+| `/var/lib/keelbox/backup/status.json` | 0600 root, dir 0700 | The last backup attempt and success, and the last retention run and its error, for `doctor` and `status`. |
 | `/var/cache/keelbox/restic/` | 0700 root | restic's cache. Deleting it only slows the next run. |
 | `/var/lib/keelbox/restore/` | root | The default restore target for paths outside the agent's and admin's homes. |
 | `/run/keelbox.lock` | 0600 root | Held exclusively by `apply`. Unattended runs hold it shared and skip while an apply holds it. |

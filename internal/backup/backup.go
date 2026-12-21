@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,12 +149,19 @@ func ReaderCommand(s Source, exclude []string) []string {
 // Status is the last run, kept root-only for doctor and status.
 type Status struct {
 	LastAttempt time.Time `json:"last_attempt"`
+	// LastSuccess is the last run that saved a snapshot of every path,
+	// whether or not the retention policy then ran.
 	LastSuccess time.Time `json:"last_success,omitempty"`
 	// Repository is the repository known to exist, so later runs skip
 	// the init attempt.
 	Repository string   `json:"repository,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	Snapshots  []string `json:"snapshots,omitempty"`
+	// LastRetention is the last run whose retention policy (forget and
+	// prune) succeeded; RetentionError is why the latest one failed after
+	// the snapshots were saved (docs/adr/0108-unreadable-snapshots.md).
+	LastRetention  time.Time `json:"last_retention,omitempty"`
+	RetentionError string    `json:"retention_error,omitempty"`
 }
 
 // ReadStatus reads the status file.
@@ -179,10 +188,20 @@ func exitCode(err error) int {
 	return -1
 }
 
-// ensureRepo initialises the repository the first time. It tries init
-// rather than probing: on a missing bucket restic's probes retry for about
-// 15 minutes, while init creates the bucket, and on an existing repository
-// fails at once with "config file already exists".
+// ensureRepo initialises the repository unless a run has seen it. It tries
+// init before probing: on a missing bucket restic's probes retry for about
+// 15 minutes, while init creates the bucket. When init fails, restic cat
+// config says whether a repository is there after all. init's own message
+// for an existing repository differs by backend ("config file already
+// exists" on local, sftp and rest; "repository master key and config
+// already ..." from repository.Init on S3), so keelbox reads cat config's
+// exit code instead.
+//
+// cat config goes through restic's retry backend, which keeps trying an
+// error it does not know to be permanent (a wrong key, a mistyped endpoint,
+// a bucket the key cannot create) for 15 minutes. So it runs under
+// ProbeTimeout, and when that runs out init's error stands. --no-lock: a
+// lock another box holds must not turn the answer into an error.
 func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string) error {
 	repo := e.Cfg.Backup.Repository
 	if known == repo {
@@ -193,11 +212,88 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 		fmt.Fprintf(out, "initialised the restic repository %s\n", repo)
 		return nil
 	}
-	var ee *system.ExitError
-	if errors.As(err, &ee) && strings.Contains(ee.Result.Stderr, "config file already exists") {
+	probe := restic(e, "cat", "config", "--no-lock")
+	probe.Timeout = ProbeTimeout
+	_, cerr := e.X.Run(ctx, probe)
+	switch {
+	case cerr == nil:
 		return nil
+	case exitCode(cerr) == 12:
+		return wrongPassword(e)
 	}
 	return fmt.Errorf("open or initialise the repository %s: %w", repo, err)
+}
+
+// wrongPassword is restic's exit 12, with the fix.
+func wrongPassword(e *engine.Env) error {
+	return fmt.Errorf("the repository %s exists, but its password is not the one in backup.password_file; put the repository's password there and run keelbox apply %s", e.Cfg.Backup.Repository, e.Cfg.Box)
+}
+
+// ProbeTimeout bounds restic cat config after a failed init.
+const ProbeTimeout = 90 * time.Second
+
+// loadErrRe finds a snapshot restic could not load, and why, in one line
+// of its error. From restic 0.20 snapshots and forget stop at such a file;
+// prune always did.
+var loadErrRe = regexp.MustCompile(`failed to load snapshot ([0-9a-f]{8,64}): (.*)`)
+
+// damagedRe matches, at the start of the cause, restic 0.20.0's errors for
+// a snapshot file whose contents are wrong: they still do not hash to the
+// file's name after a second download (LoadRaw), they fail
+// authentication, or they are shorter than any ciphertext. A file that
+// could not be fetched (AccessDenied, an archived object, a server error)
+// is not damaged: it reads again once that is fixed, so keelbox never
+// offers to remove it.
+var damagedRe = regexp.MustCompile(`^(LoadRaw\(<snapshot/[0-9a-f]+>\): invalid data returned|ciphertext verification failed|invalid data in snapshot file, too short)`)
+
+// resticLines splits restic's error output into lines, decoding the JSON
+// form (snapshots --json), whose message is one string with its newlines
+// escaped.
+func resticLines(text string) []string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		if i := strings.Index(l, `{"message_type":`); i >= 0 {
+			var m struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(l[i:]), &m) == nil {
+				out = append(out, strings.Split(m.Message, "\n")...)
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// unreadable returns the ID of the snapshot restic stopped at because the
+// file is damaged, or "".
+func unreadable(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	var ee *system.ExitError
+	if errors.As(err, &ee) {
+		text = ee.Result.Stderr
+	}
+	for _, l := range resticLines(text) {
+		if m := loadErrRe.FindStringSubmatch(l); m != nil && damagedRe.MatchString(m[2]) {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// explain wraps a restic error, and when restic stopped at a damaged
+// snapshot file, ends with the command that removes it.
+func explain(e *engine.Env, what string, err error) error {
+	id := unreadable(err)
+	if id == "" {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return fmt.Errorf("%s: %w. restic cannot read snapshot %s, so it stops there; remove it: keelbox backup %s --remove-unreadable %s",
+		what, err, id, e.Cfg.Box, id)
 }
 
 type summary struct {
@@ -220,15 +316,24 @@ func parseSummary(out string) (summary, bool) {
 }
 
 // Run backs up every source, then applies the retention policy and prunes.
-// The status file records the outcome either way.
+// The status file records the outcome either way. A run that saved every
+// path's snapshot counts as a success even when the retention policy then
+// fails: the status keeps that failure apart, and Run still returns it.
 func Run(ctx context.Context, e *engine.Env, out io.Writer) error {
 	prev, _ := ReadStatus(e)
-	st := Status{LastAttempt: time.Now().UTC(), LastSuccess: prev.LastSuccess, Repository: prev.Repository}
-	err := run(ctx, e, out, &st)
+	st := Status{LastAttempt: time.Now().UTC(), LastSuccess: prev.LastSuccess, Repository: prev.Repository,
+		LastRetention: prev.LastRetention, RetentionError: prev.RetentionError}
+	err := backUp(ctx, e, out, &st)
 	if err != nil {
 		st.Error = err.Error()
 	} else {
 		st.LastSuccess = st.LastAttempt
+		if err = retain(ctx, e, out); err != nil {
+			st.RetentionError = err.Error()
+			err = fmt.Errorf("the snapshots are saved, but %w", err)
+		} else {
+			st.LastRetention, st.RetentionError = st.LastAttempt, ""
+		}
 	}
 	if werr := writeStatus(e, st); werr != nil && err == nil {
 		err = werr
@@ -236,7 +341,7 @@ func Run(ctx context.Context, e *engine.Env, out io.Writer) error {
 	return err
 }
 
-func run(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error {
+func backUp(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error {
 	if err := ensureRepo(ctx, e, out, st.Repository); err != nil {
 		st.Repository = ""
 		return err
@@ -246,11 +351,16 @@ func run(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error {
 		if err := checkSource(e, s); err != nil {
 			return err
 		}
-		args := []string{"backup", "--json", "--host", e.Cfg.Box, "--tag", Tag, "--tag", PathTag + s.Path,
+		// --force: no parent snapshot. A stream from tar is read whole
+		// either way, and finding the parent loads every snapshot in the
+		// repository, so one restic cannot read would stop the backup.
+		args := []string{"backup", "--json", "--force", "--host", e.Cfg.Box, "--tag", Tag, "--tag", PathTag + s.Path,
 			"--stdin-filename", strings.TrimPrefix(s.File(), "/"), "--stdin-from-command", "--"}
 		args = append(args, ReaderCommand(s, e.Cfg.BackupExclude())...)
 		r, err := e.X.Run(ctx, restic(e, args...))
 		if err != nil {
+			// Not explained: backup loads no snapshot, and its error can
+			// carry what the account's tar wrote.
 			return fmt.Errorf("back up %s: %w", s.Path, err)
 		}
 		sum, _ := parseSummary(r.Stdout)
@@ -258,6 +368,11 @@ func run(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error {
 		fmt.Fprintf(out, "backed up %s as %s: snapshot %s, %s read, %s new in the repository\n",
 			s.Path, s.Account, short(sum.SnapshotID), size(sum.TotalBytes), size(sum.DataAdded))
 	}
+	return nil
+}
+
+// retain applies the retention policy and prunes.
+func retain(ctx context.Context, e *engine.Env, out io.Writer) error {
 	d, w, m := e.Cfg.KeepPolicy()
 	args := []string{"forget", "--quiet", "--host", e.Cfg.Box, "--tag", Tag, "--group-by", "host,tags", "--prune"}
 	for _, k := range []struct {
@@ -269,7 +384,7 @@ func run(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error {
 		}
 	}
 	if _, err := e.X.Run(ctx, restic(e, args...)); err != nil {
-		return fmt.Errorf("apply the retention policy: %w", err)
+		return explain(e, "applying the retention policy failed", err)
 	}
 	fmt.Fprintf(out, "kept %d daily, %d weekly and %d monthly snapshots per path; pruned the rest\n", d, w, m)
 	return nil
@@ -290,11 +405,12 @@ func checkSource(e *engine.Env, s Source) error {
 
 // Snapshot is one restic snapshot keelbox made.
 type Snapshot struct {
-	ID      string    `json:"id"`
-	ShortID string    `json:"short_id"`
-	Time    time.Time `json:"time"`
-	Tags    []string  `json:"tags"`
-	Summary *struct {
+	ID       string    `json:"id"`
+	ShortID  string    `json:"short_id"`
+	Time     time.Time `json:"time"`
+	Hostname string    `json:"hostname"`
+	Tags     []string  `json:"tags"`
+	Summary  *struct {
 		TotalBytes int64 `json:"total_bytes_processed"`
 	} `json:"summary"`
 }
@@ -309,14 +425,13 @@ func (s Snapshot) Path() string {
 	return ""
 }
 
-// Snapshots lists this box's snapshots, oldest first.
+// Snapshots lists this box's snapshots, oldest first. restic loads every
+// snapshot in the repository to filter them, so one it cannot read, of
+// any box, fails the list.
 func Snapshots(ctx context.Context, e *engine.Env) ([]Snapshot, error) {
 	r, err := e.X.Run(ctx, restic(e, "snapshots", "--json", "--host", e.Cfg.Box, "--tag", Tag))
 	if err != nil {
-		if exitCode(err) == 10 {
-			return nil, errors.New("the repository does not exist yet: run keelbox backup first")
-		}
-		return nil, err
+		return nil, snapshotsError(e, "list the snapshots", err)
 	}
 	var ss []Snapshot
 	if err := json.Unmarshal([]byte(r.Stdout), &ss); err != nil {
@@ -324,6 +439,141 @@ func Snapshots(ctx context.Context, e *engine.Env) ([]Snapshot, error) {
 	}
 	sort.Slice(ss, func(i, j int) bool { return ss[i].Time.Before(ss[j].Time) })
 	return ss, nil
+}
+
+func snapshotsError(e *engine.Env, what string, err error) error {
+	if exitCode(err) == 10 {
+		return fmt.Errorf("the repository does not exist yet: run keelbox backup %s first", e.Cfg.Box)
+	}
+	return explain(e, what, err)
+}
+
+// snapshotIDs lists the IDs of every snapshot file in the repository
+// without reading one.
+func snapshotIDs(ctx context.Context, e *engine.Env) ([]string, error) {
+	r, err := e.X.Run(ctx, restic(e, "list", "snapshots"))
+	if err != nil {
+		return nil, snapshotsError(e, "list the snapshot files", err)
+	}
+	return strings.Fields(r.Stdout), nil
+}
+
+// resolve finds the one snapshot ID that starts with want. again is the
+// command to run with a longer prefix.
+func resolve(e *engine.Env, ids []string, want string, again func(id string) string) (string, error) {
+	var match []string
+	for _, id := range ids {
+		if strings.HasPrefix(id, want) {
+			match = append(match, id)
+		}
+	}
+	switch len(match) {
+	case 0:
+		return "", fmt.Errorf("no snapshot %s in the repository; list this box's: keelbox backup %s --list", want, e.Cfg.Box)
+	case 1:
+		return match[0], nil
+	}
+	var longer []string
+	for _, id := range match {
+		longer = append(longer, id[:min(12, len(id))])
+	}
+	return "", fmt.Errorf("%d snapshots start with %s (%s); name one by 12 or more characters, as in: %s",
+		len(match), want, strings.Join(longer, ", "), again(longer[0]))
+}
+
+// snapshot loads one snapshot by ID or prefix, reading no other: a named
+// restore works while another snapshot is unreadable. It must be this
+// box's.
+func snapshot(ctx context.Context, e *engine.Env, want string) (Snapshot, error) {
+	ids, err := snapshotIDs(ctx, e)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	id, err := resolve(e, ids, want, func(id string) string { return "keelbox restore " + id + " " + e.Cfg.Box })
+	if err != nil {
+		return Snapshot{}, err
+	}
+	r, err := e.X.Run(ctx, restic(e, "snapshots", "--json", id))
+	if err != nil {
+		return Snapshot{}, explain(e, "read snapshot "+short(id), err)
+	}
+	var ss []Snapshot
+	if err := json.Unmarshal([]byte(r.Stdout), &ss); err != nil {
+		return Snapshot{}, fmt.Errorf("read restic's answer for snapshot %s: %w", short(id), err)
+	}
+	if len(ss) != 1 {
+		return Snapshot{}, fmt.Errorf("restic gave %d snapshots for ID %s, where one was asked for; list this box's: keelbox backup %s --list", len(ss), short(id), e.Cfg.Box)
+	}
+	s := ss[0]
+	if s.Hostname != e.Cfg.Box || !slices.Contains(s.Tags, Tag) {
+		return Snapshot{}, fmt.Errorf("snapshot %s is not one keelbox made of %s; list this box's: keelbox backup %s --list", short(id), e.Cfg.Box, e.Cfg.Box)
+	}
+	if s.Path() == "" {
+		return Snapshot{}, fmt.Errorf("snapshot %s has no keelbox path tag; list this box's: keelbox backup %s --list", short(id), e.Cfg.Box)
+	}
+	return s, nil
+}
+
+// RemoveUnreadable deletes a damaged snapshot file, with restic repair
+// snapshots --forget. It refuses a snapshot restic reads (the retention
+// policy decides how long those stay), and one restic could not fetch for
+// another reason, such as access or a server error, which would read again
+// once that is fixed. The file may be another box's, where boxes share a
+// repository; it is unreadable to all.
+func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Writer) error {
+	again := func(id string) string { return "keelbox backup " + e.Cfg.Box + " --remove-unreadable " + id }
+	locked := func(what string, err error) error {
+		if exitCode(err) == 11 {
+			return fmt.Errorf("%s: another restic run holds the repository's lock, such as the scheduled backup; run this again once it ends: %s", what, again(want))
+		}
+		return nil
+	}
+	ids, err := snapshotIDs(ctx, e)
+	switch {
+	case err == nil:
+	case exitCode(err) == 11:
+		return locked("list the snapshot files", err)
+	case exitCode(err) == 12:
+		return wrongPassword(e)
+	case !errors.As(err, new(*system.ExitError)):
+		return err // no repository yet: it says to back up first
+	default:
+		return fmt.Errorf("%w. Fix what restic reports, then run: %s", err, again(want))
+	}
+	id, err := resolve(e, ids, want, again)
+	if err != nil {
+		return err
+	}
+	r, err := e.X.Run(ctx, restic(e, "snapshots", "--json", id))
+	switch got := unreadable(err); {
+	case err == nil:
+		var ss []Snapshot
+		if json.Unmarshal([]byte(r.Stdout), &ss) == nil && len(ss) == 1 {
+			return fmt.Errorf("restic reads snapshot %s, so it is left alone: --remove-unreadable removes only a damaged snapshot file, and backup.keep decides how long the others stay. List this box's: keelbox backup %s --list", short(id), e.Cfg.Box)
+		}
+		// restic before 0.20.0 skips a snapshot file it cannot load.
+		return fmt.Errorf("restic gave no snapshot %s: restic before 0.20.0 skips a snapshot file it cannot load. Install the release's restic, then run this again: keelbox apply %s, then %s", short(id), e.Cfg.Box, again(short(id)))
+	case exitCode(err) == 11:
+		return locked("read snapshot "+short(id), err)
+	case got == "" || !strings.HasPrefix(id, got):
+		return fmt.Errorf("restic could not read snapshot %s, but not because the file is damaged, so it is left alone: %w. Fix what restic reports, such as the bucket key's access, then check: keelbox backup %s --list", short(id), err, e.Cfg.Box)
+	}
+	r, err = e.X.Run(ctx, restic(e, "repair", "snapshots", "--forget", id))
+	if err != nil {
+		if lerr := locked("remove snapshot "+short(id), err); lerr != nil {
+			return lerr
+		}
+		return fmt.Errorf("remove damaged snapshot %s: %w. Fix what restic reports, then run: %s", short(id), err, again(short(id)))
+	}
+	if ids, err = snapshotIDs(ctx, e); err != nil {
+		return fmt.Errorf("restic repair snapshots --forget ran for snapshot %s, but listing the snapshot files afterwards failed: %w. Check: keelbox backup %s --list", short(id), err, e.Cfg.Box)
+	}
+	if slices.Contains(ids, id) {
+		return fmt.Errorf("restic repair snapshots --forget left snapshot %s in the repository (it said: %s); restic before 0.20.0 cannot remove it. Install the release's restic, then run this again: keelbox apply %s, then %s",
+			short(id), strings.TrimSpace(r.Stdout), e.Cfg.Box, again(short(id)))
+	}
+	fmt.Fprintf(out, "removed unreadable snapshot %s from the repository\n", short(id))
+	return nil
 }
 
 // List prints the snapshots.
@@ -366,13 +616,21 @@ func Restore(ctx context.Context, e *engine.Env, o RestoreOptions, out io.Writer
 	if o.Target != "" && (!path.IsAbs(o.Target) || path.Clean(o.Target) != o.Target) {
 		return fmt.Errorf("--target %s: give a clean absolute path", o.Target)
 	}
-	ss, err := Snapshots(ctx, e)
-	if err != nil {
-		return err
-	}
-	chosen, err := choose(e, ss, o.Snapshot)
-	if err != nil {
-		return err
+	var chosen []Snapshot
+	if o.Snapshot == "" || o.Snapshot == "latest" {
+		ss, err := Snapshots(ctx, e)
+		if err != nil {
+			return err
+		}
+		if chosen, err = latest(e, ss); err != nil {
+			return err
+		}
+	} else {
+		s, err := snapshot(ctx, e, o.Snapshot)
+		if err != nil {
+			return err
+		}
+		chosen = []Snapshot{s}
 	}
 	agent, admin := e.AgentUser(), e.AdminUser()
 	for _, s := range chosen {
@@ -408,45 +666,27 @@ func Restore(ctx context.Context, e *engine.Env, o RestoreOptions, out io.Writer
 	return nil
 }
 
-// choose picks one snapshot by ID prefix or the latest one per path.
-func choose(e *engine.Env, ss []Snapshot, want string) ([]Snapshot, error) {
+// latest picks the latest snapshot of each configured path.
+func latest(e *engine.Env, ss []Snapshot) ([]Snapshot, error) {
 	if len(ss) == 0 {
-		return nil, errors.New("no snapshots yet: run keelbox backup first")
+		return nil, fmt.Errorf("no snapshots yet: run keelbox backup %s first", e.Cfg.Box)
 	}
-	latest := map[string]Snapshot{}
+	last := map[string]Snapshot{}
 	for _, s := range ss {
 		if s.Path() != "" {
-			latest[s.Path()] = s // ss is oldest first
+			last[s.Path()] = s // ss is oldest first
 		}
 	}
-	switch want {
-	case "", "latest":
-		var out []Snapshot
-		for _, src := range Sources(e) {
-			if s, ok := latest[src.Path]; ok {
-				out = append(out, s)
-			}
-		}
-		if len(out) == 0 {
-			return nil, errors.New("no snapshot of the configured backup paths; name one from keelbox backup --list")
-		}
-		return out, nil
-	}
-	var match []Snapshot
-	for _, s := range ss {
-		if strings.HasPrefix(s.ID, want) {
-			match = append(match, s)
+	var out []Snapshot
+	for _, src := range Sources(e) {
+		if s, ok := last[src.Path]; ok {
+			out = append(out, s)
 		}
 	}
-	switch {
-	case len(match) == 0:
-		return nil, fmt.Errorf("no snapshot %s of this box (keelbox backup --list)", want)
-	case len(match) > 1:
-		return nil, fmt.Errorf("snapshot %s is ambiguous; give more of its ID", want)
-	case match[0].Path() == "":
-		return nil, fmt.Errorf("snapshot %s has no keelbox path tag", want)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no snapshot of the configured backup paths; name one from keelbox backup %s --list", e.Cfg.Box)
 	}
-	return match, nil
+	return out, nil
 }
 
 // prepareTarget makes the target directory as account. Without overwrite it

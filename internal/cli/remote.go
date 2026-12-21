@@ -106,6 +106,9 @@ func remoteExtra(o options) []string {
 	if o.target != "" {
 		extra = append(extra, "--target", o.target)
 	}
+	if o.removeUnreadable != "" {
+		extra = append(extra, "--remove-unreadable", o.removeUnreadable)
+	}
 	if o.snapshot != "" {
 		extra = append(extra, o.snapshot)
 	}

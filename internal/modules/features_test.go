@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -362,11 +363,35 @@ func TestBackupSecretOutsideRootOnlyDirIsRefused(t *testing.T) {
 	}
 }
 
-// resticSim answers restic like a repository with the given snapshots.
+// resticSim answers restic 0.20 like an S3 repository with the given
+// snapshots. Snapshots in unreadable are files restic cannot load: like
+// restic, every command that loads all snapshots stops at one.
 type resticSim struct {
-	snapshots []backup.Snapshot
-	calls     []system.Cmd
-	exists    bool
+	snapshots  []backup.Snapshot
+	unreadable []string // damaged files
+	denied     []string // files the bucket key may not read
+	calls      []system.Cmd
+	exists     bool
+	password   bool // the password file does not open the repository
+}
+
+func resticFail(c system.Cmd, code int, stderr string) (system.Result, error) {
+	rr := system.Result{ExitCode: code, Stderr: stderr}
+	return rr, &system.ExitError{Cmd: c, Result: rr}
+}
+
+// loadErr is restic 0.20.0's error for a snapshot file it cannot load:
+// damaged, or one the bucket refuses to hand over.
+func (r *resticSim) loadErr(id string) string {
+	if slices.Contains(r.denied, id) {
+		return "failed to load snapshot " + id[:8] + ": client.GetObject: Access Denied.\n"
+	}
+	return "failed to load snapshot " + id[:8] + ": LoadRaw(<snapshot/" + id[:10] + ">): invalid data returned\n"
+}
+
+// bad is every snapshot file restic cannot load.
+func (r *resticSim) bad() []string {
+	return append(append([]string(nil), r.unreadable...), r.denied...)
 }
 
 func (r *resticSim) run(c system.Cmd) (system.Result, error) {
@@ -374,24 +399,66 @@ func (r *resticSim) run(c system.Cmd) (system.Result, error) {
 	if c.Name == "/bin/bash" {
 		return res("")
 	}
-	switch c.Args[0] {
-	case "cat":
-		if !r.exists {
-			rr := system.Result{ExitCode: 10}
-			return rr, &system.ExitError{Cmd: c, Result: rr}
+	if !r.exists && c.Args[0] != "init" {
+		return resticFail(c, 10, "Fatal: repository does not exist: unable to open config file: Stat: The specified key does not exist.\n")
+	}
+	if r.password && c.Args[0] != "init" {
+		return resticFail(c, 12, "Fatal: wrong password or no key found\n")
+	}
+	var named []string // snapshot IDs given as arguments
+	for _, a := range c.Args[1:] {
+		if len(a) == 64 && strings.Trim(a, "0123456789abcdef") == "" {
+			named = append(named, a)
 		}
+	}
+	switch c.Args[0] {
 	case "init":
 		if r.exists {
-			rr := system.Result{ExitCode: 1, Stderr: "Fatal: create repository at s3:x failed: config file already exists\n"}
-			return rr, &system.ExitError{Cmd: c, Result: rr}
+			return resticFail(c, 1, "Fatal: Fatal: create key in repository at s3:https://s3.example.com/bucket/testbox failed: repository master key and config already initialized\n")
 		}
 		r.exists = true
 	case "backup":
+		// Without --force restic looks for a parent, loading every snapshot.
+		if len(r.bad()) > 0 && !slices.Contains(c.Args, "--force") {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"Error loading snapshot `+r.bad()[0][:8]+`: `+strings.TrimSpace(r.loadErr(r.bad()[0]))+`"}`+"\n")
+		}
 		id := strings.Repeat("ab", 32)
 		return res(`{"message_type":"status"}` + "\n" + `{"message_type":"summary","snapshot_id":"` + id + `","total_bytes_processed":2048,"data_added":1024}` + "\n")
+	case "list":
+		var ids []string
+		for _, sn := range r.snapshots {
+			ids = append(ids, sn.ID)
+		}
+		return res(strings.Join(append(ids, r.bad()...), "\n") + "\n")
 	case "snapshots":
-		b, _ := json.Marshal(r.snapshots)
+		if len(named) == 0 && len(r.bad()) > 0 {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(r.loadErr(r.bad()[0]))+`"}`+"\n")
+		}
+		var out []backup.Snapshot
+		for _, sn := range r.snapshots {
+			if len(named) == 0 || slices.Contains(named, sn.ID) {
+				out = append(out, sn)
+			}
+		}
+		for _, id := range named {
+			if slices.Contains(r.bad(), id) {
+				return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(r.loadErr(id))+`"}`+"\n")
+			}
+		}
+		b, _ := json.Marshal(out)
 		return res(string(b))
+	case "forget":
+		if len(r.bad()) > 0 {
+			return resticFail(c, 1, r.loadErr(r.bad()[0]))
+		}
+	case "repair":
+		// Like restic, it deletes a file it cannot load for any reason.
+		if len(named) == 1 && slices.Contains(r.bad(), named[0]) && slices.Contains(c.Args, "--forget") {
+			gone := func(id string) bool { return id == named[0] }
+			r.unreadable, r.denied = slices.DeleteFunc(r.unreadable, gone), slices.DeleteFunc(r.denied, gone)
+			return res("removed unreadable snapshot " + named[0] + "\n\nmodified 1 snapshots\n")
+		}
+		return res("\nno snapshots were modified\n")
 	}
 	return res("")
 }
@@ -455,6 +522,319 @@ func TestBackupReadsEachPathAsItsOwner(t *testing.T) {
 	r.calls = nil
 	if err := backup.Run(context.Background(), e, &out); err != nil {
 		t.Fatalf("init on an existing repository: %v", err)
+	}
+}
+
+// On S3, restic init on an existing repository fails with "repository
+// master key and config already initialized", not the "config file
+// already exists" of the local, sftp and rest backends. A box that has no
+// status file (a new box restoring, or the file lost) must still back up.
+func TestBackupFindsAnExistingS3RepositoryWithoutAStatusFile(t *testing.T) {
+	s, e := backupSim(t, "")
+	r := &resticSim{exists: true}
+	s.restic = r.run
+	ctx := context.Background()
+	var out strings.Builder
+	if err := backup.Run(ctx, e, &out); err != nil {
+		t.Fatalf("backup to an existing S3 repository with no status file: %v", err)
+	}
+	if r.calls[0].Args[0] != "init" || strings.Join(r.calls[1].Args, " ") != "cat config --no-lock" {
+		t.Errorf("want init, then cat config --no-lock: %v", r.calls[:2])
+	}
+	// restic's retry backend would keep cat config going for 15 minutes on
+	// an error it does not know (a wrong key, a mistyped endpoint).
+	if r.calls[1].Timeout != backup.ProbeTimeout || backup.ProbeTimeout > 2*time.Minute {
+		t.Errorf("cat config runs without a short deadline: %v", r.calls[1].Timeout)
+	}
+	if st, _ := backup.ReadStatus(e); st.Repository == "" || st.Error != "" || st.LastSuccess.IsZero() {
+		t.Errorf("status: %+v", st)
+	}
+
+	// The repository is there, but the password is not its own.
+	delete(s.Files, backup.StatusPath)
+	r.password = true
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.HasSuffix(err.Error(), "put the repository's password there and run keelbox apply testbox") {
+		t.Errorf("wrong password: %v", err)
+	}
+	if st, _ := backup.ReadStatus(e); st.Repository != "" || st.Error == "" {
+		t.Errorf("status after a wrong password: %+v", st)
+	}
+
+	// init fails, and cat config finds no repository either: init's error.
+	r.password, r.exists = false, false
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "init" {
+			r.calls = append(r.calls, c)
+			return resticFail(c, 1, "Fatal: create repository at s3:x failed: client.BucketExists: Access Denied.\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.Run(ctx, e, &out); err == nil || !strings.Contains(err.Error(), "Access Denied") {
+		t.Errorf("init refused: %v", err)
+	}
+
+	// init fails at once (a wrong key), and cat config, retrying, runs out
+	// its deadline: init's error stands.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		switch c.Args[0] {
+		case "init":
+			return resticFail(c, 1, "Fatal: Fatal: create repository at s3:x failed: client.BucketExists: The request signature we calculated does not match the signature you provided.\n")
+		case "cat":
+			return resticFail(c, -1, "Stat(<config/>) returned error, retrying after 1.1s: Stat: The request signature we calculated does not match\nkeelbox: stopped after 1m30s")
+		}
+		return r.run(c)
+	}
+	if err := backup.Run(ctx, e, &out); err == nil || !strings.Contains(err.Error(), "init --quiet: exit 1") || !strings.Contains(err.Error(), "signature we calculated") {
+		t.Errorf("init with a wrong key, cat config out of time: %v", err)
+	}
+}
+
+// From restic 0.20, snapshots and forget stop at a snapshot file restic
+// cannot load, of any box in the repository. Backups still land, a named
+// restore still works, and every error ends with the command that removes
+// the file (docs/adr/0108-unreadable-snapshots.md).
+func TestUnreadableSnapshot(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	other := backup.Snapshot{ID: strings.Repeat("ef", 32), Time: time.Now(), Hostname: "otherbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	broken := strings.Repeat("12", 32)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine, other}, unreadable: []string{broken}}
+	s.restic = r.run
+	ctx := context.Background()
+	fix := "keelbox backup testbox --remove-unreadable 12121212"
+	var out strings.Builder
+
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.HasSuffix(err.Error(), fix) || !strings.HasPrefix(err.Error(), "the snapshots are saved, but applying the retention policy failed") {
+		t.Fatalf("backup with an unreadable snapshot: %v", err)
+	}
+	st, _ := backup.ReadStatus(e)
+	if st.LastSuccess.IsZero() || st.Error != "" || !strings.HasSuffix(st.RetentionError, fix) || !st.LastRetention.IsZero() {
+		t.Errorf("status: %+v", st)
+	}
+	finding := func(check string) engine.Finding {
+		for _, f := range engine.Doctor(ctx, e, All()) {
+			if f.Module == "backup" && f.Check == check {
+				return f
+			}
+		}
+		return engine.Finding{}
+	}
+	if f := finding("last-backup"); f.Level != engine.LevelOK {
+		t.Errorf("last-backup with the snapshots saved: %+v", f)
+	}
+	if f := finding("retention"); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "retention policy failed, so old snapshots stay") || !strings.HasSuffix(f.Detail, fix) {
+		t.Errorf("retention finding: %+v", f)
+	}
+	if got := BackupSummary(e); !strings.Contains(got, "retention policy failed") {
+		t.Errorf("status line: %s", got)
+	}
+
+	if err := backup.List(ctx, e, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("--list: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{}, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restore of the latest: %v", err)
+	}
+	r.calls = nil
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "cdcdcdcd"}, &out); err != nil {
+		t.Fatalf("a named restore while another snapshot is unreadable: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "snapshots" && !slices.Contains(c.Args, mine.ID) {
+			t.Errorf("a named restore loaded more than its snapshot: %s", c)
+		}
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "efefefef"}, &out); err == nil || !strings.Contains(err.Error(), "not one keelbox made of testbox") {
+		t.Errorf("another box's snapshot restored: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "12121212"}, &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restore of the unreadable snapshot: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "99999999"}, &out); err == nil || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("an unknown snapshot: %v", err)
+	}
+
+	// The fix: a readable snapshot is refused; the unreadable one goes.
+	if err := backup.RemoveUnreadable(ctx, e, "cdcdcdcd", &out); err == nil || !strings.Contains(err.Error(), "restic reads snapshot cdcdcdcd") {
+		t.Errorf("--remove-unreadable of a readable snapshot: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" && slices.Contains(c.Args, mine.ID) {
+			t.Errorf("repair run on a readable snapshot: %s", c)
+		}
+	}
+	out.Reset()
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err != nil || !strings.Contains(out.String(), "removed unreadable snapshot 12121212") {
+		t.Fatalf("--remove-unreadable: %v\n%s", err, out.String())
+	}
+	if len(r.unreadable) != 0 {
+		t.Errorf("still unreadable: %v", r.unreadable)
+	}
+	if err := backup.Run(ctx, e, &out); err != nil {
+		t.Fatalf("backup after the fix: %v", err)
+	}
+	if st, _ := backup.ReadStatus(e); st.RetentionError != "" || st.LastRetention.IsZero() || st.Error != "" {
+		t.Errorf("status after the fix: %+v", st)
+	}
+	if f := finding("retention"); f.Check != "" {
+		t.Errorf("retention finding after the fix: %+v", f)
+	}
+	if err := backup.List(ctx, e, &out); err != nil {
+		t.Errorf("--list after the fix: %v", err)
+	}
+}
+
+// Every way --remove-unreadable can stop ends with the command that gets
+// past it, and a retention error from before a failed backup is not shown
+// as current.
+func TestRemoveUnreadableSaysWhatToDo(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	broken := strings.Repeat("12", 32)
+	twin := "1212121299" + strings.Repeat("0", 54)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine}, unreadable: []string{broken}}
+	ctx := context.Background()
+	var out strings.Builder
+	fix := "keelbox backup testbox --remove-unreadable 12121212"
+
+	// Another run holds the lock.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			r.calls = append(r.calls, c)
+			return resticFail(c, 11, "Fatal: unable to create lock in backend: repository is already locked exclusively by PID 4242 on testbox by root\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "holds the repository's lock") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair while locked: %v", err)
+	}
+	// repair fails otherwise.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			return resticFail(c, 1, "Fatal: unable to save snapshot: connection reset\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair failed: %v", err)
+	}
+	// restic before 0.20.0: repair leaves the file.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "repair" {
+			return res("Ignoring \"12121212\": failed to load snapshot 12121212: LoadRaw(<snapshot/1212121212>): invalid data returned\n\nno snapshots were modified\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "keelbox apply testbox") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("repair left the file: %v", err)
+	}
+	// restic before 0.20.0 answers a damaged ID with [] and exit 0: not
+	// "restic reads it".
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "snapshots" && slices.Contains(c.Args, broken) {
+			return res("[]")
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || strings.Contains(err.Error(), "restic reads") || !strings.Contains(err.Error(), "keelbox apply testbox") || !strings.HasSuffix(err.Error(), fix) {
+		t.Errorf("restic 0.19.1's empty answer: %v", err)
+	}
+	// Listing the snapshot files or reading the one named fails.
+	for _, tc := range []struct {
+		name, args string
+		code       int
+		want       string
+	}{
+		{"list locked", "list snapshots", 11, fix},
+		{"read locked", "snapshots --json " + broken, 11, fix},
+		{"list, wrong password", "list snapshots", 12, "keelbox apply testbox"},
+		{"list, network", "list snapshots", 1, fix},
+	} {
+		s.restic = func(c system.Cmd) (system.Result, error) {
+			if strings.Join(c.Args, " ") == tc.args {
+				return resticFail(c, tc.code, "Fatal: boom\n")
+			}
+			return r.run(c)
+		}
+		if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// repair runs, then listing fails: say it ran and how to check.
+	lists := 0
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "list" {
+			if lists++; lists > 1 {
+				return resticFail(c, 1, "Fatal: connection reset\n")
+			}
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "ran") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("list after repair: %v", err)
+	}
+	// An ambiguous prefix names the candidates and the command.
+	r.unreadable = []string{broken, twin}
+	s.restic = r.run
+	err := backup.RemoveUnreadable(ctx, e, "12121212", &out)
+	if err == nil || !strings.Contains(err.Error(), "121212121212, 121212129900") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --remove-unreadable 121212121212") {
+		t.Errorf("ambiguous prefix: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "12121212"}, &out); err == nil || !strings.HasSuffix(err.Error(), "keelbox restore 121212121212 testbox") {
+		t.Errorf("ambiguous prefix to restore: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" && !slices.Contains(c.Args, broken) {
+			t.Errorf("repair of another file: %s", c)
+		}
+	}
+
+	// A retention error left from before a failed backup is not shown.
+	b, _ := json.Marshal(backup.Status{LastAttempt: time.Now(), LastSuccess: time.Now().Add(-time.Hour), Error: "back up /home/agent: boom", RetentionError: "old"})
+	s.Files[backup.StatusPath] = &system.FakeFile{Data: b, Mode: 0o600, Owner: "root", Group: "root"}
+	for _, f := range engine.Doctor(ctx, e, All()) {
+		if f.Module == "backup" && f.Check == "retention" {
+			t.Errorf("stale retention finding: %+v", f)
+		}
+	}
+}
+
+// A snapshot file the bucket key may not read (AccessDenied, an archived
+// object, a server error) is not damaged: it reads again once that is
+// fixed. restic's repair snapshots --forget would delete it all the same,
+// so keelbox neither suggests nor runs it.
+func TestSnapshotRefusedByTheBucketIsNotRemoved(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	denied := strings.Repeat("34", 32)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine}, denied: []string{denied}}
+	s.restic = r.run
+	ctx := context.Background()
+	var out strings.Builder
+
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.Contains(err.Error(), "Access Denied") || strings.Contains(err.Error(), "--remove-unreadable") {
+		t.Errorf("retention with a denied snapshot: %v", err)
+	}
+	if err := backup.List(ctx, e, &out); err == nil || strings.Contains(err.Error(), "--remove-unreadable") {
+		t.Errorf("--list with a denied snapshot: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "cdcdcdcd"}, &out); err != nil {
+		t.Errorf("a named restore beside a denied snapshot: %v", err)
+	}
+	err = backup.RemoveUnreadable(ctx, e, "34343434", &out)
+	if err == nil || !strings.Contains(err.Error(), "not because the file is damaged") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("--remove-unreadable of a denied snapshot: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" {
+			t.Errorf("repair run on a snapshot the bucket refused: %s", c)
+		}
+	}
+	if len(r.denied) != 1 {
+		t.Errorf("the denied snapshot was removed")
 	}
 }
 

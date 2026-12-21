@@ -66,7 +66,7 @@ var userPages = []page{
 	{path: "security-model.md", title: "Security model: what keelbox enforces and what it does not stop", words: 1000, until: "In detail"},
 	// Reference: a ceiling, so that what the help text or the schema
 	// already says is not written out again beside it.
-	{path: "reference/cli.md", title: "Commands and flags", words: 4100},
+	{path: "reference/cli.md", title: "Commands and flags", words: 4120},
 	{path: "reference/config.md", title: "Config file", words: 4700},
 	{path: "reference/services.md", title: "Known services", words: 900},
 	{path: "reference/release.md", title: "Releases and the release manifest", words: 1400},
