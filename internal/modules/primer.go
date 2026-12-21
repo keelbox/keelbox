@@ -203,8 +203,9 @@ Run heavy jobs a few at a time.
 - Hooks: Claude Code and Codex here run a hook keelbox manages, from
   ` + "`" + claudeHooksFile + "`" + ` and
   ` + "`" + CodexRequirements + "`" + `. When a session stops, fails or waits for an
-  answer, it runs ` + "`keelbox event`" + `, which notifies the human{{if .AgentText}} with your last
-  message{{end}}. It cannot be changed from your home, and your own hooks run as well.
+  answer, it runs ` + "`keelbox event`" + `, which notifies the human{{if .AgentText}} with
+  your last message{{end}}.
+  It cannot be changed from your home, and your own hooks run as well.
 {{- end}}
 {{- if .Codex}}
 - Images Codex generates are saved in ` + "`~/.codex/generated_images/`" + `. To use one,

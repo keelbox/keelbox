@@ -838,10 +838,24 @@ func TestPrimerAgentNotes(t *testing.T) {
 	if strings.Contains(p, "Hooks:") {
 		t.Error("hooks without notifications")
 	}
-	p = RenderPrimer(simEnv(t, s, testConfig(t, notifyConfig)))
-	if !strings.Contains(p, "Hooks: Claude Code and Codex here run a hook keelbox manages") || strings.Contains(p, "Previews are off") ||
-		!strings.Contains(p, "`/etc/claude-code/managed-settings.d/51-keelbox-hooks.json` and\n  `/etc/codex/requirements.toml`") {
-		t.Errorf("with notifications and previews:\n%s", p)
+	// With and without the agent's last message, the item wraps under 80
+	// columns, as the rest of the primer does.
+	for _, cfg := range []string{notifyConfig, strings.Replace(notifyConfig, "notify:\n", "notify:\n  agent_text: true\n", 1)} {
+		p = RenderPrimer(simEnv(t, s, testConfig(t, cfg)))
+		if !strings.Contains(p, "Hooks: Claude Code and Codex here run a hook keelbox manages") || strings.Contains(p, "Previews are off") ||
+			!strings.Contains(p, "`/etc/claude-code/managed-settings.d/51-keelbox-hooks.json` and\n  `/etc/codex/requirements.toml`") {
+			t.Errorf("with notifications and previews:\n%s", p)
+		}
+		_, item, _ := strings.Cut(p, "- Hooks:")
+		item, _, _ = strings.Cut(item, "\n- ")
+		for _, l := range strings.Split("- Hooks:"+item, "\n") {
+			if len(l) > 80 {
+				t.Errorf("a Hooks line of %d characters: %q", len(l), l)
+			}
+		}
+		if strings.Contains(cfg, "agent_text") != strings.Contains(item, "with\n  your last message.") {
+			t.Errorf("agent_text and the Hooks item disagree:\n%s", item)
+		}
 	}
 }
 

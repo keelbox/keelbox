@@ -69,7 +69,6 @@ func TestShots(t *testing.T) {
 	// The sign-in step's list.
 	b.Reset()
 	v := signInView{st: st}
-	v.hint(&b, "Open the link it shows in a browser on this computer, sign in, and paste any code it asks for back here.")
 	v.hint(&b, codexCodeHint)
 	v.open(&b, "Codex", "codex login")
 	b.WriteString("Successfully logged in\n")

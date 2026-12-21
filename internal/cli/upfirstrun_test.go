@@ -531,7 +531,7 @@ func TestSignInChoicesAndCtrlC(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, buf.String())
 		}
 	}
-	if strings.Contains(buf.String(), "Enter the code Codex shows") {
+	if strings.Contains(buf.String(), "Device code sign-in must be on") {
 		t.Errorf("the Codex code line without a Codex sign-in:\n%s", buf.String())
 	}
 	// codex alone, as keelbox login lab codex: Ctrl-C in its flow.
@@ -540,10 +540,11 @@ func TestSignInChoicesAndCtrlC(t *testing.T) {
 	if res.interrupted != config.AgentCodex || len(res.failed) != 0 {
 		t.Errorf("%+v\n%s", res, buf.String())
 	}
-	// Codex prints a new code each attempt: use that one.
-	if s := strings.Join(strings.Fields(buf.String()), " "); !strings.Contains(s, "Enter the code Codex shows below, from this attempt: not one from an earlier attempt") ||
-		!strings.Contains(s, "turn on device code sign-in in ChatGPT's security settings; for a workspace account, ask its admin to turn it on.") {
-		t.Errorf("no line about the newest Codex code:\n%s", buf.String())
+	// Codex's own hint alone, in order: the setting, the link and the
+	// code, and that code from this attempt.
+	s := strings.Join(strings.Fields(buf.String()), " ")
+	if !strings.Contains(s, codexCodeHint) || strings.Contains(s, signInLinkHint) {
+		t.Errorf("not Codex's hint alone:\n%s", buf.String())
 	}
 	if strings.Contains(buf.String(), "exit status") || strings.Contains(buf.String(), "context canceled") {
 		t.Errorf("raw error shown:\n%s", buf.String())
