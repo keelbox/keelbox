@@ -38,7 +38,7 @@ A third Review card lists what keelbox found in use:
 |---|---|
 | Cuts off | Services and published container ports blocked from the LAN; accounts that log in over SSH with a password; the image's default account; processes connected to a link-local address; a resolver only root would reach |
 | Replaces | Ubuntu's `docker.io`; an agent CLI the agent account already has |
-| Restarts | the system Docker daemon, and the containers that stay stopped, at the apply and at each unattended Docker update; tailscaled at each Tailscale update |
+| Restarts | the system Docker daemon, and the containers that stay stopped, at the apply and at each unattended Docker update (listed, not marked `*`); tailscaled at each Tailscale update |
 | Changes | root's SSH login, the agent's limits, doctor's scheduled check, the network limits, nightly reboots |
 | Keeps | your UFW rules, the ports you kept, the system Docker containers, your accounts |
 

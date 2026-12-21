@@ -216,6 +216,9 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 		pkgs := strings.TrimSuffix(strings.TrimPrefix(d, "remove "), " (needs --adopt)")
 		add(engine.ImpactItem{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, Hint: "runtime.docker: false leaves Docker alone",
 			Detail: pkgs + " is replaced by Docker Engine from Docker's repository" + stops + "; images and volumes are kept"})
+		if inv.Docker.Running && c.UnattendedUpgrades() {
+			add(unattendedDockerImpact(e, back, stay))
+		}
 		return append(out, dockerPorts(c, inv)...)
 	}
 	var why []string
@@ -241,12 +244,12 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 			}
 			it.Detail += sep + strings.Join(stay, ", ") + " " + verb(len(stay), "has no restart policy and stays stopped", "have no restart policy and stay stopped")
 			it.Gate = true
-			it.Hint = "docker update --restart unless-stopped " + strings.Join(stay, " ") + " brings them back"
+			it.Hint = restartPolicyHint(stay)
 		}
 		add(it)
 	}
 	if inv.Docker.Running && c.UnattendedUpgrades() {
-		add(unattendedDockerImpact(e, back, stay, restart == ""))
+		add(unattendedDockerImpact(e, back, stay))
 	}
 	if inv.Docker.Running {
 		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: fmt.Sprintf("the system Docker daemon and its %s stay; the agent gets its own rootless Docker and cannot see them",
@@ -257,9 +260,9 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 
 // unattendedDockerImpact: from now on unattended-upgrades installs Docker
 // Engine's updates in the release's series, and each restarts the system
-// daemon (ADR 0106). It gates on containers that would stay stopped unless
-// apply's own restart already does.
-func unattendedDockerImpact(e *engine.Env, back, stay []string, gate bool) engine.ImpactItem {
+// daemon (ADR 0106). Like the nightly reboot, it does not gate: it lists
+// the containers that would stay stopped, with the fix.
+func unattendedDockerImpact(e *engine.Env, back, stay []string) engine.ImpactItem {
 	d := fmt.Sprintf("unattended-upgrades installs Docker Engine updates in the %s series once a day (06:00 to 07:00 %s), and each restarts the system daemon",
 		e.M.Docker.Series, e.Cfg.Host.Timezone)
 	if len(back) > 0 {
@@ -273,10 +276,15 @@ func unattendedDockerImpact(e *engine.Env, back, stay []string, gate bool) engin
 			sep = "; "
 		}
 		it.Detail += sep + strings.Join(stay, ", ") + " " + verb(len(stay), "has no restart policy and stays stopped", "have no restart policy and stay stopped")
-		it.Gate = gate
-		it.Hint = "docker update --restart unless-stopped " + strings.Join(stay, " ") + " brings them back"
+		it.Hint = restartPolicyHint(stay)
 	}
 	return it
+}
+
+// restartPolicyHint gives containers a restart policy, so a daemon restart
+// brings them back.
+func restartPolicyHint(names []string) string {
+	return "sudo docker update --restart unless-stopped " + strings.Join(names, " ") + " " + verb(len(names), "brings it back", "brings them back")
 }
 
 // Impact: from now on unattended-upgrades installs Tailscale's updates,

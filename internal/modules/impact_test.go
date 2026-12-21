@@ -374,8 +374,8 @@ func TestImpactNamesKnownServices(t *testing.T) {
 
 // From the first apply on, unattended-upgrades restarts the system Docker
 // daemon at each Docker Engine update and tailscaled at each Tailscale
-// update (ADR 0106). The Docker item gates on containers that would stay
-// stopped when apply itself would not restart the daemon.
+// update (ADR 0106). Like the nightly reboot, neither gates: the Docker
+// item names the containers that would stay stopped, with the fix.
 func TestImpactUnattendedRestarts(t *testing.T) {
 	find := func(items []engine.ImpactItem, subject string) *engine.ImpactItem {
 		for _, it := range items {
@@ -393,10 +393,10 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 		t.Fatalf("apply restarts a configured daemon: %+v", it)
 	}
 	it := find(items, "docker updates")
-	if it == nil || it.Group != engine.ImpactRestarts || !it.Gate ||
+	if it == nil || it.Group != engine.ImpactRestarts || it.Gate ||
 		!strings.Contains(it.Detail, "Docker Engine updates in the 29 series once a day (06:00 to 07:00 UTC)") ||
 		!strings.Contains(it.Detail, "db, web come back (restart policy); scratch has no restart policy and stays stopped") ||
-		it.Hint != "docker update --restart unless-stopped scratch brings them back" {
+		it.Hint != "sudo docker update --restart unless-stopped scratch brings it back" {
 		t.Errorf("docker updates: %+v", it)
 	}
 	ts := find(items, "tailscaled")
@@ -405,9 +405,21 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 		t.Errorf("tailscaled: %+v", ts)
 	}
 
-	// Apply's own restart already gates on scratch: listed, not gated twice.
+	// Beside apply's own restart, and when Docker is replaced.
 	if it := find(impactOf(t, homeServer(t), ""), "docker updates"); it == nil || it.Gate {
 		t.Errorf("docker updates beside apply's restart: %+v", it)
+	}
+	s = homeServer(t)
+	for _, p := range dockerPackages {
+		delete(s.pkgs, p)
+	}
+	s.pkgs["docker.io"] = "1"
+	if it := find(impactOf(t, s, ""), "docker updates"); it == nil || it.Gate || !strings.Contains(it.Detail, "scratch has no restart policy") {
+		t.Errorf("docker updates when docker.io is replaced: %+v", it)
+	}
+	// Two that stay stopped: "them".
+	if h := restartPolicyHint([]string{"a", "b"}); h != "sudo docker update --restart unless-stopped a b brings them back" {
+		t.Errorf("hint for two: %s", h)
 	}
 
 	// No unattended updates, no such restarts.
