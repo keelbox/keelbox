@@ -216,7 +216,7 @@ func verifyRemoteControl(ctx context.Context, e *engine.Env) engine.Finding {
 // ~/.claude.json.
 //
 // Everything it reads is the agent's, so it opens only regular files,
-// without waiting on a FIFO, each up to a size limit, and an entry it
+// without waiting on a FIFO or connecting to a socket, each up to a size limit, and an entry it
 // cannot make sense of never stops the rest. A file or folder the agent
 // cannot read is one Claude Code, running as the agent, cannot read either,
 // so it counts for nothing, and a folder is a repository only when the
@@ -228,13 +228,16 @@ func verifyRemoteControl(ctx context.Context, e *engine.Env) engine.Finding {
 // plain set prints as "?", so nothing the agent names reaches the user's
 // terminal as control codes. It exits 2 when ~/.claude.json
 // cannot be read or parsed.
-const rcReposPy = `import json,os,re,stat,sys
+const rcReposPy = `import errno,json,os,re,stat,sys
 sys.excepthook=lambda *a: os._exit(2)
 class Big(Exception): pass
 class Odd(Exception): pass
 def read(f,n):
     try: fd=os.open(f,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_NOCTTY)
     except (FileNotFoundError,NotADirectoryError,PermissionError): return None
+    except OSError as x:
+        if x.errno==errno.ENXIO: raise Odd()
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode): raise Odd()
         b=os.read(fd,n+1)
@@ -344,9 +347,9 @@ func verifyRemoteControlRepos(ctx context.Context, e *engine.Env) []engine.Findi
 		why := "the check did not finish within 20 seconds or could not start"
 		var ee *system.ExitError
 		if errors.As(err, &ee) && ee.Result.ExitCode == 2 {
-			why = "~/.claude.json could not be read as JSON"
+			why = "~/.claude.json could not be read"
 		}
-		return []engine.Finding{ok("agents", "claude-remote-control-trust", "not checked: "+why+". Repositories in "+dir+" that Claude Code has not been told to trust may go unnamed")}
+		return []engine.Finding{ok("agents", "remote-control-trust", "not checked: "+why+". Repositories in "+dir+" that Claude Code has not been told to trust may go unnamed")}
 	}
 	var named []string
 	unprintable, cut := 0, false
@@ -364,7 +367,7 @@ func verifyRemoteControlRepos(ctx context.Context, e *engine.Env) []engine.Findi
 	total := len(named) + unprintable
 	if total == 0 {
 		if cut {
-			return []engine.Finding{ok("agents", "claude-remote-control-trust", "no untrusted repositories in the first 50,000 folders of "+dir+"; doctor did not look further")}
+			return []engine.Finding{ok("agents", "remote-control-trust", "no untrusted repositories in the first 50,000 folders of "+dir+"; doctor did not look further")}
 		}
 		return nil
 	}
@@ -396,12 +399,12 @@ func verifyRemoteControlRepos(ctx context.Context, e *engine.Env) []engine.Findi
 		list += " (doctor looked at the first 50,000 folders only)"
 	}
 	trust := "trust it"
-	lead := "Claude Code has not been told to trust this repository in " + dir + ": " + list + ". A Remote Control session in it would use its hooks, env block and helper commands, and its skills' hooks, and connect its .mcp.json servers, without asking. Read its"
+	lead := "Claude Code has not been told to trust this repository in " + dir + ": " + list + ". A Remote Control session in it would use its hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect its .mcp.json servers, without asking. Read its"
 	if total > 1 {
-		lead = "Claude Code has not been told to trust these repositories in " + dir + ": " + list + ". A Remote Control session in one would use its hooks, env block and helper commands, and its skills' hooks, and connect its .mcp.json servers, without asking. Read each one's"
+		lead = "Claude Code has not been told to trust these repositories in " + dir + ": " + list + ". A Remote Control session in one would use its hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect its .mcp.json servers, without asking. Read each one's"
 		trust = "trust each one"
 	}
-	return []engine.Finding{warn("agents", "claude-remote-control-trust", fmt.Sprintf(
+	return []engine.Finding{warn("agents", "remote-control-trust", fmt.Sprintf(
 		"%s .claude/ folders and .mcp.json files, subfolders included, then %s once: keelbox ssh %s, then cd %s && claude, and answer yes",
 		lead, trust, e.Cfg.Box, example))}
 }

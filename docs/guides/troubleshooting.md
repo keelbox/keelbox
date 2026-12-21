@@ -226,7 +226,7 @@ keelbox login acme claude-code
 
 Its log, as the agent: `journalctl --user -u keelbox-claude-remote-control.service`.
 
-`claude-remote-control-trust` warns about repositories in the Remote Control folder whose hooks or `.mcp.json` servers a session there would run without asking: [repositories in the folder](remote-control.md#repositories-in-the-folder).
+`remote-control-trust` warns about repositories in the Remote Control folder whose hooks or `.mcp.json` servers a session there would run without asking: [repositories in the folder](remote-control.md#repositories-in-the-folder).
 
 ### Agent sandboxes
 

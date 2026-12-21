@@ -148,7 +148,7 @@ func TestRemoteControlOffByDefault(t *testing.T) {
 func rcTrustFindings(e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	for _, f := range engine.Doctor(context.Background(), e, All()) {
-		if f.Check == "claude-remote-control-trust" {
+		if f.Check == "remote-control-trust" {
 			out = append(out, f)
 		}
 	}
@@ -177,7 +177,7 @@ func TestRemoteControlUntrustedRepositories(t *testing.T) {
 	}
 	d := fs[0].Detail
 	for _, want := range []string{"trust these repositories in ~/projects: ~/projects/acme/site, ~/projects/shop-api, and 2 with names doctor does not print. ",
-		"would use its hooks, env block and helper commands, and its skills' hooks, and connect its .mcp.json servers, without asking. Read each one's",
+		"would use its hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect its .mcp.json servers, without asking. Read each one's",
 		"then trust each one once: keelbox ssh testbox, then cd ~/projects/acme/site && claude, and answer yes"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("detail lacks %q: %s", want, d)
@@ -217,7 +217,7 @@ func TestRemoteControlUntrustedRepositories(t *testing.T) {
 		t.Errorf("a check that cannot run: %+v", fs)
 	}
 	s.rcReposExit = 2
-	if fs := rcTrustFindings(e); len(fs) != 1 || fs[0].Level != engine.LevelOK || !strings.Contains(fs[0].Detail, "not checked: ~/.claude.json could not be read as JSON.") {
+	if fs := rcTrustFindings(e); len(fs) != 1 || fs[0].Level != engine.LevelOK || !strings.Contains(fs[0].Detail, "not checked: ~/.claude.json could not be read.") {
 		t.Errorf("an unreadable ~/.claude.json: %+v", fs)
 	}
 
@@ -334,18 +334,28 @@ func TestRCReposListsUntrustedRepositories(t *testing.T) {
 	}
 	write(".claude.json", fmt.Sprintf(`{"oauthAccount": {"emailAddress": "you@example.com"}, "projects": {"%[1]s/projects/trusted": {"hasTrustDialogAccepted": true}, "%[1]s/projects/mcp": {"hasTrustDialogAccepted": false}, "%[1]s/projects/wt3": {"hasTrustDialogAccepted": true}}}`, home))
 
-	run := func(dir string, more ...string) (string, int) {
-		cmd := exec.Command("python3", append([]string{"-I", "-c", rcReposPy, dir}, more...)...)
+	// runIn runs the check, killed when ctx ends; an error is one that is
+	// not an exit code.
+	runIn := func(ctx context.Context, dir string, more ...string) (string, int, error) {
+		cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", "-c", rcReposPy, dir}, more...)...)
 		cmd.Env = append(os.Environ(), "HOME="+home)
 		out, err := cmd.Output()
-		code := 0
+		if ctx.Err() != nil {
+			return string(out), -1, ctx.Err()
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			code = exit.ExitCode()
-		} else if err != nil {
+			return string(out), exit.ExitCode(), nil
+		}
+		return string(out), 0, err
+	}
+	run := func(dir string, more ...string) (string, int) {
+		t.Helper()
+		out, code, err := runIn(context.Background(), dir, more...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return string(out), code
+		return out, code
 	}
 	out, code := run("projects")
 	want := "?\n~/projects/badjson\n~/projects/big\n~/projects/binary\n~/projects/envblock\n~/projects/fakewt\n~/projects/hooks\n~/projects/linkset\n~/projects/local\n~/projects/mcp\n~/projects/mono\n~/projects/org/deep\n~/projects/skill\n~/projects/suggest\n~/projects/wt2\n"
@@ -378,17 +388,14 @@ func TestRCReposListsUntrustedRepositories(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() {
-		if _, code := run("projects"); code != 2 {
-			t.Errorf("a FIFO for ~/.claude.json: exit %d, want 2", code)
-		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the check waited on a FIFO")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	_, code, err := runIn(ctx, "projects")
+	cancel()
+	if err != nil {
+		t.Fatalf("a FIFO for ~/.claude.json: the check waited on it: %v", err)
+	}
+	if code != 2 {
+		t.Errorf("a FIFO for ~/.claude.json: exit %d, want 2", code)
 	}
 	if err := os.Remove(fifo); err != nil {
 		t.Fatal(err)
@@ -405,6 +412,15 @@ func TestRCReposListsUntrustedRepositories(t *testing.T) {
 	}
 	if out, code := run("projects"); code != 0 || out != want {
 		t.Errorf("a FIFO for a settings file: %d %q", code, out)
+	}
+	// Nor is a socket, which cannot be opened as a file.
+	repo("projects/sock")
+	write("projects/sock/.claude/x", "")
+	if err := syscall.Mknod(filepath.Join(home, "projects/sock/.claude/settings.json"), syscall.S_IFSOCK|0o600, 0); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("projects"); code != 0 || out != want {
+		t.Errorf("a socket for a settings file: %d %q", code, out)
 	}
 	// Past its limit of folders (50,000; 100 here) the check stops and says
 	// so; files do not count towards it.
