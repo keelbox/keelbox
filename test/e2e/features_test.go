@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/manifest"
 )
 
 // upgradeFrom applies the box first with keelbox built from an older commit
@@ -1084,4 +1086,62 @@ func keysChecks(t *testing.T, host, cfg string) {
 		t.Fatalf("--remove-keys did not leave only the first key:\n%s", got)
 	}
 	logf(t, "PASS both keys listed adds the second; --remove-keys takes it off and keeps the first")
+}
+
+// unattendedChecks: unattended-upgrades updates from the vendor
+// repositories keelbox added (Tailscale, Docker, GitHub CLI) besides
+// Ubuntu's, and Docker Engine stays in the release's series (ADR 0106).
+// The proof is unattended-upgrade's own dry run: gh is moved back to
+// Ubuntu's older package, and the dry run must fetch the vendor's from
+// cli.github.com. gh is put back afterwards.
+func unattendedChecks(t *testing.T, host string) {
+	t.Helper()
+	m, err := manifest.ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := []string{"pkgs.tailscale.com", "download.docker.com", "cli.github.com"}
+	conf := must(t, host, "admin", "cat /etc/apt/apt.conf.d/52keelbox-unattended-upgrades")
+	for _, s := range sites {
+		if !strings.Contains(conf, `"site=`+s+`";`) {
+			t.Errorf("52keelbox-unattended-upgrades lacks site=%s:\n%s", s, conf)
+		}
+	}
+	// apt joins every file's list: Ubuntu's origins stay, keelbox's are added.
+	must(t, host, "admin", "apt-config dump Unattended-Upgrade",
+		`Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";`,
+		`Unattended-Upgrade::Origins-Pattern:: "site=download.docker.com";`)
+	must(t, host, "admin", "apt-cache policy docker-ce docker-ce-cli docker-ce-rootless-extras | grep Candidate | sort -u",
+		"Candidate: 5:"+m.Docker.Series+".")
+	logf(t, "PASS unattended-upgrades config: vendor sites added to Ubuntu's origins; Docker candidate in the %s series", m.Docker.Series)
+
+	apt := "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q"
+	out := must(t, host, "admin", `older=$(apt-cache madison gh | grep -v cli.github.com | head -1 | cut -d'|' -f2 | tr -d ' ')
+if [ -z "$older" ]; then echo no-ubuntu-gh; exit 0; fi
+`+apt+` --allow-downgrades "gh=$older" >/dev/null 2>&1
+for i in 1 2 3 4 5 6; do
+	if sudo unattended-upgrade --dry-run --debug >/tmp/kb-uu.log 2>&1 && grep -q '^Allowed origins are:' /tmp/kb-uu.log; then break; fi
+	sleep 20
+done
+`+apt+` gh >/dev/null 2>&1
+grep -E "^Allowed origins are:|^Marking not allowed.*site='cli.github.com'|DescURI: 'https://cli.github.com/" /tmp/kb-uu.log
+echo "gh now $(dpkg-query -W -f='${Version}' gh)"`)
+	if strings.Contains(out, "no-ubuntu-gh") {
+		logf(t, "SKIP unattended-upgrade dry run: Ubuntu has no gh package to move back to")
+		return
+	}
+	for _, w := range append([]string{"o=Ubuntu,a=", "-security"}, sites...) {
+		if !strings.Contains(out, w) {
+			t.Errorf("unattended-upgrade's allowed origins lack %q:\n%s", w, out)
+		}
+	}
+	// Allowed, the vendor's gh is fetched; not allowed, the repository is
+	// marked so and the dry run stays on Ubuntu's.
+	if strings.Contains(out, "Marking not allowed") || !strings.Contains(out, "DescURI: 'https://cli.github.com/packages/pool/") {
+		t.Errorf("unattended-upgrade would not take gh from cli.github.com:\n%s", out)
+	}
+	if got := must(t, host, "admin", "apt-cache policy gh | grep -A1 '[*][*][*]'"); !strings.Contains(got, "cli.github.com") {
+		t.Errorf("gh not back on the vendor's package:\n%s", got)
+	}
+	logf(t, "PASS unattended-upgrade --dry-run takes gh from cli.github.com: %s", firstLine(out))
 }

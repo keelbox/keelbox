@@ -257,6 +257,7 @@ func TestBox(t *testing.T) {
 	dayTwoChecks(t, host, box, cfg)
 	watchdogChecks(t, host, cfg)
 	securityChecks(t, host, cfg)
+	unattendedChecks(t, host)
 	checks(t, host, "")
 	isolationChecks(t, host, bootstrap)
 	symlinkChecks(t, host, cfg)

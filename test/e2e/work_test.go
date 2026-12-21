@@ -25,6 +25,13 @@ func TestWorkOnBox(t *testing.T) {
 	cfg, host := minimalBox(t, "agents: []\nruntime: {docker: false, node: false, gh: false}\naccess: {tailscale: {enabled: false}}\n",
 		"    git: {name: E2E Agent, email: agent@example.com}\n")
 
+	// No vendor repository, so unattended-upgrades gets no vendor origin
+	// and there is no Docker pin (ADR 0106).
+	if out := must(t, host, "admin", "cat /etc/apt/apt.conf.d/52keelbox-unattended-upgrades; ls /etc/apt/preferences.d/"); strings.Contains(out, "Origins-Pattern") || strings.Contains(out, "keelbox-docker") {
+		t.Errorf("a box without Docker, gh or Tailscale has vendor origins or Docker's pin:\n%s", out)
+	}
+	logf(t, "PASS no vendor origins and no Docker pin without the vendor repositories")
+
 	// Identity: the three keys, set with git as the agent.
 	must(t, host, "agent", "git config --global user.name; git config --global user.email; git config --global init.defaultBranch",
 		"E2E Agent\nagent@example.com\nmain")
