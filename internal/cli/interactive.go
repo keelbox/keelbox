@@ -283,11 +283,18 @@ func signIns(cfg *config.Config) []signIn {
 // signInLinkHint goes before a sign-in that ends in a browser.
 const signInLinkHint = "Open the link it shows in a browser on this computer, sign in, and paste any code it asks for back here."
 
-// codexCodeHint goes before Codex's device sign-in. Codex prints a new
+// codexCodeHint goes before Codex's device sign-in, in place of
+// signInLinkHint, and says everything in the order it happens. The code
+// works only once device code sign-in is on for the account (OpenAI's
+// Codex authentication docs): in ChatGPT's security settings, or, for a
+// workspace, in its permissions, which its admin sets. Codex prints a new
 // one-time code each attempt, and a code from an earlier attempt (or the
 // browser's autofill) fails with "We couldn't authorize this device".
-// keelbox does not read the vendor's output (ADR 0014), so it points at the newest code rather than repeating it.
-const codexCodeHint = "Enter the code Codex shows below, from this attempt: not one from an earlier attempt or your browser's autofill, which fails with \"We couldn't authorize this device\"."
+// keelbox does not read the vendor's output (ADR 0014), so it points at
+// the newest code rather than repeating it.
+const codexCodeHint = "Device code sign-in must be on for your ChatGPT account: turn it on in ChatGPT's security settings, or, for a workspace account, ask its admin to turn it on. " +
+	"Then open the link Codex shows in a browser on this computer and type the code there. " +
+	"Use the code from this attempt, not one from an earlier attempt or your browser's autofill, which fails with \"We couldn't authorize this device\"."
 
 // ghLogin is the GitHub CLI's sign-in in a browser. At a terminal gh waits
 // for Enter before it opens a browser, and starts waiting for the approval
@@ -600,7 +607,7 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 			case useAPI:
 				login, shown = st.api.login, st.api.shown
 			case st.name == config.AgentCodex:
-				hints = append(hints, codexCodeHint)
+				hints = []string{codexCodeHint}
 			case st.name == "gh":
 				hints = []string{ghCodeHint}
 			}

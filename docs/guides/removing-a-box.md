@@ -84,7 +84,7 @@ These stay; remove each only if you want the effect listed:
 | UFW | removes the inbound firewall |
 | `/etc/sudoers.d/90-keelbox-admin` | removes the admin's sudo; do it from another account with sudo |
 | `~/.local/bin/claude`, `~/.local/share/claude`, `~/.local/bin/codex` in the agent's home | removes the agent's `claude` and `codex` |
-| `/etc/claude-code/managed-settings.d/50-keelbox.json`, `/etc/codex/requirements.toml` | removes keelbox's notification hooks |
+| `/etc/claude-code/managed-settings.d/51-keelbox-hooks.json`, `/etc/codex/requirements.toml` | removes keelbox's notification hooks |
 | Docker, Tailscale, gh and the base packages | remove them with `apt`; mise is the single file `/usr/local/bin/mise` |
 | The accounts | `sudo userdel -r agent`, and `sudo userdel -r admin` from another account with sudo |
 
