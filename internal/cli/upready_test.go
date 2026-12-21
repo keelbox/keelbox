@@ -381,7 +381,7 @@ func TestReadyStartRows(t *testing.T) {
 	// While Remote Control waits, Left to do says on what, with the command.
 	for left, want := range map[string]string{
 		config.AgentClaudeCode: "  Left to do      sign in to Claude Code (Remote Control starts after): keelbox login lab claude-code\n",
-		"remote-control":       "  Left to do      Claude Code Remote Control: keelbox login lab claude-code, and answer y to both of Claude Code's first-run questions\n",
+		"remote-control":       "  Left to do      Claude Code Remote Control: keelbox login lab claude-code, and answer yes to both of Claude Code's first-run questions (the trust question starts on No)\n",
 	} {
 		if out := readyScreen(ui.Style{}, readyConfig(t, rc), upState{Left: []string{left}}, false, ""); !strings.Contains(out, want) {
 			t.Errorf("%s left: no %q in:\n%s", left, want, out)

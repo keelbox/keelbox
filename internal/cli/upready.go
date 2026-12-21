@@ -316,7 +316,7 @@ func leftToDo(ss ui.Style, cfg *config.Config, name string) string {
 		}
 		return "join the tailnet: " + login("tailscale") + ", then " + ss.Cmd("keelbox apply "+box) + " (closes public SSH)"
 	case "remote-control":
-		return "Claude Code Remote Control: " + login("claude-code") + ", and answer y to both of Claude Code's first-run questions"
+		return "Claude Code Remote Control: " + login("claude-code") + ", and answer yes to both of Claude Code's first-run questions (the trust question starts on No)"
 	case config.AgentClaudeCode:
 		if cfg.RemoteControl() {
 			return "sign in to Claude Code (Remote Control starts after): " + login("claude-code")

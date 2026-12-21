@@ -78,6 +78,9 @@ Run heavy jobs a few at a time.
   Signing in to agent CLIs is the human's step, done with each CLI's own login.
 - Git over SSH needs a key of your own (a deploy key or token scoped to the
   repositories you work on). You will not get the human's forwarded SSH agent.
+  Claude Code's sandbox hides saved SSH and cloud logins from the commands it
+  runs. If git fails there for want of a key, ask the human to add the key's
+  path to ` + "`sandbox.filesystem.allowRead`" + ` in your Claude Code settings.
 - This box is persistent: files, sessions and installed tools stay across
   reboots{{if .Backup}}. Backups cover what the admin chose, on a schedule; they are not
   version control{{else}}, but **nothing on it is backed up**{{end}}.
