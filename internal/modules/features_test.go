@@ -368,7 +368,8 @@ func TestBackupSecretOutsideRootOnlyDirIsRefused(t *testing.T) {
 // restic, every command that loads all snapshots stops at one.
 type resticSim struct {
 	snapshots  []backup.Snapshot
-	unreadable []string
+	unreadable []string // damaged files
+	denied     []string // files the bucket key may not read
 	calls      []system.Cmd
 	exists     bool
 	password   bool // the password file does not open the repository
@@ -379,9 +380,18 @@ func resticFail(c system.Cmd, code int, stderr string) (system.Result, error) {
 	return rr, &system.ExitError{Cmd: c, Result: rr}
 }
 
-// loadErr is restic 0.20.0's error for a snapshot file it cannot load.
-func loadErr(id string) string {
+// loadErr is restic 0.20.0's error for a snapshot file it cannot load:
+// damaged, or one the bucket refuses to hand over.
+func (r *resticSim) loadErr(id string) string {
+	if slices.Contains(r.denied, id) {
+		return "failed to load snapshot " + id[:8] + ": client.GetObject: Access Denied.\n"
+	}
 	return "failed to load snapshot " + id[:8] + ": LoadRaw(<snapshot/" + id[:10] + ">): invalid data returned\n"
+}
+
+// bad is every snapshot file restic cannot load.
+func (r *resticSim) bad() []string {
+	return append(append([]string(nil), r.unreadable...), r.denied...)
 }
 
 func (r *resticSim) run(c system.Cmd) (system.Result, error) {
@@ -409,8 +419,8 @@ func (r *resticSim) run(c system.Cmd) (system.Result, error) {
 		r.exists = true
 	case "backup":
 		// Without --force restic looks for a parent, loading every snapshot.
-		if len(r.unreadable) > 0 && !slices.Contains(c.Args, "--force") {
-			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"Error loading snapshot `+r.unreadable[0][:8]+`: `+strings.TrimSpace(loadErr(r.unreadable[0]))+`"}`+"\n")
+		if len(r.bad()) > 0 && !slices.Contains(c.Args, "--force") {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"Error loading snapshot `+r.bad()[0][:8]+`: `+strings.TrimSpace(r.loadErr(r.bad()[0]))+`"}`+"\n")
 		}
 		id := strings.Repeat("ab", 32)
 		return res(`{"message_type":"status"}` + "\n" + `{"message_type":"summary","snapshot_id":"` + id + `","total_bytes_processed":2048,"data_added":1024}` + "\n")
@@ -419,10 +429,10 @@ func (r *resticSim) run(c system.Cmd) (system.Result, error) {
 		for _, sn := range r.snapshots {
 			ids = append(ids, sn.ID)
 		}
-		return res(strings.Join(append(ids, r.unreadable...), "\n") + "\n")
+		return res(strings.Join(append(ids, r.bad()...), "\n") + "\n")
 	case "snapshots":
-		if len(named) == 0 && len(r.unreadable) > 0 {
-			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(loadErr(r.unreadable[0]))+`"}`+"\n")
+		if len(named) == 0 && len(r.bad()) > 0 {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(r.loadErr(r.bad()[0]))+`"}`+"\n")
 		}
 		var out []backup.Snapshot
 		for _, sn := range r.snapshots {
@@ -431,19 +441,21 @@ func (r *resticSim) run(c system.Cmd) (system.Result, error) {
 			}
 		}
 		for _, id := range named {
-			if slices.Contains(r.unreadable, id) {
-				return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(loadErr(id))+`"}`+"\n")
+			if slices.Contains(r.bad(), id) {
+				return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(r.loadErr(id))+`"}`+"\n")
 			}
 		}
 		b, _ := json.Marshal(out)
 		return res(string(b))
 	case "forget":
-		if len(r.unreadable) > 0 {
-			return resticFail(c, 1, loadErr(r.unreadable[0]))
+		if len(r.bad()) > 0 {
+			return resticFail(c, 1, r.loadErr(r.bad()[0]))
 		}
 	case "repair":
-		if len(named) == 1 && slices.Contains(r.unreadable, named[0]) && slices.Contains(c.Args, "--forget") {
-			r.unreadable = slices.DeleteFunc(r.unreadable, func(id string) bool { return id == named[0] })
+		// Like restic, it deletes a file it cannot load for any reason.
+		if len(named) == 1 && slices.Contains(r.bad(), named[0]) && slices.Contains(c.Args, "--forget") {
+			gone := func(id string) bool { return id == named[0] }
+			r.unreadable, r.denied = slices.DeleteFunc(r.unreadable, gone), slices.DeleteFunc(r.denied, gone)
 			return res("removed unreadable snapshot " + named[0] + "\n\nmodified 1 snapshots\n")
 		}
 		return res("\nno snapshots were modified\n")
@@ -671,6 +683,43 @@ func TestUnreadableSnapshot(t *testing.T) {
 	}
 	if err := backup.List(ctx, e, &out); err != nil {
 		t.Errorf("--list after the fix: %v", err)
+	}
+}
+
+// A snapshot file the bucket key may not read (AccessDenied, an archived
+// object, a server error) is not damaged: it reads again once that is
+// fixed. restic's repair snapshots --forget would delete it all the same,
+// so keelbox neither suggests nor runs it.
+func TestSnapshotRefusedByTheBucketIsNotRemoved(t *testing.T) {
+	s, e := backupSim(t, "")
+	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}
+	denied := strings.Repeat("34", 32)
+	r := &resticSim{exists: true, snapshots: []backup.Snapshot{mine}, denied: []string{denied}}
+	s.restic = r.run
+	ctx := context.Background()
+	var out strings.Builder
+
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.Contains(err.Error(), "Access Denied") || strings.Contains(err.Error(), "--remove-unreadable") {
+		t.Errorf("retention with a denied snapshot: %v", err)
+	}
+	if err := backup.List(ctx, e, &out); err == nil || strings.Contains(err.Error(), "--remove-unreadable") {
+		t.Errorf("--list with a denied snapshot: %v", err)
+	}
+	if err := backup.Restore(ctx, e, backup.RestoreOptions{Snapshot: "cdcdcdcd"}, &out); err != nil {
+		t.Errorf("a named restore beside a denied snapshot: %v", err)
+	}
+	err = backup.RemoveUnreadable(ctx, e, "34343434", &out)
+	if err == nil || !strings.Contains(err.Error(), "not because the file is damaged") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("--remove-unreadable of a denied snapshot: %v", err)
+	}
+	for _, c := range r.calls {
+		if c.Args[0] == "repair" {
+			t.Errorf("repair run on a snapshot the bucket refused: %s", c)
+		}
+	}
+	if len(r.denied) != 1 {
+		t.Errorf("the denied snapshot was removed")
 	}
 }
 

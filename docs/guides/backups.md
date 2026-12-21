@@ -63,7 +63,7 @@ A snapshot file damaged in the bucket stops restic at it, whichever box made it,
 keelbox backup acme --remove-unreadable 1d204771
 ```
 
-This runs restic's `repair snapshots --forget` for that file only, and refuses a snapshot restic can read. The damaged snapshot cannot be restored by anyone, so nothing more is lost; if several are damaged, each error names the next.
+This runs restic's `repair snapshots --forget` for that file only, and refuses a snapshot that is not damaged, such as one restic reads or one the bucket key may not fetch. The damaged snapshot cannot be restored by anyone, so nothing more is lost; if several are damaged, each error names the next.
 
 ## Who can read a backup
 

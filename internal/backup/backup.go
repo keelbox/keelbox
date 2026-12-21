@@ -227,23 +227,39 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 // ProbeTimeout bounds restic cat config after a failed init.
 const ProbeTimeout = 90 * time.Second
 
-// unreadableRe finds the snapshot restic could not load in its error. From
-// restic 0.20 snapshots and forget stop at such a file; prune always did.
-var unreadableRe = regexp.MustCompile(`failed to load snapshot ([0-9a-f]{8,64})`)
+// loadErrRe finds a snapshot restic could not load, and why, in its error.
+// From restic 0.20 snapshots and forget stop at such a file; prune always
+// did.
+var loadErrRe = regexp.MustCompile(`failed to load snapshot ([0-9a-f]{8,64}): ([^"\n]*)`)
 
-// unreadable returns the ID of the snapshot restic could not load, or "".
+// damaged are restic 0.20.0's errors for a snapshot file whose contents are
+// wrong: they still do not hash to the file's name after a second download
+// (LoadRaw), they fail authentication, or they are shorter than any
+// ciphertext. A file that could not be fetched (AccessDenied, an archived
+// object, a server error) is not damaged: it reads again once that is
+// fixed, so keelbox never offers to remove it.
+var damaged = []string{"invalid data returned", "ciphertext verification failed", "too short"}
+
+// unreadable returns the ID of the snapshot restic stopped at because the
+// file is damaged, or "".
 func unreadable(err error) string {
 	if err == nil {
 		return ""
 	}
-	if m := unreadableRe.FindStringSubmatch(err.Error()); m != nil {
-		return m[1]
+	m := loadErrRe.FindStringSubmatch(err.Error())
+	if m == nil {
+		return ""
+	}
+	for _, d := range damaged {
+		if strings.Contains(m[2], d) {
+			return m[1]
+		}
 	}
 	return ""
 }
 
-// explain wraps a restic error, and when restic stopped at a snapshot it
-// cannot load, ends with the command that removes it.
+// explain wraps a restic error, and when restic stopped at a damaged
+// snapshot file, ends with the command that removes it.
 func explain(e *engine.Env, what string, err error) error {
 	id := unreadable(err)
 	if id == "" {
@@ -316,7 +332,9 @@ func backUp(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error
 		args = append(args, ReaderCommand(s, e.Cfg.BackupExclude())...)
 		r, err := e.X.Run(ctx, restic(e, args...))
 		if err != nil {
-			return explain(e, "back up "+s.Path, err)
+			// Not explained: backup loads no snapshot, and its error can
+			// carry what the account's tar wrote.
+			return fmt.Errorf("back up %s: %w", s.Path, err)
 		}
 		sum, _ := parseSummary(r.Stdout)
 		st.Snapshots = append(st.Snapshots, sum.SnapshotID)
@@ -427,7 +445,7 @@ func resolve(e *engine.Env, ids []string, want string) (string, error) {
 	case 1:
 		return match[0], nil
 	}
-	return "", fmt.Errorf("snapshot %s is ambiguous; give more of its ID: keelbox backup %s --list", want, e.Cfg.Box)
+	return "", fmt.Errorf("%d snapshots start with %s; give 12 or more characters of the ID", len(match), want)
 }
 
 // snapshot loads one snapshot by ID or prefix, reading no other: a named
@@ -447,8 +465,11 @@ func snapshot(ctx context.Context, e *engine.Env, want string) (Snapshot, error)
 		return Snapshot{}, explain(e, "read snapshot "+short(id), err)
 	}
 	var ss []Snapshot
-	if err := json.Unmarshal([]byte(r.Stdout), &ss); err != nil || len(ss) != 1 {
-		return Snapshot{}, fmt.Errorf("read restic snapshot %s: %v", short(id), err)
+	if err := json.Unmarshal([]byte(r.Stdout), &ss); err != nil {
+		return Snapshot{}, fmt.Errorf("read restic's answer for snapshot %s: %w", short(id), err)
+	}
+	if len(ss) != 1 {
+		return Snapshot{}, fmt.Errorf("restic gave %d snapshots for ID %s, where one was asked for; list this box's: keelbox backup %s --list", len(ss), short(id), e.Cfg.Box)
 	}
 	s := ss[0]
 	if s.Hostname != e.Cfg.Box || !slices.Contains(s.Tags, Tag) {
@@ -460,10 +481,12 @@ func snapshot(ctx context.Context, e *engine.Env, want string) (Snapshot, error)
 	return s, nil
 }
 
-// RemoveUnreadable deletes a snapshot file restic cannot load, with
-// restic repair snapshots --forget. It refuses a snapshot restic reads:
-// the retention policy decides how long those stay. The file may be
-// another box's, where boxes share a repository; it is unreadable to all.
+// RemoveUnreadable deletes a damaged snapshot file, with restic repair
+// snapshots --forget. It refuses a snapshot restic reads (the retention
+// policy decides how long those stay), and one restic could not fetch for
+// another reason, such as access or a server error, which would read again
+// once that is fixed. The file may be another box's, where boxes share a
+// repository; it is unreadable to all.
 func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Writer) error {
 	ids, err := snapshotIDs(ctx, e)
 	if err != nil {
@@ -474,11 +497,11 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 		return err
 	}
 	_, err = e.X.Run(ctx, restic(e, "snapshots", "--json", id))
-	switch {
+	switch got := unreadable(err); {
 	case err == nil:
-		return fmt.Errorf("restic reads snapshot %s, so it is left alone: --remove-unreadable removes only a snapshot restic cannot load, and backup.keep decides how long the others stay. List this box's: keelbox backup %s --list", short(id), e.Cfg.Box)
-	case unreadable(err) == "":
-		return fmt.Errorf("read snapshot %s: %w", short(id), err)
+		return fmt.Errorf("restic reads snapshot %s, so it is left alone: --remove-unreadable removes only a damaged snapshot file, and backup.keep decides how long the others stay. List this box's: keelbox backup %s --list", short(id), e.Cfg.Box)
+	case got == "" || !strings.HasPrefix(id, got):
+		return fmt.Errorf("restic could not read snapshot %s, but not because the file is damaged, so it is left alone: %w. Fix what restic reports, such as the bucket key's access, then check: keelbox backup %s --list", short(id), err, e.Cfg.Box)
 	}
 	r, err := e.X.Run(ctx, restic(e, "repair", "snapshots", "--forget", id))
 	if err != nil {

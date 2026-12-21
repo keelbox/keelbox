@@ -71,9 +71,30 @@ func TestUnreadableReadsResticsErrors(t *testing.T) {
 			t.Errorf("unreadable(%q) = %q", stderr, got)
 		}
 	}
-	other := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 11, Stderr: "Fatal: unable to create lock in backend: repository is already locked"}}
-	if got := unreadable(other); got != "" {
-		t.Errorf("a lock error read as an unreadable snapshot: %q", got)
+	// Damage restic 0.20.0 reports in other words: authentication, and a
+	// file shorter than any ciphertext.
+	for _, stderr := range []string{
+		"failed to load snapshot bcd2bd9d: ciphertext verification failed",
+		"failed to load snapshot bcd2bd9d: invalid data in snapshot file, too short",
+	} {
+		err := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1, Stderr: stderr}}
+		if got := unreadable(err); got != "bcd2bd9d" {
+			t.Errorf("unreadable(%q) = %q", stderr, got)
+		}
+	}
+	// A file that could not be fetched is not damaged, nor is a lock.
+	for _, stderr := range []string{
+		"failed to load snapshot bcd2bd9d: client.GetObject: Access Denied.",
+		`{"message_type":"exit_error","code":1,"message":"failed to load snapshot bcd2bd9d: client.GetObject: The operation is not valid for the object's storage class"}`,
+		"failed to load snapshot bcd2bd9d: client.GetObject: We encountered an internal error, please try again.",
+		"Fatal: unable to create lock in backend: repository is already locked",
+		// "invalid data returned" in a later line is not this file's cause.
+		"failed to load snapshot bcd2bd9d: Access Denied.\nsomething else: invalid data returned",
+	} {
+		err := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1, Stderr: stderr}}
+		if got := unreadable(err); got != "" {
+			t.Errorf("unreadable(%q) = %q, want none", stderr, got)
+		}
 	}
 	if unreadable(nil) != "" {
 		t.Error("unreadable(nil)")
