@@ -211,7 +211,11 @@ func (w *wizard) showImpact(a *answers) {
 		if a.via == viaLocal {
 			title = "In use here now"
 		}
-		fmt.Fprint(w.out, "\n"+st.Card(ui.Card{Title: title, Lines: card, KeyWidth: 10}))
+		kw := 10 // at least, so the column stays put between cards
+		for _, l := range card {
+			kw = max(kw, ui.Width(l.Key))
+		}
+		fmt.Fprint(w.out, "\n"+st.Card(ui.Card{Title: title, Lines: card, KeyWidth: kw}))
 	}
 }
 

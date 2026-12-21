@@ -17,7 +17,7 @@ func inUseReport() *impactReport {
 		{Group: engine.ImpactCuts, Module: "host", Subject: "8096/tcp", Gate: true, Detail: "a Python app listens on the network now", Keep: &config.Allow{Name: "python", Port: config.Port(8096)}},
 		{Group: engine.ImpactCuts, Module: "host", Subject: "sam", Gate: true, Detail: "logs in over SSH with a password now; keelbox allows keys only"},
 		{Group: engine.ImpactRestarts, Module: "runtime", Subject: "docker", Gate: true, Detail: "the system daemon restarts: scratch has no restart policy and stays stopped",
-			Hint: "docker update --restart unless-stopped scratch brings them back"},
+			Hint: "sudo docker update --restart unless-stopped scratch brings it back"},
 		{Group: engine.ImpactRestarts, Module: "host", Subject: "sshd", Detail: "reloads with keys only"},
 		{Group: engine.ImpactKeeps, Module: "runtime", Subject: "docker", Detail: "the system Docker daemon and its 2 containers stay"},
 	}}
@@ -36,7 +36,7 @@ func TestUpInUseNeedsAdoptWithoutATerminal(t *testing.T) {
 	if len(r.calls) != 0 {
 		t.Errorf("changed something: %v", r.calls)
 	}
-	for _, want := range []string{"In use there now:", "  Cuts off:\n  *  sam         logs in", "  *  docker      the system daemon restarts: scratch has no restart policy and stays stopped (docker update --restart unless-stopped scratch brings them back)",
+	for _, want := range []string{"In use there now:", "  Cuts off:\n  *  sam         logs in", "  *  docker      the system daemon restarts: scratch has no restart policy and stays stopped (sudo docker update --restart unless-stopped scratch brings it back)",
 		"  Keeps:\n     docker      the system Docker daemon and its 2 containers stay"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -197,5 +197,21 @@ func TestUpYesTakesTheProposedLimit(t *testing.T) {
 		"--lan-ports", "none", "--ssh-key", key, "--gh=false", "--skip-sign-in", "--yes")
 	if code != 0 || strings.Contains(out, "Limit the agent to") || !strings.Contains(out, "the agent gets at most 75% of CPU and memory") {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+// A subject longer than the card's 10 columns widens the column for every
+// line, so "docker updates" lines up with the rest.
+func TestUpInUseCardFitsALongSubject(t *testing.T) {
+	home := isolate(t)
+	key := laptopKey(t, home)
+	rep := inUseReport()
+	rep.Items = append(rep.Items, engine.ImpactItem{Group: engine.ImpactRestarts, Module: "runtime", Subject: "docker updates", Detail: "each restarts the system daemon"})
+	r := &fakeRunner{report: rep, probe: listeningProbe}
+	_, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--lan-ports", "none", "--ssh-key", key, "--yes")
+	for _, want := range []string{"     docker updates  each restarts the system daemon", "  *  sam             logs in", "  *  docker          the system daemon restarts"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
 	}
 }

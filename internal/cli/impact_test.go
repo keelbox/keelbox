@@ -10,6 +10,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/system"
@@ -122,5 +123,26 @@ func TestPlanImpact(t *testing.T) {
 	}
 	if *applied {
 		t.Error("plan applied a step")
+	}
+}
+
+// The subject column fits the longest subject, so "docker updates" lines
+// up with the rest; 12 is the least.
+func TestImpactSubjectColumnFitsTheLongest(t *testing.T) {
+	r := impactReport{Box: "lab", Machine: &inventory.Inventory{Hostname: "lab"}, Items: []engine.ImpactItem{
+		{Group: engine.ImpactRestarts, Subject: "docker updates", Detail: "each restarts the system daemon"},
+		{Group: engine.ImpactRestarts, Subject: "sshd", Detail: "reloads"},
+	}}
+	var b bytes.Buffer
+	printImpact(&b, r, false)
+	for _, want := range []string{"\n  docker updates each restarts the system daemon\n", "\n  sshd           reloads\n"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, b.String())
+		}
+	}
+	b.Reset()
+	printImpact(&b, impactReport{Box: "lab", Machine: r.Machine, Items: r.Items[1:]}, false)
+	if !strings.Contains(b.String(), "\n  sshd         reloads\n") {
+		t.Errorf("short subjects keep 12 columns:\n%s", b.String())
 	}
 }
