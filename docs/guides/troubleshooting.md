@@ -226,6 +226,8 @@ keelbox login acme claude-code
 
 Its log, as the agent: `journalctl --user -u keelbox-claude-remote-control.service`.
 
+`remote-control-trust` warns about repositories in the Remote Control folder whose hooks or `.mcp.json` servers a session there would run without asking: [repositories in the folder](remote-control.md#repositories-in-the-folder).
+
 ### Agent sandboxes
 
 Doctor fails `sandbox` or `codex-sandbox`, or Codex stops with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Claude Code and Codex run commands under bwrap, which Ubuntu allows only with an AppArmor profile; on 24.04 keelbox loads Ubuntu's as `/etc/apparmor.d/keelbox-bwrap`.

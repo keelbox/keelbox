@@ -33,6 +33,15 @@ Sessions start in `~/projects`; `directory` and `spawn` change that: [config](..
 
 Open the Code tab in the Claude app, or claude.ai/code, and start a session: pick the box as the computer, then the folder Remote Control runs in (`~/projects` unless `directory` says otherwise) or one inside it.
 
+## Repositories in the folder
+
+Claude Code asks before it trusts a repository you open in a terminal, but not before a Remote Control session started in one inside `~/projects`. Such a session would use the repository's hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect the servers in its `.mcp.json`, without asking. Doctor warns (`remote-control-trust`) about each repository there that has these and that Claude Code was not told to trust, looking up to three folders down, skipping hidden folders and `node_modules`, and not checking folders that are not repositories. Read its `.claude/` folders and `.mcp.json` files, subfolders included, then open Claude Code in it once and answer yes:
+
+```sh
+keelbox ssh acme
+cd ~/projects/shop-api && claude
+```
+
 ## Check it
 
 `keelbox status acme` says whether the service runs. Claude Code's errors are in the agent's journal:

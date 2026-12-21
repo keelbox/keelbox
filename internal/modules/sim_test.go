@@ -90,6 +90,10 @@ type sim struct {
 	rcShows int
 	// codexSignedIn is what `codex login status` reports.
 	codexSignedIn bool
+	// rcRepos is what the check of repositories under Remote Control's
+	// directory prints (rcReposPy); a non-zero rcReposExit is its exit code.
+	rcRepos     string
+	rcReposExit int
 	// noPackage are names apt has no package for. conflicts maps a
 	// package to the installed ones apt would remove to install it.
 	noPackage map[string]bool
@@ -680,6 +684,15 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res(strings.ReplaceAll(table, " counter ", " counter packets 0 bytes 0 "))
 		}
 		return res("")
+	case "/usr/bin/python3":
+		if c.User != "agent" || arg(2) != rcReposPy {
+			return failed(c)
+		}
+		if s.rcReposExit != 0 {
+			r := system.Result{ExitCode: s.rcReposExit}
+			return r, &system.ExitError{Cmd: c, Result: r}
+		}
+		return res(s.rcRepos)
 	case "sshd":
 		if arg(0) == "-T" && arg(1) == "-C" {
 			data, _ := s.ReadFile(sshdDropIn)

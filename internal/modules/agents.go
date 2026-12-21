@@ -204,6 +204,7 @@ func (Agents) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	if e.Cfg.RemoteControl() {
 		out = append(out, verifyRemoteControl(ctx, e))
+		out = append(out, verifyRemoteControlRepos(ctx, e)...)
 	}
 	return out
 }
