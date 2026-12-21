@@ -162,7 +162,7 @@ A development build, whose `version` shows a git description or `dev`, never dow
 |---|---|---|
 | `release` | | Recorded in the logbook at every apply, and compared by the downgrade guard. |
 | `os.ubuntu`, `os.arch` | | The supported platforms: Ubuntu 24.04 and 26.04, amd64 and arm64. apply refuses any other. |
-| `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version. The apt key must match the fingerprint. |
+| `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version, and pins apt to the series. The apt key must match the fingerprint. |
 | `tailscale.gpg_fingerprint`, `github_cli.gpg_fingerprint` | key | The apt keys must match. The packages are the repository's current ones. |
 | `mise.version`, `mise.sha256` | exact | Installs that mise, checked against the SHA-256 for the box's architecture. |
 | `node`, `pnpm` | exact | Installed through mise for the agent. |
@@ -173,3 +173,13 @@ A development build, whose `version` shows a git description or `dev`, never dow
 An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
 
 Checksums and key fingerprints come from the vendors. The source of the Caddy, mise and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
+
+## Updates between applies
+
+unattended-upgrades installs updates from the Tailscale, Docker and GitHub CLI repositories along with Ubuntu's, for each feature that is on. It runs once a day, between 06:00 and 07:00 in the box's timezone, or soon after boot if the box was off then; after `keelbox resume` it can overlap the apply.
+
+- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` means apt's upgrades and unattended-upgrades take the newest `5:SERIES.*` and nothing else; apply moves it with the series. containerd, Buildx and Compose take Docker's newest.
+- **A Docker update restarts the system daemon**, stopping its containers. Those with a restart policy come back, as after a reboot. Give one a policy with `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker runs on until it restarts.
+- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for seconds and returns with its address and sign-in. A new connection then fails; an open SSH session is expected to wait.
+
+To keep a package where it is, hold it as the admin: `sudo apt-mark hold tailscale`.

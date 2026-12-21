@@ -13,6 +13,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/logbook"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // keelbox plan --impact: what apply would change on a machine already in
@@ -129,6 +130,14 @@ func machineLine(r impactReport) string {
 func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 	fmt.Fprintln(out, machineLine(r))
 	marked := false
+	// The subject column fits the longest subject listed, from 12 to 20
+	// columns; a longer one overflows.
+	width := 12
+	for _, it := range r.Items {
+		if w := ui.Width(it.Subject); (!onlyGated || it.Gate) && w > width {
+			width = min(w, 20)
+		}
+	}
 	for _, g := range engine.ImpactGroups {
 		var items []engine.ImpactItem
 		for _, it := range r.Items {
@@ -149,7 +158,7 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 			if it.Hint != "" {
 				d += " (" + it.Hint + ")"
 			}
-			fmt.Fprintf(out, "%s%-12s %s\n", mark, it.Subject, d)
+			fmt.Fprintf(out, "%s%s %s\n", mark, it.Subject+strings.Repeat(" ", max(0, width-ui.Width(it.Subject))), d)
 		}
 	}
 	if len(r.Items) == 0 {

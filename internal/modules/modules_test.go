@@ -954,3 +954,114 @@ func TestPrimerCodexOverride(t *testing.T) {
 		t.Errorf("without Codex: %+v", fs)
 	}
 }
+
+// unattended-upgrades updates from the vendor repositories keelbox added
+// and from no other, matched on the host each source file names. Docker
+// Engine is held to the manifest's series by an apt pin written before the
+// packages, so neither apt nor unattended-upgrades leaves it.
+func TestUnattendedUpgradesTakeTheVendorReposKeelboxAdded(t *testing.T) {
+	ctx := context.Background()
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	uu := s.content(uuLocalFile)
+	for _, w := range []string{
+		`Unattended-Upgrade::Automatic-Reboot "false";`,
+		"Unattended-Upgrade::Origins-Pattern {\n",
+		`"site=pkgs.tailscale.com";`, `"site=download.docker.com";`, `"site=cli.github.com";`,
+		dockerPin,
+	} {
+		if !strings.Contains(uu, w) {
+			t.Errorf("%s lacks %q:\n%s", uuLocalFile, w, uu)
+		}
+	}
+	if strings.Contains(uu, "Unattended-Upgrade::Allowed-Origins") || strings.Contains(uu, "#clear") {
+		t.Errorf("%s must add to Ubuntu's origins, not replace them:\n%s", uuLocalFile, uu)
+	}
+	// Each site is the host of the source keelbox wrote for it.
+	for src, site := range map[string]string{tailscaleSources: "pkgs.tailscale.com", dockerSources: "download.docker.com", ghSources: "cli.github.com"} {
+		if !strings.Contains(s.content(src), "https://"+site+"/") {
+			t.Errorf("%s does not name %s:\n%s", src, site, s.content(src))
+		}
+	}
+
+	series := e.M.Docker.Series
+	pin := s.content(dockerPin)
+	for _, w := range []string{
+		"Managed by keelbox",
+		"Package: docker-ce docker-ce-cli docker-ce-rootless-extras\nPin: version 5:" + series + ".*\nPin-Priority: 990\n",
+		"Package: docker-ce docker-ce-cli docker-ce-rootless-extras\nPin: version *\nPin-Priority: -1\n",
+	} {
+		if !strings.Contains(pin, w) {
+			t.Errorf("%s lacks %q:\n%s", dockerPin, w, pin)
+		}
+	}
+	if strings.Index(pin, "5:"+series+".*") > strings.Index(pin, "version *") {
+		t.Errorf("apt takes the first matching entry: the series must come first:\n%s", pin)
+	}
+	order := map[string]int{}
+	for i, st := range (Runtime{}).Steps(e) {
+		order[st.Name] = i
+	}
+	if order["docker-series-pin"] >= order["docker-packages"] || order["docker-series-pin"] <= order["docker-repo"] {
+		t.Errorf("the pin must be written after the source and before the packages: %v", order)
+	}
+
+	// A new series in a release moves the pin with it.
+	m := *e.M
+	m.Docker.Series = "30"
+	e.M = &m
+	var step *engine.Step
+	for _, st := range (Runtime{}).Steps(e) {
+		if st.Name == "docker-series-pin" {
+			step = &st
+		}
+	}
+	if step == nil {
+		t.Fatal("no docker-series-pin step")
+	}
+	if st, err := step.Check(ctx, e); err != nil || st.OK {
+		t.Errorf("a new series left the pin converged: %+v %v", st, err)
+	}
+	if err := step.Apply(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if pin := s.content(dockerPin); !strings.Contains(pin, "Pin: version 5:30.*\nPin-Priority: 990\n") || strings.Contains(pin, "5:"+series+".*") {
+		t.Errorf("pin after a series bump:\n%s", pin)
+	}
+
+	// Only the repositories this config adds; Docker's pin goes with Docker.
+	for _, tc := range []struct {
+		extra string
+		want  []string
+	}{
+		{"runtime:\n  docker: false\n", []string{"pkgs.tailscale.com", "cli.github.com"}},
+		{"runtime:\n  gh: false\naccess:\n  tailscale:\n    enabled: false\n", []string{"download.docker.com"}},
+		{"runtime:\n  docker: false\n  gh: false\naccess:\n  tailscale:\n    enabled: false\n", nil},
+	} {
+		s2 := newSim(t)
+		s2.AddFile(dockerPin, dockerPinConfig(series), 0o644)
+		e2 := simEnv(t, s2, testConfig(t, tc.extra))
+		if _, err := engine.Apply(ctx, e2, All()); err != nil {
+			t.Fatal(err)
+		}
+		uu := s2.content(uuLocalFile)
+		for _, site := range []string{"pkgs.tailscale.com", "download.docker.com", "cli.github.com"} {
+			if got, want := strings.Contains(uu, `"site=`+site+`"`), slices.Contains(tc.want, site); got != want {
+				t.Errorf("%q: site=%s in the origins is %v, want %v:\n%s", tc.extra, site, got, want, uu)
+			}
+		}
+		if got := strings.Contains(uu, "Origins-Pattern"); got != (len(tc.want) > 0) {
+			t.Errorf("%q: Origins-Pattern present %v:\n%s", tc.extra, got, uu)
+		}
+		docker := slices.Contains(tc.want, "download.docker.com")
+		if s2.has(dockerPin) != docker || strings.Contains(uu, dockerPin) != docker {
+			t.Errorf("%q: Docker pin present %v, named %v, want %v", tc.extra, s2.has(dockerPin), strings.Contains(uu, dockerPin), docker)
+		}
+		if second, err := engine.Apply(ctx, e2, All()); err != nil || len(second.Changes) != 0 {
+			t.Errorf("%q: second apply changed %v (%v)", tc.extra, second.Changes, err)
+		}
+	}
+}

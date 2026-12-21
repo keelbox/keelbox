@@ -29,7 +29,7 @@ keelbox works on either. A box can be a cloud server, a VM on your own computer,
 - the agent in its own account without sudo, with its own rootless Docker, apart from your admin account;
 - key-only SSH, a firewall and Tailscale, with public SSH closed once the tailnet works;
 - tmux sessions that come back after a reboot, with Claude Code and Codex conversations reopened;
-- previews, backups, notifications, and unattended security updates, with a reboot at night when one needs it;
+- previews, backups, notifications, and unattended security updates, also from the vendor repositories keelbox adds, with a reboot at night when one needs it;
 - tool versions from a tested release manifest, apart from Claude Code and Codex, which update themselves;
 - `keelbox doctor`, which checks each of these on the running box.
 

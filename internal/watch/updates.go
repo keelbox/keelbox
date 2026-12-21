@@ -15,7 +15,8 @@ import (
 
 // Pending OS updates and a needed reboot: a new server
 // from an old image has many, and unattended-upgrades installs only the
-// security ones, once a day; a reboot follows host.auto_reboot (reboot.go).
+// security ones and those from the vendor repositories keelbox added, once
+// a day; a reboot follows host.auto_reboot (reboot.go).
 
 const (
 	// AptCheck is Ubuntu's update counter (update-notifier-common), the

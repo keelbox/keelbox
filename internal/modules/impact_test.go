@@ -110,6 +110,7 @@ func TestImpactOnAHomeServer(t *testing.T) {
 		"  keeps runtime docker",
 		"  keeps sessions sam",
 		"  restarts host sshd",
+		"  restarts runtime docker updates",
 		"* cuts host 8095/tcp",
 		"* cuts host sam",
 		"* cuts host samba",
@@ -368,5 +369,67 @@ func TestImpactNamesKnownServices(t *testing.T) {
 		if it.Subject == "unifi" && (it.Group != engine.ImpactKeeps || it.Detail != "UniFi Network Application (container unifi, host network) stays open to the LAN (host.firewall.allow unifi)") {
 			t.Errorf("unifi kept: %+v", it)
 		}
+	}
+}
+
+// From the first apply on, unattended-upgrades restarts the system Docker
+// daemon at each Docker Engine update and tailscaled at each Tailscale
+// update (ADR 0106). Like the nightly reboot, neither gates: the Docker
+// item names the containers that would stay stopped, with the fix.
+func TestImpactUnattendedRestarts(t *testing.T) {
+	find := func(items []engine.ImpactItem, subject string) *engine.ImpactItem {
+		for _, it := range items {
+			if it.Subject == subject {
+				return &it
+			}
+		}
+		return nil
+	}
+	s := homeServer(t)
+	s.AddFile(dockerDaemon, `{"log-driver": "json-file", "log-opts": {"max-file": "3", "max-size": "10m"}}`+"\n", 0o644)
+	s.units["tailscaled.service"] = true
+	items := impactOf(t, s, "")
+	if it := find(items, "docker"); it != nil && it.Group == engine.ImpactRestarts {
+		t.Fatalf("apply restarts a configured daemon: %+v", it)
+	}
+	it := find(items, "docker updates")
+	if it == nil || it.Group != engine.ImpactRestarts || it.Gate ||
+		!strings.Contains(it.Detail, "Docker Engine updates in the 29 series once a day (06:00 to 07:00 UTC)") ||
+		!strings.Contains(it.Detail, "db, web come back (restart policy); scratch has no restart policy and stays stopped") ||
+		it.Hint != "sudo docker update --restart unless-stopped scratch brings it back" {
+		t.Errorf("docker updates: %+v", it)
+	}
+	ts := find(items, "tailscaled")
+	if ts == nil || ts.Group != engine.ImpactRestarts || ts.Gate || ts.Module != "access" ||
+		!strings.Contains(ts.Detail, "restarts tailscaled") || !strings.Contains(ts.Hint, "apt-mark hold tailscale") {
+		t.Errorf("tailscaled: %+v", ts)
+	}
+
+	// Beside apply's own restart, and when Docker is replaced.
+	if it := find(impactOf(t, homeServer(t), ""), "docker updates"); it == nil || it.Gate {
+		t.Errorf("docker updates beside apply's restart: %+v", it)
+	}
+	s = homeServer(t)
+	for _, p := range dockerPackages {
+		delete(s.pkgs, p)
+	}
+	s.pkgs["docker.io"] = "1"
+	if it := find(impactOf(t, s, ""), "docker updates"); it == nil || it.Gate || !strings.HasPrefix(it.Detail, "after that, unattended-upgrades installs") || !strings.Contains(it.Detail, "scratch has no restart policy") {
+		t.Errorf("docker updates when docker.io is replaced: %+v", it)
+	}
+	// Two that stay stopped: "them".
+	if h := restartPolicyHint([]string{"a", "b"}); h != "sudo docker update --restart unless-stopped a b brings them back" {
+		t.Errorf("hint for two: %s", h)
+	}
+
+	// No unattended updates, no such restarts.
+	s = homeServer(t)
+	s.units["tailscaled.service"] = true
+	items = impactOf(t, s, "host:\n  unattended_upgrades: false\n")
+	if it := find(items, "docker updates"); it != nil {
+		t.Errorf("unattended_upgrades: false: %+v", it)
+	}
+	if it := find(items, "tailscaled"); it != nil {
+		t.Errorf("unattended_upgrades: false: %+v", it)
 	}
 }

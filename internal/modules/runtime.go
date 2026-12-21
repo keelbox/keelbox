@@ -28,6 +28,8 @@ const (
 	miseBin       = "/usr/local/bin/mise"
 	ghKeyring     = "/etc/apt/keyrings/githubcli-archive-keyring.gpg"
 	ghSources     = "/etc/apt/sources.list.d/github-cli.list"
+	ghRepoURL     = "https://cli.github.com/packages"
+	dockerPin     = "/etc/apt/preferences.d/keelbox-docker"
 )
 
 // DockerConflicts are packages Docker documents as conflicting.
@@ -47,6 +49,7 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 			dockerConflictsStep(),
 			aptKeyStep("docker-key", dockerBaseURL+"/gpg", dockerKeyring, e.M.Docker.GPGFingerprint),
 			dockerSourceStep(e),
+			engine.FileStep("docker-series-pin", engine.File{Path: dockerPin, Content: []byte(dockerPinConfig(e.M.Docker.Series)), Mode: 0o644}),
 			dockerPackagesStep(),
 			daemonJSONStep("docker-daemon-json", dockerDaemon, "root", func(ctx context.Context, e *engine.Env) error {
 				// Only when the file changed: a restart stops running containers.
@@ -60,11 +63,14 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 		)
 		steps = append(steps, dockerGuardSteps(e.Cfg)...)
 		steps = append(steps, rootlessSteps(e)...)
+	} else {
+		// keelbox leaves an existing Docker alone, without holding it.
+		steps = append(steps, absentStep("docker-series-pin", dockerPin))
 	}
 	if e.Cfg.GH() {
 		steps = append(steps,
-			aptKeyStep("gh-key", "https://cli.github.com/packages/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint),
-			aptSourceStep("gh-repo", ghSources, fmt.Sprintf("# Managed by keelbox.\ndeb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n", e.Facts.Arch, ghKeyring)),
+			aptKeyStep("gh-key", ghRepoURL+"/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint),
+			aptSourceStep("gh-repo", ghSources, fmt.Sprintf("# Managed by keelbox.\ndeb [arch=%s signed-by=%s] %s stable main\n", e.Facts.Arch, ghKeyring, ghRepoURL)),
 			engine.PackagesStep("gh-package", func(*engine.Env) []string { return []string{"gh"} }),
 		)
 	}
@@ -149,6 +155,20 @@ func dockerSourceStep(e *engine.Env) engine.Step {
 		return apply(ctx, e)
 	}
 	return s
+}
+
+// dockerPinConfig holds Docker Engine to the manifest's major series for
+// apt itself, so unattended-upgrades (which may update from Docker's
+// repository, unattendedConfig) takes the newest version in the series and
+// never one outside it. apt uses the first entry that matches a version.
+// An install that names its version, as dockerPackagesStep's does, is not
+// held back: apply moves the series by rewriting this file first.
+func dockerPinConfig(series string) string {
+	pkgs := "docker-ce docker-ce-cli docker-ce-rootless-extras"
+	return "# Managed by keelbox. Docker Engine stays in the release manifest's " + series + " series:\n" +
+		"# apt and unattended-upgrades take the newest " + series + ".x and nothing outside it.\n" +
+		"Package: " + pkgs + "\nPin: version 5:" + series + ".*\nPin-Priority: 990\n\n" +
+		"Package: " + pkgs + "\nPin: version *\nPin-Priority: -1\n"
 }
 
 var dockerPackages = []string{"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"}
