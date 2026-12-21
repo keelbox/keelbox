@@ -432,13 +432,14 @@ func upThisMachine(t *testing.T) {
 		"KEELBOX_RELEASE_URL=http://127.0.0.1:8765/dl KEELBOX_TEST_RELEASE_KEYS=/home/ubuntu/rel/test-keys sh -s -- --test"
 
 	// The installer, piped, as the docs give it.
-	out := must(t, ip, "ubuntu", install, "release key signature verified", "installed keelbox "+rel.version, "Next:", "Remove: rm /home/ubuntu/.local/bin/keelbox")
+	out := must(t, ip, "ubuntu", install, "Installing keelbox "+rel.version+" for Linux", "✓ Release key signature verified", "✓ Checksum matches SHA256SUMS",
+		"✓ Installed to ~/.local/bin/keelbox", "Next, set up a box", "Remove: rm ~/.local/bin/keelbox")
 	fmt.Fprintf(&transcript, "%s\n", out)
 	logf(t, "PASS installer: signature and checksums checked, installed to ~/.local/bin")
 
 	// keelbox up on a terminal, Ctrl-C while the runtime module applies.
 	sshInput(t, ip, "ubuntu", ptyDriver, "cat > /home/ubuntu/rel/kb_pty_driver.py")
-	up := "~/.local/bin/keelbox up " + box + " --provider local --lan-ports 8095 --agents none --gh --tailscale=false --git-name kb-e2e --git-email kb-e2e@example.com --agent-permissions auto --yes"
+	up := "~/.local/bin/keelbox up " + box + " --provider local --lan-ports 8095 --agents none --gh --tailscale=false --git-name kb-e2e --git-email kb-e2e@example.com --agent-permissions auto --auto-reboot nightly --yes"
 	out, err := sshLong(t, ip, "ubuntu", "TERM=xterm-256color LANG=C.UTF-8 python3 /home/ubuntu/rel/kb_pty_driver.py runtime "+up, 30*time.Minute)
 	fmt.Fprintf(&transcript, "--- keelbox up on a terminal, Ctrl-C during runtime ---\n%s\n", out)
 	// What shows, as one line: styles, card borders and wrapping removed.
@@ -458,7 +459,7 @@ func upThisMachine(t *testing.T) {
 	// The installer's up continues it, without a terminal, to sign-in.
 	out, err = sshLong(t, ip, "ubuntu", install+" up "+box, 30*time.Minute)
 	fmt.Fprintf(&transcript, "--- installer, then keelbox up ---\n%s\n", out)
-	if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(out, "already installed") || !strings.Contains(out, "starting keelbox up") ||
+	if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(out, "already installed") || !strings.Contains(out, "Starting keelbox up") ||
 		!strings.Contains(out, "continuing "+box) || !strings.Contains(out, "signing in is yours to do") {
 		t.Fatalf("sh -s -- up did not continue to sign-in (%v):\n%s", err, out)
 	}
