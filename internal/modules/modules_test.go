@@ -839,7 +839,8 @@ func TestPrimerAgentNotes(t *testing.T) {
 		t.Error("hooks without notifications")
 	}
 	p = RenderPrimer(simEnv(t, s, testConfig(t, notifyConfig)))
-	if !strings.Contains(p, "Hooks: Claude Code and Codex here run a hook keelbox manages") || strings.Contains(p, "Previews are off") {
+	if !strings.Contains(p, "Hooks: Claude Code and Codex here run a hook keelbox manages") || strings.Contains(p, "Previews are off") ||
+		!strings.Contains(p, "`/etc/claude-code/managed-settings.d/51-keelbox-hooks.json` and\n  `/etc/codex/requirements.toml`") {
 		t.Errorf("with notifications and previews:\n%s", p)
 	}
 }
