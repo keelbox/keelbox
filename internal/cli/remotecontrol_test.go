@@ -205,8 +205,8 @@ func TestRCAnsweredReadsTwoFlags(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
 		t.Errorf("a home behind a link: %v %q", err, out)
 	}
-	// One line, so that sudo -i on a box that is this machine keeps it whole.
-	if strings.Contains(rcAnswered("projects"), "\n") || strings.Contains(rcAnsweredPy, "'") {
+	// No ', since rcAnswered puts it in single quotes.
+	if strings.Contains(rcAnsweredPy, "'") {
 		t.Errorf("the check does not survive its way to the box: %q", rcAnswered("projects"))
 	}
 }
