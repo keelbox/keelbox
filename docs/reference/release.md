@@ -176,10 +176,10 @@ Checksums and key fingerprints come from the vendors. The source of the Caddy, m
 
 ## Updates between applies
 
-unattended-upgrades installs updates from the Tailscale, Docker and GitHub CLI repositories as well as Ubuntu's, each only while its feature is on, once a day between 06:00 and 07:00 in the box's timezone.
+unattended-upgrades installs updates from the Tailscale, Docker and GitHub CLI repositories along with Ubuntu's, for each feature that is on. It runs once a day, between 06:00 and 07:00 in the box's timezone, or soon after boot if the box was off then; after `keelbox resume` it can overlap the apply.
 
-- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` lets apt take the newest 29.x and nothing outside it. A release with a new series moves the pin at the next apply. containerd, Buildx and Compose take Docker's newest.
-- **A Docker update restarts the system daemon**, which stops its containers. Those with a restart policy come back; the others stay stopped, as after a reboot: `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker keeps running the old version until it restarts.
-- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for a few seconds, then returns with the same address and sign-in. A new connection in those seconds fails; an open SSH session waits, as through a short network drop.
+- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` lets apt take the newest `5:SERIES.*` and nothing else; apply moves it with the series. containerd, Buildx and Compose take Docker's newest.
+- **A Docker update restarts the system daemon**, stopping its containers. Those with a restart policy come back, as after a reboot: `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker runs on until it restarts.
+- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for a few seconds and returns with the same address and sign-in. A new connection then fails; an open SSH session is expected to wait.
 
 To keep a package where it is, hold it as the admin: `sudo apt-mark hold tailscale`.

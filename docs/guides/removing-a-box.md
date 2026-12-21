@@ -86,6 +86,7 @@ These stay; remove each only if you want the effect listed:
 | `~/.local/bin/claude`, `~/.local/share/claude`, `~/.local/bin/codex` in the agent's home | removes the agent's `claude` and `codex` |
 | `/etc/claude-code/managed-settings.d/51-keelbox-hooks.json`, `/etc/codex/requirements.toml` | removes keelbox's notification hooks |
 | Docker, Tailscale, gh and the base packages | remove them with `apt`; mise is the single file `/usr/local/bin/mise` |
+| `/etc/apt/apt.conf.d/52keelbox-unattended-upgrades`, `/etc/apt/preferences.d/keelbox-docker` | stops unattended updates from Tailscale's, Docker's and GitHub CLI's repositories, and lets Docker Engine leave its series |
 | The accounts | `sudo userdel -r agent`, and `sudo userdel -r admin` from another account with sudo |
 
 Every path keelbox writes is in [files on the box](../reference/box-files.md).

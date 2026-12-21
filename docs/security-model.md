@@ -292,7 +292,7 @@ With `auto`, the default, the agent has any package installed that passes the [c
 - apt may upgrade a dependency, never a deny-listed one;
 - an install runs as root, outside `users.agent.limits`, and can fill the disk.
 
-Unattended updates patch a package once Ubuntu ships a fix, and Tailscale, Docker and GitHub CLI once their vendors publish one; nothing before that, and nothing from a source keelbox did not add. `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
+Unattended updates patch a package once Ubuntu ships a fix, Tailscale and GitHub CLI once their vendors publish one, and Docker Engine once Docker publishes one in the release's series; nothing before that, and nothing from a source keelbox did not add. `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
 
 ### `users.agent.permissions: full`
 
@@ -360,7 +360,7 @@ Every notification tells the channel's operator the box name, a project's direct
 
 | What | keelbox does | You do |
 |---|---|---|
-| Patching | Enables unattended security updates, and updates from the Tailscale, Docker and GitHub CLI repositories it added, Docker Engine held to the release's major series by an apt pin. With `host.auto_reboot` nightly (the default) or weekly, reboots an idle box at night for an update. The end-to-end test checks the config and runs unattended-upgrade's dry run. | Leave both on. With `never`, run `keelbox reboot` when status says so. Give system containers a restart policy: a Docker update restarts the daemon. Apply new keelbox releases. |
+| Patching | Enables unattended security updates, and updates from the Tailscale, Docker and GitHub CLI repositories it added: Docker Engine once Docker publishes one in the release's series, held there by an apt pin. With `host.auto_reboot` nightly (the default) or weekly, reboots an idle box at night for an update. The end-to-end test checks the config, runs unattended-upgrade's dry run, and runs a real Docker update. | Leave both on. With `never`, run `keelbox reboot` when status says so. Give system containers a restart policy: a Docker update restarts the daemon. Apply new keelbox releases. |
 | What the agent may change | `auto` is the default. `keelbox status` lists what was installed. keelbox never removes a package. | Use `manual` on a machine that also runs your own services or data. Keep `full` for a box you would hand to the agent whole. Remove a package with `sudo apt-get remove NAME`. |
 | Parked boxes | `keelbox destroy` deletes the snapshot. | Guard access to the cloud account. Revoke the agent's sign-ins when you park or destroy. |
 | SSH keys | sshd forwards no SSH agent to the agent. | Give the agent its own key. Keep the admin key off the box, behind a passphrase or hardware key. Rotate a key you suspect. |
