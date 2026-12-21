@@ -101,19 +101,26 @@ func (a *awsCloud) sweepSnapshots(ctx context.Context, logf func(string, ...any)
 		if len(left.Names) > 1 {
 			each = "Each is"
 		}
-		return &errSnapshotsStay{fmt.Sprintf("%v. %s billed from when it is complete until it is deleted. Once complete: keelbox destroy %s", err, each, a.cfg.Box)}
+		return &errSnapshotsLeft{msg: fmt.Sprintf("%v. %s billed from when it is complete until it is deleted", err, each), pending: true}
 	case err != nil:
-		return fmt.Errorf("a snapshot of %s could not be deleted: %w. It is billed until it is: keelbox destroy %s", a.cfg.Box, err, a.cfg.Box)
+		return &errSnapshotsLeft{msg: fmt.Sprintf("a snapshot of %s could not be deleted: %v. It is billed until it is", a.cfg.Box, err)}
 	}
 	return nil
 }
 
-func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) {
-	if err := a.sweepSnapshots(ctx, logf); err != nil {
-		logf("warning: %v", err)
-	}
-	if ip, err := aws.ReleaseStaticIP(ctx, a.cl, a.cfg.Box); err == nil && ip != nil {
+// sweepLeft is sweep, with the snapshots it leaves as the error.
+func (a *awsCloud) sweepLeft(ctx context.Context, logf func(string, ...any)) error {
+	err := a.sweepSnapshots(ctx, logf)
+	if ip, ierr := aws.ReleaseStaticIP(ctx, a.cl, a.cfg.Box); ierr == nil && ip != nil {
 		logf("released static IP %s (%s)", ip.Name, ip.IPAddress)
+	}
+	return err
+}
+
+func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) {
+	var left *errSnapshotsLeft
+	if err := a.sweepLeft(ctx, logf); errors.As(err, &left) {
+		logf("warning: %s", left.fix(a.cfg.Box))
 	}
 }
 

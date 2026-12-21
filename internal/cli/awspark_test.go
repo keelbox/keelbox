@@ -791,6 +791,22 @@ func TestAWSResizeInterruptedDuringTheSnapshotWait(t *testing.T) {
 		"keelbox: acme is still small_3_0 and runs again at 203.0.113.7. Once snapshot "+snap.Name+" is complete, try again: keelbox resize acme\n")
 }
 
+// An AWS box this computer destroyed, with nothing left of it, is not
+// taken for one with leftovers: destroy says there is no instance.
+func TestAWSDestroyedBoxWithNothingLeft(t *testing.T) {
+	w := newAWSWorld(t)
+	if code, out := w.do(t, "destroy", options{yes: true, discardWork: true}, nil); code != 0 {
+		t.Fatalf("destroy: exit %d\n%s", code, out)
+	}
+	if _, ok := loadDestroyedMark("acme"); !ok {
+		t.Fatal("the box is not noted as destroyed")
+	}
+	code, out := w.do(t, "destroy", options{}, nil)
+	if code != 1 || strings.Contains(out, "what it left is deleted now") || !strings.Contains(out, "no Lightsail instance") {
+		t.Errorf("destroy again: exit %d\n%s", code, out)
+	}
+}
+
 // When the server cannot be started again after park left a snapshot
 // behind, park says both, and ends with the command that starts it.
 func TestAWSParkLeftASnapshotAndCouldNotStart(t *testing.T) {
@@ -862,6 +878,10 @@ type unlisted struct{ cloud }
 
 func (unlisted) underWay(context.Context) ([]pendingSnapshot, error) {
 	return nil, errors.New("listing snapshots: throttled")
+}
+
+func (unlisted) leftover(context.Context) (bool, error) {
+	return false, errors.New("listing snapshots: throttled")
 }
 
 // When the snapshots under way cannot be listed, park and resize stop

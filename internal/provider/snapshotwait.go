@@ -32,9 +32,10 @@ const ReadTries = 10
 // Reads counts the reads of a wait that failed in a row.
 type Reads struct{ failed int }
 
-// Ends reports whether the read that returned err ends the wait: ctx is
-// done, or ReadTries reads in a row have failed. A read that worked
-// starts the count again.
+// Ends counts one read of a wait, which returned err, and reports whether
+// it ends the wait. A read that worked (err nil) never does, and starts
+// the count again. A failed one does when ctx is done or it is the
+// ReadTries-th failed read in a row.
 func (r *Reads) Ends(ctx context.Context, err error) bool {
 	if err == nil {
 		r.failed = 0

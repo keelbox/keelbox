@@ -629,6 +629,48 @@ func TestSnapshotReadsThatFailAreTriedAgain(t *testing.T) {
 	}
 }
 
+// A snapshot that completes as the wait runs out is kept, not deleted.
+func TestASnapshotCompleteAtTheDeadlineIsKept(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	ctx := context.Background()
+	if err := Stop(ctx, cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	cli.SnapshotPolls, snapshotWait = 1, waitFor(0)
+	s, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in)
+	if err != nil || s == nil || s.State != "available" || called(cli, "lightsail delete-instance-snapshot") != 0 {
+		t.Errorf("snapshot complete at the deadline: %+v, %v", s, err)
+	}
+}
+
+// cancelling stops the AWS CLI that creates the snapshot, as Ctrl-C does.
+type cancelling struct {
+	Runner
+	cancel func()
+}
+
+func (c cancelling) Run(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) > 1 && args[1] == "create-instance-snapshot" {
+		c.cancel()
+		return nil, []byte("signal: interrupt\n"), 130, nil
+	}
+	return c.Runner.Run(ctx, args)
+}
+
+// A cancel that stops the create call is reported as the cancel.
+func TestASnapshotCancelledAtTheCreateSaysSo(t *testing.T) {
+	cli, cl, in := parkedAccount(t)
+	if err := Stop(context.Background(), cl, "acme", in, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl.Run = cancelling{Runner: cli, cancel: cancel}
+	if _, err := ParkSnapshot(ctx, cl, boxConfig(t, ", bundle: small_3_0"), in); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled at the create: %v", err)
+	}
+}
+
 // When the snapshot's state cannot be read, Lightsail's refusal to delete
 // it while it is pending is taken as the answer.
 func TestASnapshotRefusedAsPendingIsLeft(t *testing.T) {

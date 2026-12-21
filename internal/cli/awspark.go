@@ -103,10 +103,14 @@ func (a *awsCloud) snapshotWait(srv *cloudServer) (time.Duration, int) {
 }
 
 // unfinished is err, or an *errSnapshotLeft for a snapshot Lightsail was
-// still making when keelbox stopped waiting for it.
+// still making when keelbox stopped waiting for it. A cancel says so in
+// words.
 func unfinished(err error) error {
 	var left *aws.Unfinished
 	if !errors.As(err, &left) {
+		if errors.Is(err, context.Canceled) {
+			return errors.New("it was interrupted")
+		}
 		return err
 	}
 	why := err.Error()
@@ -116,20 +120,32 @@ func unfinished(err error) error {
 	return &errSnapshotLeft{ref: "snapshot " + left.Name, fix: left.Fix, why: why, cause: err}
 }
 
-func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
+// snapshots is the region's snapshots: as parked last listed them, once,
+// or listed now.
+func (a *awsCloud) snapshots(ctx context.Context) ([]aws.Snapshot, error) {
 	all := a.listed
 	a.listed = nil
-	if all == nil {
-		var err error
-		if all, err = a.cl.Snapshots(ctx); err != nil {
-			return nil, err
-		}
+	if all != nil {
+		return all, nil
+	}
+	return a.cl.Snapshots(ctx)
+}
+
+func (a *awsCloud) underWay(ctx context.Context) ([]pendingSnapshot, error) {
+	all, err := a.snapshots(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var out []pendingSnapshot
 	for _, s := range aws.PendingIn(all, a.cfg.Box) {
 		out = append(out, pendingSnapshot{ref: "snapshot " + s.Name, check: a.cl.SnapshotStateCommand(s.Name)})
 	}
 	return out, nil
+}
+
+func (a *awsCloud) leftover(ctx context.Context) (bool, error) {
+	all, err := a.snapshots(ctx)
+	return len(aws.MadeFor(all, a.cfg.Box)) > 0, err
 }
 
 // resizesBySnapshot marks Lightsail's resize, which saves the disk as a

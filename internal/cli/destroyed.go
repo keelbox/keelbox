@@ -65,16 +65,26 @@ var stdoutIsTerminal = func(out io.Writer) bool {
 	return ok && prompt.IsTerminal(f)
 }
 
+// markDestroyed notes here that the server of a box in the registry is
+// destroyed, and reports whether the box is in the registry.
+func markDestroyed(cfg *config.Config, o options, stderr io.Writer) bool {
+	box := cfg.Box
+	if boxRef(cfg, o.configFile) != box || !isRegistered(box) {
+		return false // a config file of the user's own: the registry has nothing to note
+	}
+	if err := saveDestroyedMark(box, destroyedMark{At: time.Now().UTC()}); err != nil {
+		notef(stderr, "warning: could not note here that the server is destroyed: %v", err)
+	}
+	return true
+}
+
 // noteDestroyed is the end of a keelbox destroy that deleted the server of
 // a box in the registry: it notes here that the server is gone and, on a
 // terminal, says that the config is kept and what to do with it.
 func noteDestroyed(cfg *config.Config, o options, stdout, stderr io.Writer) {
 	box := cfg.Box
-	if boxRef(cfg, o.configFile) != box || !isRegistered(box) {
-		return // a config file of the user's own: the registry has nothing to note
-	}
-	if err := saveDestroyedMark(box, destroyedMark{At: time.Now().UTC()}); err != nil {
-		notef(stderr, "warning: could not note here that the server is destroyed: %v", err)
+	if !markDestroyed(cfg, o, stderr) {
+		return
 	}
 	if stdoutIsTerminal(stdout) {
 		fmt.Fprintf(stdout, "keelbox: %s's config is kept: keelbox up %s creates the server again, keelbox forget %s removes the box from keelbox.\n", box, box, box)

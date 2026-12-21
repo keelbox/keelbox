@@ -725,7 +725,7 @@ func destroyParked(ctx context.Context, cl cloud, cfg *config.Config, o options,
 		return 1
 	}
 	// What create made besides the server, which park kept for resume.
-	cl.sweep(ctx, logf)
+	left := sweepLeftovers(ctx, cl, ref, logf)
 	mark, _ := loadParkMark(box)
 	st, _ := loadUpState(cfg)
 	forgetBox(cfg, mark.Address)
@@ -735,6 +735,11 @@ func destroyParked(ctx context.Context, cl cloud, cfg *config.Config, o options,
 	forgetUpState(box)
 	forgetParkMark(box)
 	stillValid(cfg, false, stdout)
+	if left != nil {
+		markDestroyed(cfg, o, stderr)
+		fmt.Fprintln(stderr, "keelbox:", left)
+		return 1
+	}
 	noteDestroyed(cfg, o, stdout, stderr)
 	return 0
 }

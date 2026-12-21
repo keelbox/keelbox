@@ -408,11 +408,16 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	}
 	args := append([]string{"--instance-snapshot-name", name, "--instance-name", cur.Name, "--tags"}, tagArgs(labels)...)
 	if err := c.lightsail(ctx, nil, "create-instance-snapshot", args...); err != nil {
+		if ctx.Err() != nil {
+			// The AWS CLI was stopped by the cancel: that is the cause.
+			err = ctx.Err()
+		}
 		return fail(err)
 	}
 	limit := snapshotWait(cur.DiskGB())
 	deadline := time.Now().Add(limit)
 	var reads provider.Reads
+	late := false
 	for missing := 0; ; {
 		s, err := c.Snapshot(ctx, name)
 		if reads.Ends(ctx, err) {
@@ -438,6 +443,11 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 			return fail(fmt.Errorf("snapshot %s is in state %s", name, s.State))
 		}
 		if time.Now().After(deadline) {
+			// Complete since the read above: kept, not deleted.
+			if s, err := c.Snapshot(ctx, name); err == nil && s != nil && s.State == "available" && !late {
+				late = true
+				continue
+			}
 			return fail(fmt.Errorf("snapshot %s is not complete after %s, %s", name, provider.Span(limit), provider.LongestFor(cur.DiskGB())))
 		}
 		if err := wait(ctx, poll); err != nil {
@@ -511,6 +521,18 @@ func Pending(ctx context.Context, cl *Client, box string) ([]Snapshot, error) {
 		return nil, err
 	}
 	return PendingIn(all, box), nil
+}
+
+// MadeFor is the snapshots among all, the region's snapshots, that
+// keelbox made for the box at a park or a resize, in any state.
+func MadeFor(all []Snapshot, box string) []Snapshot {
+	var out []Snapshot
+	for _, s := range all {
+		if s.ofBox(box) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // PendingIn is the box's snapshots among all, the region's snapshots,
