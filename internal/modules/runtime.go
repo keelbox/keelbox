@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -72,7 +73,7 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 	steps = append(steps, shellPathStep(agent))
 	steps = append(steps, environmentDStep(agent)...)
 	if e.Cfg.Node() {
-		steps = append(steps, miseBinaryStep(), miseConfigStep(e, agent), miseToolsStep(agent.Name))
+		steps = append(steps, miseBinaryStep(), miseConfigStep(e, agent), miseLegacyConfigStep(agent), miseToolsStep(agent.Name))
 	}
 	return steps
 }
@@ -464,9 +465,14 @@ func firstField(s string) string {
 	return ""
 }
 
+// miseConfig is keelbox's part of the agent's global mise config: a conf.d
+// fragment, which mise reads before ~/.config/mise/config.toml. That file is
+// the agent's own (mise use -g writes there) and overrides the fragment, so
+// apply never rewrites what the agent adds (ADR 0107).
 func miseConfig(e *engine.Env) string {
-	return fmt.Sprintf(`# Managed by keelbox from release %s. Pin per-project versions in each
-# repository's mise.toml instead of editing this file.
+	return fmt.Sprintf(`# Managed by keelbox from release %s. Your own global tools go in
+# ~/.config/mise/config.toml (mise use -g), which overrides this file; pin
+# per-project versions in each repository's mise.toml.
 [tools]
 node = "%s"
 pnpm = "%s"
@@ -482,7 +488,104 @@ func miseConfigStep(e *engine.Env, u system.User) engine.Step {
 }
 
 func miseFile(e *engine.Env, u system.User) engine.File {
-	return engine.File{Path: u.Home + "/.config/mise/config.toml", Content: []byte(miseConfig(e)), Mode: 0o644, Owner: u.Name}
+	return engine.File{Path: u.Home + miseFragment, Content: []byte(miseConfig(e)), Mode: 0o644, Owner: u.Name}
+}
+
+const (
+	miseFragment     = "/.config/mise/conf.d/keelbox.toml"
+	miseGlobalConfig = "/.config/mise/config.toml"
+	// miseLegacyHeader starts the config.toml keelbox wrote before the
+	// fragment.
+	miseLegacyHeader = "# Managed by keelbox from release "
+)
+
+// miseLegacyLines are the lines, other than the header, that keelbox wrote
+// in config.toml before the fragment.
+var miseLegacyLines = regexp.MustCompile(`^(# repository's mise\.toml instead of editing this file\.|(node|pnpm) = "[^"]*"|# Shims, not shell activation: they also work in non-interactive shells\.|not_found_auto_install = false)$`)
+
+// miseLegacyConfigStep takes keelbox's lines out of a config.toml that an
+// older keelbox wrote, keeping anything the agent added, and removes the
+// file when nothing else is left: config.toml overrides the fragment, so
+// the old pins would otherwise win.
+func miseLegacyConfigStep(u system.User) engine.Step {
+	path := u.Home + miseGlobalConfig
+	read := func(e *engine.Env) ([]byte, system.FileInfo, bool, error) {
+		fs := e.FS(u.Name)
+		st, err := fs.Stat(path)
+		if err != nil || !st.Exists || st.IsDir || st.IsSymlink {
+			return nil, st, false, err
+		}
+		data, err := fs.ReadFile(path)
+		if err != nil {
+			return nil, st, false, err
+		}
+		return data, st, strings.HasPrefix(string(data), miseLegacyHeader), nil
+	}
+	return engine.Step{
+		Name: "mise-config-legacy",
+		User: u.Name,
+		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+			_, _, legacy, err := read(e)
+			if err != nil || !legacy {
+				return engine.Converged(), err
+			}
+			return engine.Pending("move keelbox's Node and pnpm pins from %s to %s", path, u.Home+miseFragment), nil
+		},
+		Apply: func(ctx context.Context, e *engine.Env) error {
+			data, st, legacy, err := read(e)
+			if err != nil || !legacy {
+				return err
+			}
+			rest := stripMiseLegacy(string(data))
+			if rest == "" {
+				return e.FS(u.Name).Remove(path)
+			}
+			return e.FS(u.Name).WriteFile(path, []byte(rest), st.Mode, u.Name, st.Group)
+		},
+	}
+}
+
+// stripMiseLegacy removes keelbox's old lines and the tables they leave
+// empty. It returns "" when nothing but blank lines would be left.
+func stripMiseLegacy(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	var kept []string
+	for i, l := range lines {
+		if (i == 0 && strings.HasPrefix(l, miseLegacyHeader)) || miseLegacyLines.MatchString(strings.TrimSpace(l)) {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	// A table header with nothing but blank lines before the next header
+	// is one keelbox's lines left empty.
+	var out []string
+	for i, l := range kept {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "[") {
+			empty := true
+			for _, n := range kept[i+1:] {
+				nt := strings.TrimSpace(n)
+				if strings.HasPrefix(nt, "[") {
+					break
+				}
+				if nt != "" {
+					empty = false
+					break
+				}
+			}
+			if empty {
+				continue
+			}
+		}
+		if strings.TrimSpace(l) == "" && (len(out) == 0 || strings.TrimSpace(out[len(out)-1]) == "") {
+			continue
+		}
+		out = append(out, l)
+	}
+	r := strings.TrimSpace(strings.Join(out, "\n"))
+	if r == "" {
+		return ""
+	}
+	return r + "\n"
 }
 
 // miseToolsStep installs the pinned Node and pnpm for the agent user.
