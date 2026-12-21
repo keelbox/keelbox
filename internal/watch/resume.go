@@ -155,11 +155,17 @@ var (
 		"-m": true, "--model": true, "-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true,
 		"-p": true, "--profile": true, "-c": true, "--config": true, "--add-dir": true,
 	}
-	// Subcommands that are not a conversation: such a pane is left as it is.
+	// Subcommands that are not a conversation, from each CLI's --help
+	// (Claude Code 2.1.353, Codex 0.179.0) and older versions: such a pane
+	// is left as it is. claude attach opens a background session, which
+	// keeps running without the pane, so typing into it would start a
+	// second conversation.
+	claudeCommands = []string{"accept-program", "agents", "attach", "auth", "auto-mode", "config", "daemon", "doctor", "gateway", "import", "install", "kill", "logs", "mcp",
+		"migrate-installer", "plugin", "plugins", "purge", "remote-control", "respawn", "rm", "setup-token", "stop", "ultrareview", "update", "upgrade"}
 	// Codex's apply and cloud were removed in 0.175.0 and stay for older
 	// versions.
-	claudeCommands = []string{"agents", "auth", "config", "daemon", "doctor", "install", "mcp", "migrate-installer", "plugin", "remote-control", "respawn", "setup-token", "ultrareview", "update"}
-	codexCommands  = []string{"app", "app-server", "apply", "cloud", "completion", "debug", "exec", "features", "fork", "login", "logout", "mcp", "mcp-server", "review", "sandbox", "update"}
+	codexCommands = []string{"agents", "app", "app-server", "apply", "archive", "cloud", "completion", "debug", "delete", "doctor", "e", "exec", "exec-server", "features", "fork", "help",
+		"login", "logout", "mcp", "mcp-server", "migrate-nfs-db", "migrate-rollouts", "plugin", "queue", "remote-control", "review", "sandbox", "unarchive", "update"}
 )
 
 // keptFlags returns the flags in args that keep, and the first word that
@@ -205,8 +211,15 @@ func resumeCommand(e *engine.Env, p agentProc) []string {
 			return nil
 		}
 		// codex --cloud and codex resume --cloud (0.174.0) talk to a Cloud
-		// chat; resume --last would open a local one instead.
+		// chat; resume --last would open a local one instead. After -- every
+		// word is the prompt. Before it, a prompt's words cannot be told from
+		// flags in ps output, so a prompt with --cloud in it leaves the pane
+		// alone: this errs towards leaving a pane as it was.
 		for _, a := range p.args[1:] {
+			if a == "--" {
+				break
+			}
+			// Codex rejects --cloud=VALUE; matching it costs nothing.
 			if a == "--cloud" || strings.HasPrefix(a, "--cloud=") {
 				return nil
 			}
