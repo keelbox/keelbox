@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -18,6 +19,11 @@ import (
 // connect and log in, so the command never ran. It is ssh's own code; a
 // command that itself exits 255 cannot be told from it.
 const exitNoConnection = 255
+
+// tooLong is the error for a command longer than one argument may be
+// (128 KiB on Linux, about 96 KiB of command on a box that is this machine,
+// where it goes as base64). A long input goes on stdin instead.
+const tooLong = "the command is too long to pass to %s as arguments; the command did not run. Pass long input on stdin instead: keelbox ssh %s -- sh < script.sh"
 
 // plainWord is an argument the shell on the box reads as it is.
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,-]+$`)
@@ -52,7 +58,15 @@ func runOnBox(ctx context.Context, cfg *config.Config, o options, user string, s
 	if cfg.Target.Provider == config.ProviderLocal {
 		c := (&shell{user: user}).local(ctx, remote)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, stdout, stderr
-		return commandExit(ctx, c.Run())
+		if err := c.Start(); err != nil {
+			if errors.Is(err, syscall.E2BIG) {
+				failf(stderr, tooLong, cfg.Box, ref)
+			} else {
+				failf(stderr, "could not start the command on %s as %s: %v; the command did not run. Check on a terminal: keelbox ssh %s", cfg.Box, user, err, ref)
+			}
+			return 1
+		}
+		return commandExit(ctx, c.Wait())
 	}
 	var s *provider.SSH
 	if t, ok := tailnetAddr(cfg); ok && cfg.Tailscale() && isCloud(cfg.Target.Provider) {
@@ -70,6 +84,10 @@ func runOnBox(ctx context.Context, cfg *config.Config, o options, user string, s
 	opened, err := s.Exec(ctx, remote, os.Stdin, stdout, stderr)
 	if !opened && err != nil && ctx.Err() == nil {
 		var ee *exec.ExitError
+		if errors.Is(err, syscall.E2BIG) {
+			failf(stderr, tooLong, cfg.Box, ref)
+			return exitNoConnection
+		}
 		if !errors.As(err, &ee) || ee.ExitCode() == 255 {
 			fixCmd := "keelbox ssh " + ref
 			if o.admin {

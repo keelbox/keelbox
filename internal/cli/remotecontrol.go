@@ -49,8 +49,7 @@ const (
 // yes), 1 (not both, or no file yet) or 2 (a file it cannot read or parse).
 // The keys are not documented by the vendor: should they change, this
 // answers 1 and the user ends the run with Ctrl-C, as before (ADR 0073).
-// One line: sudo -i, on a box that is this machine, drops a command's
-// newlines.
+// It has no ', since rcAnswered puts it in single quotes.
 const rcAnsweredPy = `import json,os,sys; sys.excepthook=lambda *a: os._exit(2); h=os.path.expanduser("~"); f=os.path.join(h,".claude.json"); os.path.exists(f) or sys.exit(1); c=json.load(open(f)); d=os.path.join(h,sys.argv[1]); p=c.get("projects",{}); sys.exit(0 if c.get("remoteDialogSeen") is True and any(p.get(k,{}).get("hasTrustDialogAccepted") is True for k in (d,os.path.realpath(d))) else 1)`
 
 // rcAnswered is that check as a command for the agent's shell; dir is the

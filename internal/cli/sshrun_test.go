@@ -124,17 +124,22 @@ exec sh -c "$1"
 	if code, out, _ := run(append([]string{"printf", "%s|"}, quotingCases...)...); code != 0 || out != quotingWant() {
 		t.Errorf("words: %d %q, want %q", code, out, quotingWant())
 	}
+	// Longer than one argument may be: ssh never starts, and keelbox says
+	// how to pass it.
+	if code, out, e := run("printf", "%s", strings.Repeat("x", 140_000)); code != exitNoConnection || out != "" || !strings.Contains(e, "too long") || !strings.Contains(e, "keelbox ssh lab -- sh < script.sh") {
+		t.Errorf("too long: %d %q %s", code, out, e)
+	}
 	t.Setenv("FAIL", "1")
 	if code, _, e := run("true"); code != exitNoConnection || !strings.Contains(e, "could not log in to lab as kbtest at 192.0.2.10; the command did not run") {
 		t.Errorf("no connection: %d %s", code, e)
 	}
 }
 
-// On this machine as another account, through sudo -i: sudo escapes the
-// command for the login shell, which expanded $ and joined lines in the
-// words before viaSudoLogin. The fake sudo escapes as sudo and sudo-rs do.
-func TestRunOnBoxHereThroughSudo(t *testing.T) {
-	cfg, _ := fakeVendors(t)
+// useFakeSudo puts the test binary on PATH as sudo, standing in for sudo
+// -iu USER -- CMD, and makes keelbox run as someone other than kbtest, so
+// that shell.local goes through it. It returns the directory on PATH.
+func useFakeSudo(t *testing.T) string {
+	t.Helper()
 	t.Setenv("USER", "someone-else")
 	bin := t.TempDir()
 	self, err := os.Executable()
@@ -146,17 +151,44 @@ func TestRunOnBoxHereThroughSudo(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv(fakeSudoEnv, "1")
+	return bin
+}
+
+// On this machine as another account, through sudo -i: sudo escapes the
+// command for the login shell, which expanded $NAME and joined lines in the
+// words before viaSudoLogin. The fake sudo escapes as sudo and sudo-rs do.
+func TestRunOnBoxHereThroughSudo(t *testing.T) {
+	cfg, _ := fakeVendors(t)
+	bin := useFakeSudo(t)
 	var out, errb bytes.Buffer
 	o := options{hasRemote: true, remote: append([]string{"printf", "%s|"}, quotingCases...)}
 	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 0 || out.String() != quotingWant() {
 		t.Errorf("words: %d %q %q, want %q", code, out.String(), errb.String(), quotingWant())
 	}
 	out.Reset()
-	o.remote = []string{"sh", "-c", "cat; exit 7"}
-	c := (&shell{user: "kbtest"}).local(context.Background(), shellWords(o.remote))
+	c := (&shell{user: "kbtest"}).local(context.Background(), shellWords([]string{"sh", "-c", "cat; exit 7"}))
 	c.Stdin, c.Stdout = strings.NewReader("in\n"), &out
 	if err := c.Run(); commandExit(context.Background(), err) != 7 || out.String() != "in\n" {
 		t.Errorf("stdin and exit code: %v %q", err, out.String())
+	}
+
+	// Longer than one argument may be, as base64: keelbox says so and how
+	// to pass it, and nothing runs.
+	out.Reset()
+	errb.Reset()
+	o.remote = []string{"printf", "%s", strings.Repeat("x", 100_000)}
+	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "too long") || !strings.Contains(errb.String(), "keelbox ssh lab -- sh < script.sh") {
+		t.Errorf("too long: %d %q %q", code, out.String(), errb.String())
+	}
+
+	// A decoder that fails: the command did not run, so not exit 0.
+	if err := os.WriteFile(filepath.Join(bin, "base64"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	o.remote = []string{"echo", "ran"}
+	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 126 || out.Len() != 0 {
+		t.Errorf("failed decoder: %d %q, want 126 and nothing run", code, out.String())
 	}
 }
 

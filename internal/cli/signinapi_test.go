@@ -131,6 +131,33 @@ func TestCodexKeyLoginPassesTheKeyOnStdin(t *testing.T) {
 	}
 }
 
+// On a box that is this machine the sign-in lines go through sudo -i, whose
+// login shell expanded $k before viaSudoLogin: Codex and gh got nothing and
+// the line said nothing was entered. Each must hand over the typed key.
+func TestKeyLoginsThroughSudo(t *testing.T) {
+	bin := useFakeSudo(t)
+	state := t.TempDir()
+	for name, args := range map[string]string{"codex": "login --with-api-key", "gh": "auth login --hostname github.com --git-protocol https --with-token"} {
+		body := "#!/bin/sh\n[ \"$*\" = \"" + args + "\" ] || exit 9\ncat >" + state + "/" + name + "\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = `sk-A1 b$2'c"d\e`
+	for name, line := range map[string]string{"codex": codexKeyLogin, "gh": ghTokenLogin} {
+		c := (&shell{user: "kbtest"}).local(context.Background(), onCtrlC(line))
+		c.Stdin = strings.NewReader(key + "\n")
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Errorf("%s: %v\n%s", name, err, out)
+			continue
+		}
+		if got, _ := os.ReadFile(filepath.Join(state, name)); string(got) != key {
+			t.Errorf("%s read %q, want %q", name, got, key)
+		}
+	}
+}
+
 func TestAPISignInRefusal(t *testing.T) {
 	cfg, _ := fakeVendors(t)
 	for only, want := range map[string]string{

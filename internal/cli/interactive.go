@@ -71,12 +71,15 @@ func (s *shell) local(ctx context.Context, remote string) *exec.Cmd {
 // viaSudoLogin wraps remote so that sh gets it unchanged through sudo -i.
 // sudo -i (and sudo-rs) hands its command to the login shell with a
 // backslash before every character but letters, digits, _, - and $. The
-// login shell then expands each $ and drops each newline, as a backslash
-// before a newline joins two lines, so an argument such as '$HOME' or one
-// holding a newline arrived changed. The command goes as base64, which has
-// neither, and the wrapper that decodes it has no $.
+// login shell then expands each $NAME and drops each newline, as a
+// backslash before a newline joins two lines, so an argument such as
+// '$HOME' or one holding a newline arrived changed, and so did the $k in
+// codexKeyLogin and ghTokenLogin. The command goes as base64, which has
+// neither, and the wrapper that decodes it has no $. When the decoding
+// fails, the wrapper exits 126 rather than run nothing and exit 0. ps and
+// sudo's log show the base64, not the command.
 func viaSudoLogin(remote string) string {
-	return "eval \"`printf %s " + base64.StdEncoding.EncodeToString([]byte(remote)) + " | base64 -d`\""
+	return "eval \"`printf %s " + base64.StdEncoding.EncodeToString([]byte(remote)) + " | base64 -d || echo exit 126`\""
 }
 
 // interactive runs remote on the user's terminal; keelbox sees none of it.
