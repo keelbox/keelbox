@@ -287,7 +287,11 @@ const signInLinkHint = "Open the link it shows in a browser on this computer, si
 // one-time code each attempt, and a code from an earlier attempt (or the
 // browser's autofill) fails with "We couldn't authorize this device".
 // keelbox does not read the vendor's output (ADR 0014), so it points at the newest code rather than repeating it.
-const codexCodeHint = "Enter the code Codex shows below, from this attempt: not one from an earlier attempt or your browser's autofill, which fails with \"We couldn't authorize this device\"."
+// The code works only once device code sign-in is on for the account
+// (OpenAI's Codex authentication docs): in ChatGPT's security settings,
+// or, for a workspace, in its permissions, which its admin sets.
+const codexCodeHint = "Before you type the code, turn on device code sign-in in ChatGPT's security settings; for a workspace account, ask its admin to turn it on. " +
+	"Enter the code Codex shows below, from this attempt: not one from an earlier attempt or your browser's autofill, which fails with \"We couldn't authorize this device\"."
 
 // ghLogin is the GitHub CLI's sign-in in a browser. At a terminal gh waits
 // for Enter before it opens a browser, and starts waiting for the approval

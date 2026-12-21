@@ -541,7 +541,8 @@ func TestSignInChoicesAndCtrlC(t *testing.T) {
 		t.Errorf("%+v\n%s", res, buf.String())
 	}
 	// Codex prints a new code each attempt: use that one.
-	if !strings.Contains(strings.Join(strings.Fields(buf.String()), " "), "Enter the code Codex shows below, from this attempt: not one from an earlier attempt") {
+	if s := strings.Join(strings.Fields(buf.String()), " "); !strings.Contains(s, "Enter the code Codex shows below, from this attempt: not one from an earlier attempt") ||
+		!strings.Contains(s, "turn on device code sign-in in ChatGPT's security settings; for a workspace account, ask its admin to turn it on.") {
 		t.Errorf("no line about the newest Codex code:\n%s", buf.String())
 	}
 	if strings.Contains(buf.String(), "exit status") || strings.Contains(buf.String(), "context canceled") {

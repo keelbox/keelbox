@@ -13,7 +13,7 @@ keelbox login acme codex    # one of tailscale, claude-code, codex, gh
 |---|---|
 | Tailscale | Open the link and approve the machine. |
 | Claude Code | Open the link, sign in, and paste the code it gives you into the terminal. |
-| Codex | Open the link and type the code Codex shows into the browser. A code from an earlier attempt fails. |
+| Codex | Turn on device code sign-in in ChatGPT's security settings first; for a workspace account, its admin turns it on. Then open the link and type the code Codex shows into the browser. A code from an earlier attempt fails. |
 | GitHub | Paste a fine-grained token (preselected), or sign in in the browser with the code gh shows. |
 
 Tailscale signs in as the admin, your account with sudo; the others sign in as the agent.
