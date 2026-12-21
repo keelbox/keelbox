@@ -52,6 +52,12 @@ func watchdogChecks(t *testing.T, host, cfg string) {
 	}
 	logf(t, "PASS watchdog: tmux server back with session wd (2 windows) %s after kill-server", time.Since(killed).Round(time.Second))
 	must(t, host, "agent", "tmux has-session -t main && echo main", "main")
+	// The watch run writes its record once its own tmux has-session check
+	// returns, and Continuum can restore the sessions before that: on a
+	// loaded host the windows show first. Wait for the record.
+	for wait := time.Now().Add(time.Minute); watchRecords() <= records && time.Now().Before(wait); {
+		time.Sleep(2 * time.Second)
+	}
 	must(t, host, "admin", `sudo grep '"kind":"watch"' /var/lib/keelbox/logbook.jsonl | tail -1`, `"step":"tmux"`, "the tmux server was gone", `"result":"ok"`)
 	if watchRecords() != records+1 || recovered() != events+1 {
 		t.Errorf("after the restart: %d watch records (was %d), %d watch-recovered events (was %d)", watchRecords(), records, recovered(), events)
