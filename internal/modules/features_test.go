@@ -686,10 +686,6 @@ func TestUnreadableSnapshot(t *testing.T) {
 	}
 }
 
-// A snapshot file the bucket key may not read (AccessDenied, an archived
-// object, a server error) is not damaged: it reads again once that is
-// fixed. restic's repair snapshots --forget would delete it all the same,
-// so keelbox neither suggests nor runs it.
 // Every way --remove-unreadable can stop ends with the command that gets
 // past it, and a retention error from before a failed backup is not shown
 // as current.
@@ -745,6 +741,40 @@ func TestRemoveUnreadableSaysWhatToDo(t *testing.T) {
 	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || strings.Contains(err.Error(), "restic reads") || !strings.Contains(err.Error(), "keelbox apply testbox") || !strings.HasSuffix(err.Error(), fix) {
 		t.Errorf("restic 0.19.1's empty answer: %v", err)
 	}
+	// Listing the snapshot files or reading the one named fails.
+	for _, tc := range []struct {
+		name, args string
+		code       int
+		want       string
+	}{
+		{"list locked", "list snapshots", 11, fix},
+		{"read locked", "snapshots --json " + broken, 11, fix},
+		{"list, wrong password", "list snapshots", 12, "keelbox apply testbox"},
+		{"list, network", "list snapshots", 1, fix},
+	} {
+		s.restic = func(c system.Cmd) (system.Result, error) {
+			if strings.Join(c.Args, " ") == tc.args {
+				return resticFail(c, tc.code, "Fatal: boom\n")
+			}
+			return r.run(c)
+		}
+		if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// repair runs, then listing fails: say it ran and how to check.
+	lists := 0
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "list" {
+			if lists++; lists > 1 {
+				return resticFail(c, 1, "Fatal: connection reset\n")
+			}
+		}
+		return r.run(c)
+	}
+	if err := backup.RemoveUnreadable(ctx, e, "12121212", &out); err == nil || !strings.Contains(err.Error(), "ran") || !strings.HasSuffix(err.Error(), "keelbox backup testbox --list") {
+		t.Errorf("list after repair: %v", err)
+	}
 	// An ambiguous prefix names the candidates and the command.
 	r.unreadable = []string{broken, twin}
 	s.restic = r.run
@@ -771,6 +801,10 @@ func TestRemoveUnreadableSaysWhatToDo(t *testing.T) {
 	}
 }
 
+// A snapshot file the bucket key may not read (AccessDenied, an archived
+// object, a server error) is not damaged: it reads again once that is
+// fixed. restic's repair snapshots --forget would delete it all the same,
+// so keelbox neither suggests nor runs it.
 func TestSnapshotRefusedByTheBucketIsNotRemoved(t *testing.T) {
 	s, e := backupSim(t, "")
 	mine := backup.Snapshot{ID: strings.Repeat("cd", 32), Time: time.Now(), Hostname: "testbox", Tags: []string{backup.Tag, backup.PathTag + "/home/agent"}}

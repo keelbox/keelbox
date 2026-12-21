@@ -219,9 +219,14 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 	case cerr == nil:
 		return nil
 	case exitCode(cerr) == 12:
-		return fmt.Errorf("the repository %s exists, but its password is not the one in backup.password_file; put the repository's password there and run keelbox apply %s", repo, e.Cfg.Box)
+		return wrongPassword(e)
 	}
 	return fmt.Errorf("open or initialise the repository %s: %w", repo, err)
+}
+
+// wrongPassword is restic's exit 12, with the fix.
+func wrongPassword(e *engine.Env) error {
+	return fmt.Errorf("the repository %s exists, but its password is not the one in backup.password_file; put the repository's password there and run keelbox apply %s", e.Cfg.Backup.Repository, e.Cfg.Box)
 }
 
 // ProbeTimeout bounds restic cat config after a failed init.
@@ -470,7 +475,7 @@ func resolve(e *engine.Env, ids []string, want string, again func(id string) str
 	}
 	var longer []string
 	for _, id := range match {
-		longer = append(longer, id[:12])
+		longer = append(longer, id[:min(12, len(id))])
 	}
 	return "", fmt.Errorf("%d snapshots start with %s (%s); name one by 12 or more characters, as in: %s",
 		len(match), want, strings.Join(longer, ", "), again(longer[0]))
@@ -524,11 +529,16 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 		return nil
 	}
 	ids, err := snapshotIDs(ctx, e)
-	if err != nil {
-		if lerr := locked("list the snapshot files", err); lerr != nil {
-			return lerr
-		}
-		return err
+	switch {
+	case err == nil:
+	case exitCode(err) == 11:
+		return locked("list the snapshot files", err)
+	case exitCode(err) == 12:
+		return wrongPassword(e)
+	case !errors.As(err, new(*system.ExitError)):
+		return err // no repository yet: it says to back up first
+	default:
+		return fmt.Errorf("%w. Fix what restic reports, then run: %s", err, again(want))
 	}
 	id, err := resolve(e, ids, want, again)
 	if err != nil {
@@ -541,9 +551,8 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 		if json.Unmarshal([]byte(r.Stdout), &ss) == nil && len(ss) == 1 {
 			return fmt.Errorf("restic reads snapshot %s, so it is left alone: --remove-unreadable removes only a damaged snapshot file, and backup.keep decides how long the others stay. List this box's: keelbox backup %s --list", short(id), e.Cfg.Box)
 		}
-		// restic before 0.20.0 skips a file it cannot load and says
-		// nothing of why.
-		return fmt.Errorf("restic gave no snapshot %s and no reason, as restic before 0.20.0 does; install the release's restic, then run this again: keelbox apply %s, then %s", short(id), e.Cfg.Box, again(short(id)))
+		// restic before 0.20.0 skips a snapshot file it cannot load.
+		return fmt.Errorf("restic gave no snapshot %s: restic before 0.20.0 skips a snapshot file it cannot load. Install the release's restic, then run this again: keelbox apply %s, then %s", short(id), e.Cfg.Box, again(short(id)))
 	case exitCode(err) == 11:
 		return locked("read snapshot "+short(id), err)
 	case got == "" || !strings.HasPrefix(id, got):
@@ -554,10 +563,10 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 		if lerr := locked("remove snapshot "+short(id), err); lerr != nil {
 			return lerr
 		}
-		return fmt.Errorf("remove damaged snapshot %s: %w. Run it again: %s", short(id), err, again(short(id)))
+		return fmt.Errorf("remove damaged snapshot %s: %w. Fix what restic reports, then run: %s", short(id), err, again(short(id)))
 	}
 	if ids, err = snapshotIDs(ctx, e); err != nil {
-		return err
+		return fmt.Errorf("restic repair snapshots --forget ran for snapshot %s, but listing the snapshot files afterwards failed: %w. Check: keelbox backup %s --list", short(id), err, e.Cfg.Box)
 	}
 	if slices.Contains(ids, id) {
 		return fmt.Errorf("restic repair snapshots --forget left snapshot %s in the repository (it said: %s); restic before 0.20.0 cannot remove it. Install the release's restic, then run this again: keelbox apply %s, then %s",

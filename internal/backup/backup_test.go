@@ -76,6 +76,10 @@ func TestUnreadableReadsResticsErrors(t *testing.T) {
 	for _, stderr := range []string{
 		"failed to load snapshot bcd2bd9d: ciphertext verification failed",
 		"failed to load snapshot bcd2bd9d: invalid data in snapshot file, too short",
+		// Noise before the line that names the file.
+		"Load(<snapshot/bcd2bd9db4>, 0, 0) returned error, retrying after 552ms: Access Denied.\nfailed to load snapshot bcd2bd9d: LoadRaw(<snapshot/bcd2bd9db4>): invalid data returned",
+		// restic 0.19.1's warning for a file it skips.
+		`Ignoring "bcd2bd9db4": failed to load snapshot bcd2bd9d: LoadRaw(<snapshot/bcd2bd9db4>): invalid data returned`,
 	} {
 		err := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1, Stderr: stderr}}
 		if got := unreadable(err); got != "bcd2bd9d" {
@@ -100,6 +104,12 @@ func TestUnreadableReadsResticsErrors(t *testing.T) {
 		if got := unreadable(err); got != "" {
 			t.Errorf("unreadable(%q) = %q, want none", stderr, got)
 		}
+	}
+	// Only stderr counts: a damage message in stdout is not restic's error.
+	stdout := &system.ExitError{Cmd: system.C(ResticBin, "forget"), Result: system.Result{ExitCode: 1,
+		Stdout: "failed to load snapshot bcd2bd9d: LoadRaw(<snapshot/bcd2bd9db4>): invalid data returned"}}
+	if got := unreadable(stdout); got != "" {
+		t.Errorf("unreadable(damage in stdout only) = %q, want none", got)
 	}
 	if unreadable(nil) != "" {
 		t.Error("unreadable(nil)")
