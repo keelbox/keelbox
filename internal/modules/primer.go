@@ -177,7 +177,11 @@ Run heavy jobs a few at a time.
 ## Where things are
 - Projects: ` + "`~/{{.Projects}}/<name>`" + `, one git repository each, with its own AGENTS.md.
 {{- if .Node}}
-- Node {{.NodeVersion}} and pnpm {{.PnpmVersion}} via mise (` + "`~/.config/mise/config.toml`" + `).
+- Node {{.NodeVersion}} and pnpm {{.PnpmVersion}} via mise (` + "`~/.config/mise/conf.d/keelbox.toml`" + `, which apply
+  rewrites). Your global tools go in ` + "`~/.config/mise/config.toml`" + ` (` + "`mise use -g`" + `), which apply
+  leaves alone and which overrides ` + "`keelbox.toml`" + `. For Node or pnpm, ` + "`mise use -g`" + ` edits
+  ` + "`keelbox.toml`" + `, which apply puts back; ` + "`mise use --path ~/.config/mise/config.toml node@22`" + `
+  sets another version that stays, and makes doctor warn.
   Pin per-project versions in the repository's ` + "`mise.toml`" + `. Never apt-install node.
 {{- end}}
 {{- if .Docker}}

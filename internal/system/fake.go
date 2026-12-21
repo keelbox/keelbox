@@ -414,6 +414,11 @@ func (u *fakeUserFS) group(p, owner, group string) (string, error) {
 	if group == "" {
 		group = u.user
 	}
+	// chgrp as the account works only for a group it is in; the fake
+	// knows only the account's own.
+	if group != u.user {
+		return "", fmt.Errorf("%s: acting as %s, cannot give it group %s: %w", p, u.user, group, fs.ErrPermission)
+	}
 	return group, nil
 }
 
