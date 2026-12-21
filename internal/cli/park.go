@@ -390,7 +390,7 @@ func inWords(err error) string {
 	if !errors.Is(err, context.Canceled) {
 		return err.Error()
 	}
-	return strings.Replace(err.Error(), context.Canceled.Error(), "it was interrupted", 1)
+	return strings.ReplaceAll(err.Error(), context.Canceled.Error(), "it was interrupted")
 }
 
 // cloudPark is keelbox park.
@@ -561,7 +561,7 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 	}
 	if l, ok := cl.(olderParked); ok {
 		if all, err := l.parkedBefore(held, pk); err != nil {
-			fmt.Fprintf(stderr, "keelbox: warning: could not look for older snapshots of %s (%v). Any is billed until it is deleted; after keelbox resume %s, the next park deletes it\n", box, err, ref)
+			fmt.Fprintf(stderr, "keelbox: warning: could not look for older snapshots of %s (%v). Any older one stays billed until it is deleted: list the snapshots with %s, or keelbox destroy %s deletes every snapshot of the box, this park's too.\n", box, err, l.listCommand(), ref)
 		} else {
 			olds = all
 		}

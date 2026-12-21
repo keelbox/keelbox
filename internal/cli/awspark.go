@@ -170,6 +170,8 @@ func (a *awsCloud) parkedSnapshot(s *aws.Snapshot) *cloudParked {
 	return &cloudParked{ref: "snapshot " + s.Name, since: s.CreatedAt.Time, detail: fmt.Sprintf("%d GB disk", s.SizeInGb), raw: s}
 }
 
+func (a *awsCloud) listCommand() string { return a.cl.SnapshotsCommand() }
+
 func (a *awsCloud) parkedBefore(ctx context.Context, pk *cloudParked) ([]*cloudParked, error) {
 	all, err := a.cl.Snapshots(ctx)
 	if err != nil {

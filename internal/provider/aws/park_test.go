@@ -842,7 +842,7 @@ func TestADeleteRefusedInOtherWordsWhilePendingIsTheRefusal(t *testing.T) {
 		Tags: map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}}
 	cli.Fail["lightsail delete-instance-snapshot"] = "the snapshot is busy"
 	err := cl.deleteSnapshot(context.Background(), "keelbox-acme-parked-20261216T114543Z")
-	if !refusedPending(err) || called(cli, "lightsail delete-instance-snapshot") != 1 {
+	if !refusedPending(err) || called(cli, "lightsail delete-instance-snapshot") != 1 || !strings.Contains(err.Error(), "the snapshot is busy") || strings.Contains(err.Error(), "pending") {
 		t.Errorf("%v, after %d deletes", err, called(cli, "lightsail delete-instance-snapshot"))
 	}
 }

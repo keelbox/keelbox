@@ -652,7 +652,7 @@ func TestAWSParkLeavesASnapshotStillBeingMade(t *testing.T) {
 // nothing, as park and resize: it names the snapshot, the command that
 // prints its state and the destroy to run once it is complete. Then
 // destroy deletes the box and every snapshot of it.
-func TestAWSDestroyWaitsForASnapshotStillBeingMade(t *testing.T) {
+func TestAWSDestroyChangesNothingWhileASnapshotIsBeingMade(t *testing.T) {
 	w := newAWSWorld(t)
 	parked := "keelbox-acme-parked-20261216T114543Z"
 	pending := &awstest.Snapshot{Name: parked, State: "pending", Tags: map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}}
@@ -700,6 +700,50 @@ func TestAWSParkReplacesEveryOlderSnapshot(t *testing.T) {
 		t.Fatalf("exit %d, snapshots %v\n%s", code, w.cli.Snapshots, out)
 	}
 	wantAll(t, "park", out, "keelbox: deleted snapshot keelbox-acme-parked-20261214T090000Z\n", "keelbox: deleted snapshot keelbox-acme-parked-20261216T114543Z\n")
+}
+
+// Park deletes only the box's complete parked snapshots older than its
+// own: none of these.
+func TestAWSParkLeavesSnapshotsThatAreNotOlderParkedOnes(t *testing.T) {
+	parked := map[string]string{"keelbox": "true", "keelbox-box": "acme", "keelbox-parked": "true"}
+	without := func(key string) map[string]string {
+		l := map[string]string{}
+		for k, v := range parked {
+			if k != key {
+				l[k] = v
+			}
+		}
+		return l
+	}
+	for _, c := range []struct {
+		name string
+		snap awstest.Snapshot
+		gone bool
+	}{
+		{"older, complete, parked", awstest.Snapshot{Tags: parked, Created: 1000}, true},
+		{"newer", awstest.Snapshot{Tags: parked, Created: 3000}, false},
+		{"pending", awstest.Snapshot{Tags: parked, Created: 1000, State: "pending"}, false},
+		{"of box other", awstest.Snapshot{Tags: map[string]string{"keelbox": "true", "keelbox-box": "other", "keelbox-parked": "true"}, Created: 1000}, false},
+		{"without keelbox-parked", awstest.Snapshot{Tags: without("keelbox-parked"), Created: 1000}, false},
+		{"without keelbox=true", awstest.Snapshot{Tags: without("keelbox"), Created: 1000}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newAWSWorld(t)
+			own := &awstest.Snapshot{Name: "keelbox-acme-parked-20261221T090000Z", Tags: parked, Created: 2000}
+			snap := c.snap
+			snap.Name = "candidate"
+			w.cli.Snapshots[own.Name], w.cli.Snapshots[snap.Name] = own, &snap
+			a := w.cl.(*awsCloud)
+			s, err := a.cl.Snapshot(context.Background(), own.Name)
+			if err != nil || s == nil {
+				t.Fatalf("own snapshot: %v", err)
+			}
+			got, err := a.parkedBefore(context.Background(), a.parkedSnapshot(s))
+			if err != nil || len(got) != map[bool]int{true: 1, false: 0}[c.gone] {
+				t.Errorf("parkedBefore: %v, %v", got, err)
+			}
+		})
+	}
 }
 
 // The card before park's question gives the size of a large disk and the

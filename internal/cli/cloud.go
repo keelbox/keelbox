@@ -211,9 +211,10 @@ type snapshotsUnderWay interface {
 // olderParked is a cloud that can hold more than one parked snapshot of
 // the box (Lightsail: one a park stopped waiting for completes later).
 // parkedBefore lists those older than pk, which park deletes once pk
-// holds the box.
+// holds the box; listCommand is the command that lists them by hand.
 type olderParked interface {
 	parkedBefore(ctx context.Context, pk *cloudParked) ([]*cloudParked, error)
+	listCommand() string
 }
 
 // snapshotResizer is a cloud whose resize saves the disk as a snapshot

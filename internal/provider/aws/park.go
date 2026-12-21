@@ -130,16 +130,20 @@ func (e *StillPending) Error() string {
 	return fmt.Sprintf("Lightsail is still making snapshots %s and deletes no snapshot before it is complete", provider.And(e.Names))
 }
 
-// errPending marks a delete that failed while the snapshot read as
-// pending.
-var errPending = errors.New("snapshot still pending")
+// pendingRefusal is a delete that failed while the snapshot read as
+// pending: Lightsail's error, as it said it.
+type pendingRefusal struct{ err error }
+
+func (e *pendingRefusal) Error() string { return e.err.Error() }
+func (e *pendingRefusal) Unwrap() error { return e.err }
 
 // refusedPending reports whether err is Lightsail refusing to delete a
 // snapshot because it is still pending: its error, or a failed delete of
 // a snapshot that then read as pending.
 func refusedPending(err error) bool {
 	var e *Error
-	return errors.Is(err, errPending) || errors.As(err, &e) && e.Code == "OperationFailureException" && strings.Contains(e.Message, "pending state")
+	var p *pendingRefusal
+	return errors.As(err, &p) || errors.As(err, &e) && e.Code == "OperationFailureException" && strings.Contains(e.Message, "pending state")
 }
 
 // Parked reports whether the snapshot is a parked snapshot of box.
@@ -191,13 +195,18 @@ func (c *Client) deleteSnapshot(ctx context.Context, name string) error {
 		// Lightsail's wording of the refusal may change: a snapshot read
 		// as pending now is taken as refused.
 		if s, serr := c.Snapshot(ctx, name); serr == nil && s != nil && s.State == "pending" {
-			return fmt.Errorf("%w: %w", errPending, err)
+			return &pendingRefusal{err}
 		}
 		if werr := wait(ctx, poll); werr != nil {
 			return err
 		}
 	}
 	return err
+}
+
+// SnapshotsCommand is the command that lists the region's snapshots.
+func (c *Client) SnapshotsCommand() string {
+	return fmt.Sprintf("aws lightsail get-instance-snapshots --region %s%s", c.Region, c.profileFlag())
 }
 
 // SnapshotStateCommand is the command that prints the state of the
