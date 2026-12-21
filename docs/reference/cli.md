@@ -1009,7 +1009,7 @@ Flags:
 ```
 <!-- keelbox backup --help: end -->
 
-The same run as `keelbox-backup.timer` on `backup.schedule`. It fails without `backup.repository`. Setup: [back up and restore](../guides/backups.md).
+It is the same run that `keelbox-backup.timer` starts on `backup.schedule`, and it fails without `backup.repository`. [Back up and restore](../guides/backups.md) explains how to set up a repository.
 
 ### restore
 

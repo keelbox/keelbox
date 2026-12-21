@@ -624,7 +624,7 @@ func TestUnreadableSnapshot(t *testing.T) {
 	if f := finding("last-backup"); f.Level != engine.LevelOK {
 		t.Errorf("last-backup with the snapshots saved: %+v", f)
 	}
-	if f := finding("retention"); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "has not run yet") || !strings.HasSuffix(f.Detail, fix) {
+	if f := finding("retention"); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "retention policy failed, so old snapshots stay") || !strings.HasSuffix(f.Detail, fix) {
 		t.Errorf("retention finding: %+v", f)
 	}
 	if got := BackupSummary(e); !strings.Contains(got, "retention policy failed") {

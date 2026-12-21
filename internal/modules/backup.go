@@ -198,12 +198,14 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	// Snapshots that land while retention fails are still backups, so this
 	// is a warning of its own: old snapshots stay and the bucket grows.
+	// last_retention is new in 2026.12.1: unset, it says nothing of
+	// earlier runs.
 	if found && st.RetentionError != "" {
-		since := "has not run yet"
+		last := ""
 		if !st.LastRetention.IsZero() {
-			since = fmt.Sprintf("last ran %s ago", time.Since(st.LastRetention).Round(time.Minute))
+			last = fmt.Sprintf(" (it last succeeded %s ago)", time.Since(st.LastRetention).Round(time.Minute))
 		}
-		out = append(out, warn(mod, "retention", "snapshots are saved, but the retention policy "+since+", so old snapshots stay: "+st.RetentionError))
+		out = append(out, warn(mod, "retention", "snapshots are saved, but the retention policy failed"+last+", so old snapshots stay: "+st.RetentionError))
 	}
 	return out
 }

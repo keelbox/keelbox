@@ -424,7 +424,11 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		pos, o.snapshot = snapshotArg(pos)
 	case "backup":
 		if id := o.removeUnreadable; id != "" && (id == "latest" || !snapshotRe.MatchString(id) || o.list) {
-			failf(stderr, "--remove-unreadable takes the ID of a snapshot restic cannot read, as the error that named it gives it, and no --list: keelbox backup acme --remove-unreadable 4f3a9c1e")
+			box := "acme"
+			if len(pos) == 1 {
+				box = pos[0]
+			}
+			failf(stderr, "--remove-unreadable takes the ID of a snapshot restic cannot read, as the error that named it gives it, and no --list: keelbox backup %s --remove-unreadable 4f3a9c1e", box)
 			return 2
 		}
 	case "login":
