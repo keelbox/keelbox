@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0](https://github.com/keelbox/keelbox/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Features
+
+* **backup:** recognise an existing S3 repository, survive unreadable snapshots, move restic to 0.20.0 ([#50](https://github.com/keelbox/keelbox/issues/50)) ([ebff9a5](https://github.com/keelbox/keelbox/commit/ebff9a5a86bc75f78c259120a9a9df801de99d66))
+* **doctor:** name untrusted repositories in Remote Control's folder ([#40](https://github.com/keelbox/keelbox/issues/40)) ([03607a5](https://github.com/keelbox/keelbox/commit/03607a59c95be197274f7821b91690cc00ce61d0))
+* **doctor:** warn when Codex's override file displaces the primer ([#41](https://github.com/keelbox/keelbox/issues/41)) ([500a79e](https://github.com/keelbox/keelbox/commit/500a79eb6ec3ac164435ec1bb680e9827f6261f8))
+* **host:** install vendor repository updates unattended, Docker held to its series ([#46](https://github.com/keelbox/keelbox/issues/46)) ([06108f7](https://github.com/keelbox/keelbox/commit/06108f74bdf8312aec77facf04014bae0a725848))
+
+
+### Bug Fixes
+
+* follow Claude Code's December changes to Remote Control and its sandbox ([#39](https://github.com/keelbox/keelbox/issues/39)) ([896a52a](https://github.com/keelbox/keelbox/commit/896a52af4a3c6a94c21d34879bf40753ddd9a76e))
+* **manifest:** update Node, pnpm and mise for their security fixes ([#47](https://github.com/keelbox/keelbox/issues/47)) ([3f1b00e](https://github.com/keelbox/keelbox/commit/3f1b00ee6e378b7ad232f363fb1f49cf5576345a))
+* name the real hooks file in the primer and Codex's device code setting at login ([#44](https://github.com/keelbox/keelbox/issues/44)) ([ceba1a3](https://github.com/keelbox/keelbox/commit/ceba1a30e554e54336cceff92fde0dfdb7edc64a))
+* **park:** wait for a snapshot as long as its disk needs ([#37](https://github.com/keelbox/keelbox/issues/37)) ([687fe83](https://github.com/keelbox/keelbox/commit/687fe8351ce96f7badeca1b0f070c09edb639c2f))
+* **runtime:** keep the agent's global mise tools across applies ([#49](https://github.com/keelbox/keelbox/issues/49)) ([0e5da1e](https://github.com/keelbox/keelbox/commit/0e5da1eec680a05c78ddaa8e49c496818e5bebf5))
+* **watch:** leave Codex Cloud chats as they are after a reboot ([#42](https://github.com/keelbox/keelbox/issues/42)) ([57a7109](https://github.com/keelbox/keelbox/commit/57a71091ce2e2d40eaefacee70c006c694689fba))
+
 ## [0.4.0](https://github.com/keelbox/keelbox/compare/v0.3.0...v0.4.0) (2026-12-01)
 
 
