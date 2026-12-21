@@ -12,6 +12,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/services"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // What apply would change on a machine already in use, for keelbox plan
@@ -244,11 +245,49 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 		}
 		add(it)
 	}
+	if inv.Docker.Running && c.UnattendedUpgrades() {
+		add(unattendedDockerImpact(e, back, stay, restart == ""))
+	}
 	if inv.Docker.Running {
 		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: fmt.Sprintf("the system Docker daemon and its %s stay; the agent gets its own rootless Docker and cannot see them",
 			plural(len(inv.Docker.Containers), "container", "containers"))})
 	}
 	return append(out, dockerPorts(c, inv)...)
+}
+
+// unattendedDockerImpact: from now on unattended-upgrades installs Docker
+// Engine's updates in the release's series, and each restarts the system
+// daemon (ADR 0106). It gates on containers that would stay stopped unless
+// apply's own restart already does.
+func unattendedDockerImpact(e *engine.Env, back, stay []string, gate bool) engine.ImpactItem {
+	d := fmt.Sprintf("unattended-upgrades installs Docker Engine updates in the %s series once a day (06:00 to 07:00 %s), and each restarts the system daemon",
+		e.M.Docker.Series, e.Cfg.Host.Timezone)
+	if len(back) > 0 {
+		d += ": " + strings.Join(back, ", ") + " " + verb(len(back), "comes", "come") + " back (restart policy)"
+	}
+	it := engine.ImpactItem{Group: engine.ImpactRestarts, Subject: "docker updates", Detail: d,
+		Hint: "host.unattended_upgrades: false stops every unattended update, Ubuntu's security updates included"}
+	if len(stay) > 0 {
+		sep := ": "
+		if len(back) > 0 {
+			sep = "; "
+		}
+		it.Detail += sep + strings.Join(stay, ", ") + " " + verb(len(stay), "has no restart policy and stays stopped", "have no restart policy and stay stopped")
+		it.Gate = gate
+		it.Hint = "docker update --restart unless-stopped " + strings.Join(stay, " ") + " brings them back"
+	}
+	return it
+}
+
+// Impact: from now on unattended-upgrades installs Tailscale's updates,
+// and each restarts a tailscaled that runs now (ADR 0106).
+func (Access) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []engine.ImpactItem {
+	if !e.Cfg.UnattendedUpgrades() || !system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "tailscaled.service")) {
+		return nil
+	}
+	return []engine.ImpactItem{{Group: engine.ImpactRestarts, Subject: "tailscaled",
+		Detail: "unattended-upgrades installs Tailscale updates once a day (06:00 to 07:00 " + e.Cfg.Host.Timezone + "), and each restarts tailscaled: the machine leaves the tailnet for a few seconds, and open SSH sessions over it are expected to wait",
+		Hint:   "sudo apt-mark hold tailscale keeps it where it is"}}
 }
 
 // dockerPorts: a container published on the network is reachable from the
