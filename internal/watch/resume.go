@@ -156,7 +156,9 @@ var (
 		"-p": true, "--profile": true, "-c": true, "--config": true, "--add-dir": true,
 	}
 	// Subcommands that are not a conversation: such a pane is left as it is.
-	claudeCommands = []string{"agents", "auth", "config", "daemon", "doctor", "install", "mcp", "migrate-installer", "plugin", "remote-control", "setup-token", "update"}
+	// Codex's apply and cloud were removed in 0.175.0 and stay for older
+	// versions.
+	claudeCommands = []string{"agents", "auth", "config", "daemon", "doctor", "install", "mcp", "migrate-installer", "plugin", "remote-control", "respawn", "setup-token", "ultrareview", "update"}
 	codexCommands  = []string{"app", "app-server", "apply", "cloud", "completion", "debug", "exec", "features", "fork", "login", "logout", "mcp", "mcp-server", "review", "sandbox", "update"}
 )
 
@@ -201,6 +203,13 @@ func resumeCommand(e *engine.Env, p agentProc) []string {
 		kept, first := keptFlags(p.args[1:], codexFlags)
 		if slices.Contains(codexCommands, first) {
 			return nil
+		}
+		// codex --cloud and codex resume --cloud (0.174.0) talk to a Cloud
+		// chat; resume --last would open a local one instead.
+		for _, a := range p.args[1:] {
+			if a == "--cloud" || strings.HasPrefix(a, "--cloud=") {
+				return nil
+			}
 		}
 		// The most recent conversation in the pane's directory.
 		return append([]string{"codex", "resume", "--last"}, kept...)

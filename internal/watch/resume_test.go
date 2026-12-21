@@ -44,16 +44,18 @@ func readResume(t *testing.T, b *box) (Resume, bool) {
 
 // Before a reboot, each pane where Claude Code or Codex runs is noted with
 // the command that opens its conversation again, keeping the flags that say
-// how the agent works. Other programs, and agent CLIs that are not in a
-// conversation, are left out.
+// how the agent works. Other programs, agent CLIs that are not in a
+// conversation, and Codex conversations that run in the cloud are left out.
 func TestRestartNotesConversations(t *testing.T) {
 	b := rebootBox(t, "")
 	b.OK("systemd-run ", "")
 	bootIs(t, b, "boot-1")
-	b.OK("(as agent) tmux list-panes", "main:1.1\t100\t/home/agent/app\nwork:2.1\t200\t/home/agent/api\nmain:1.2\t300\t/home/agent\nmain:2.1\t400\t/home/agent\nmain:3.1\t500\t/home/agent/old\n")
+	b.OK("(as agent) tmux list-panes", "main:1.1\t100\t/home/agent/app\nwork:2.1\t200\t/home/agent/api\nmain:1.2\t300\t/home/agent\nmain:2.1\t400\t/home/agent\nmain:3.1\t500\t/home/agent/old\n"+
+		"cloud:1.1\t600\t/home/agent/app\ncloud:1.2\t700\t/home/agent/app\nbg:1.1\t800\t/home/agent\nbg:1.2\t900\t/home/agent/app\n")
 	b.OK("ps -u agent", "  100     1 -bash\n  101   100 claude --dangerously-skip-permissions --model opus fix the tests\n"+
 		"  200     1 -bash\n  201   200 codex -m gpt-5 --search --yolo\n  300     1 -bash\n  301   300 vim notes\n"+
-		"  400     1 claude remote-control\n  500     1 -bash\n  501   500 /home/agent/.local/bin/claude\n")
+		"  400     1 claude remote-control\n  500     1 -bash\n  501   500 /home/agent/.local/bin/claude\n"+
+		"  600     1 codex --env env_1 --cloud\n  700     1 codex resume --cloud=true\n  800     1 claude respawn --all\n  900     1 claude ultrareview 42\n")
 	writeClaudeSession(t, b, 101, `{"sessionId":"`+sessionID+`","status":"idle"}`)
 	if err := Restart(context.Background(), b.e, "asked", night); err != nil {
 		t.Fatal(err)
