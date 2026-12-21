@@ -87,7 +87,7 @@ keelbox runs each vendor's own sign-in on your terminal and never sees the crede
 |---|---|
 | Tailscale | Open the link and approve the machine. |
 | Claude Code | Open the link, sign in, and paste the code it gives you into the terminal. |
-| Codex | Open the link and type the code Codex shows into the browser. |
+| Codex | Turn on device code sign-in in ChatGPT's security settings first; for a workspace, see [sign in](guides/signing-in.md). Then open the link and type the code Codex shows into the browser. |
 | GitHub | Paste a fine-grained token for the repositories you choose (keelbox says how to make one), or sign in in the browser. |
 
 A skipped sign-in is listed at the end with its command, such as `keelbox login acme codex`.
