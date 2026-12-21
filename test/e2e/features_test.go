@@ -1111,9 +1111,18 @@ func unattendedChecks(t *testing.T, host string) {
 	must(t, host, "admin", "apt-config dump Unattended-Upgrade",
 		`Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";`,
 		`Unattended-Upgrade::Origins-Pattern:: "site=download.docker.com";`)
-	must(t, host, "admin", "apt-cache policy docker-ce docker-ce-cli docker-ce-rootless-extras | grep Candidate | sort -u",
-		"Candidate: 5:"+m.Docker.Series+".")
-	logf(t, "PASS unattended-upgrades config: vendor sites added to Ubuntu's origins; Docker candidate in the %s series", m.Docker.Series)
+	cands := must(t, host, "admin", "apt-cache policy docker-ce docker-ce-cli docker-ce-rootless-extras | grep Candidate:")
+	if lines := strings.Split(strings.TrimSpace(cands), "\n"); len(lines) != 3 {
+		t.Errorf("want three Candidate lines:\n%s", cands)
+	} else {
+		for _, l := range lines {
+			if !strings.HasPrefix(strings.TrimSpace(l), "Candidate: 5:"+m.Docker.Series+".") {
+				t.Errorf("Docker candidate outside the %s series: %s", m.Docker.Series, l)
+			}
+		}
+	}
+	logf(t, "PASS unattended-upgrades config: vendor sites added to Ubuntu's origins; Docker candidates in the %s series", m.Docker.Series)
+	unattendedDockerChecks(t, host, m.Docker.Series)
 
 	apt := "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q"
 	out := must(t, host, "admin", `older=$(apt-cache madison gh | grep -v cli.github.com | head -1 | cut -d'|' -f2 | tr -d ' ')
@@ -1144,4 +1153,71 @@ echo "gh now $(dpkg-query -W -f='${Version}' gh)"`)
 		t.Errorf("gh not back on the vendor's package:\n%s", got)
 	}
 	logf(t, "PASS unattended-upgrade --dry-run takes gh from cli.github.com: %s", firstLine(out))
+}
+
+// unattendedDockerChecks run a real unattended-upgrade over a Docker Engine
+// one version behind in the series: it must come back to the newest, a
+// system container with a restart policy must be running again, the
+// inbound guard must be back in DOCKER-USER (doctor's docker-inbound-guard
+// check), and the agent's rootless daemon must not have restarted.
+func unattendedDockerChecks(t *testing.T, host, series string) {
+	t.Helper()
+	apt := "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q"
+	vers := must(t, host, "admin", `newest=$(apt-cache madison docker-ce | cut -d'|' -f2 | tr -d ' ' | grep '^5:`+series+`\.' | head -1)
+prev=$(apt-cache madison docker-ce | cut -d'|' -f2 | tr -d ' ' | grep '^5:`+series+`\.' | sed -n 2p)
+echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$prev"`)
+	var installed, newest, prev string
+	for _, f := range strings.Fields(vers) {
+		k, v, _ := strings.Cut(f, "=")
+		switch k {
+		case "installed":
+			installed = v
+		case "newest":
+			newest = v
+		case "prev":
+			prev = v
+		}
+	}
+	if installed != newest || prev == "" {
+		t.Errorf("want the newest %s.x installed and an older one to move back to: %s", series, vers)
+		return
+	}
+	must(t, host, "admin", apt+` --allow-downgrades docker-ce=`+prev+` docker-ce-cli=`+prev+` >/dev/null 2>&1; dpkg-query -W -f='${Version}' docker-ce`, prev)
+	must(t, host, "admin", "sudo docker rm -f e2e-uu >/dev/null 2>&1; sudo docker run -d --name e2e-uu --restart unless-stopped busybox sleep 1d >/dev/null && echo started", "started")
+	pid := strings.TrimSpace(must(t, host, "agent", "systemctl --user show -p MainPID --value docker.service"))
+	if pid == "" || pid == "0" {
+		t.Fatalf("the agent's rootless Docker is not running: %q", pid)
+	}
+
+	got := ""
+	for try := 0; try < 3 && got != newest; try++ {
+		must(t, host, "admin", "sudo systemd-run --quiet --collect --unit=kb-e2e-uu unattended-upgrade && echo started", "started")
+		for i := 0; i < 120; i++ {
+			if out, _ := sshRun(t, host, "admin", nil, "systemctl is-active kb-e2e-uu.service"); strings.TrimSpace(out) != "active" && strings.TrimSpace(out) != "activating" {
+				break
+			}
+			time.Sleep(15 * time.Second)
+		}
+		got = strings.TrimSpace(must(t, host, "admin", "dpkg-query -W -f='${Version}' docker-ce"))
+	}
+	if got != newest {
+		t.Errorf("unattended-upgrade left docker-ce at %s, want %s:\n%s", got, newest, must(t, host, "admin", "sudo tail -20 /var/log/unattended-upgrades/unattended-upgrades.log"))
+		return
+	}
+	running := ""
+	for i := 0; i < 20; i++ {
+		running = strings.TrimSpace(must(t, host, "admin", "sudo docker inspect -f '{{.State.Running}}' e2e-uu 2>&1; sudo iptables -n -L DOCKER-USER 2>&1 | grep -q KEELBOX-DOCKER && echo guard; true"))
+		if running == "true\nguard" {
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+	if running != "true\nguard" {
+		t.Errorf("after the Docker update, want the container running and DOCKER-USER jumping to KEELBOX-DOCKER, got:\n%s", running)
+	}
+	if after := strings.TrimSpace(must(t, host, "agent", "systemctl --user show -p MainPID --value docker.service")); after != pid {
+		t.Errorf("the agent's rootless Docker restarted: MainPID %s, then %s", pid, after)
+	}
+	must(t, host, "admin", "sudo docker rm -f e2e-uu >/dev/null && echo removed", "removed")
+	logf(t, "PASS unattended-upgrade moved docker-ce %s to %s; the restart-policy container is running, the guard is in DOCKER-USER, the rootless daemon kept PID %s", prev, newest, pid)
 }

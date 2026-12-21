@@ -1010,12 +1010,27 @@ func TestUnattendedUpgradesTakeTheVendorReposKeelboxAdded(t *testing.T) {
 	}
 
 	// A new series in a release moves the pin with it.
-	e.M.Docker.Series = "30"
-	st, _ := engine.FileStep("docker-series-pin", engine.File{Path: dockerPin, Content: []byte(dockerPinConfig("30")), Mode: 0o644}).Check(ctx, e)
-	if st.OK {
-		t.Error("a new series left the pin converged")
+	m := *e.M
+	m.Docker.Series = "30"
+	e.M = &m
+	var step *engine.Step
+	for _, st := range (Runtime{}).Steps(e) {
+		if st.Name == "docker-series-pin" {
+			step = &st
+		}
 	}
-	e.M.Docker.Series = series
+	if step == nil {
+		t.Fatal("no docker-series-pin step")
+	}
+	if st, err := step.Check(ctx, e); err != nil || st.OK {
+		t.Errorf("a new series left the pin converged: %+v %v", st, err)
+	}
+	if err := step.Apply(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if pin := s.content(dockerPin); !strings.Contains(pin, "Pin: version 5:30.*\nPin-Priority: 990\n") || strings.Contains(pin, "5:"+series+".*") {
+		t.Errorf("pin after a series bump:\n%s", pin)
+	}
 
 	// Only the repositories this config adds; Docker's pin goes with Docker.
 	for _, tc := range []struct {
