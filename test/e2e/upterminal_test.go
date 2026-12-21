@@ -155,10 +155,12 @@ func upNewKey(t *testing.T) {
 		{`Where should the box run\?` + menu, "1\r"},
 		{`Server's IP address or DNS name` + line, ip + "\r"},
 		{`Which account do you log in to the server as now\?` + menu, "2\r"},
-		{`Host key fingerprint` + line, fpr + "\r"},
 		{`Create ~/.ssh/id_ed25519 with ssh-keygen.*\[Y/n\]`, "\r"},
 		{`Enter passphrase.*: `, "\n"},
 		{`Enter same passphrase again: `, "\n"},
+		// Nothing the test HOME trusts vouches for the VM's key, so up shows
+		// it once (ADR 0099): only the VM's own fingerprint is accepted.
+		{`First connection to ` + q(ip) + `.*` + q(fpr) + `.*Does it match\? Trust it from now on\?.*\[y/N\]`, "y\r"},
 		{`How should the key get there\?` + menu, "1\r"},
 		{`password: `, password + "\n"},
 		{`Box name` + line, "\r"}, // Enter keeps the server's hostname
