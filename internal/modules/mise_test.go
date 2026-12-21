@@ -73,6 +73,13 @@ func TestApplyMovesTheOldMiseConfigOutOfTheAgentsFile(t *testing.T) {
 			"[tools]\nripgrep = \"14.1.1\"\n"},
 		"agent added a setting and a table": {legacyMiseConfig("2026.11.2", "24.22.2", "12.17.0") + "experimental = true\n\n[env]\nFOO = \"bar\"\n",
 			"[settings]\nexperimental = true\n\n[env]\nFOO = \"bar\"\n"},
+		// mise use -g sorts [tools], so the agent's tool can come first.
+		"agent tool sorted first": {strings.Replace(legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0"), "[tools]\n", "[tools]\njq = \"1.7.1\"\n", 1),
+			"[tools]\njq = \"1.7.1\"\n"},
+		// Lines like keelbox's in another table are the agent's, and so is
+		// a table it left empty.
+		"look-alikes in other tables": {legacyMiseConfig("2026.11.4", "24.22.2", "12.17.0") + "\n[alias]\nnode = \"lts\"\n\n[env]\nnot_found_auto_install = false\n\n[tasks]\n",
+			"[alias]\nnode = \"lts\"\n\n[env]\nnot_found_auto_install = false\n\n[tasks]\n"},
 	} {
 		s := newSim(t)
 		s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(c.old), Mode: 0o644, Owner: "agent", Group: "agent"}
@@ -127,5 +134,72 @@ func TestMiseToolsInstallsThePinsWhateverTheAgentSelects(t *testing.T) {
 	}
 	if got := s.content(agentMiseConfig); got != "[tools]\nnode = \"22\"\n" {
 		t.Errorf("the agent's config.toml changed:\n%s", got)
+	}
+}
+
+// A config.toml the agent cannot read (root's, mode 600) fails only the
+// agent's steps: the box's own steps still apply, and the file is left.
+func TestUnreadableMiseConfigFailsOnlyTheAgentsSteps(t *testing.T) {
+	s := newSim(t)
+	const data = "# Managed by keelbox from release 2026.11.4. root's now\n"
+	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte(data), Mode: 0o600, Owner: "root", Group: "root"}
+	e := simEnv(t, s, testConfig(t, ""))
+	res, err := engine.Apply(context.Background(), e, All())
+	if err != nil {
+		t.Fatalf("apply stopped: %v", err)
+	}
+	var legacy bool
+	for _, f := range res.Failed {
+		switch {
+		case f.Step == "mise-config-legacy":
+			legacy = true
+		case !strings.HasPrefix(f.Detail, "skipped: agent's step runtime/mise-config-legacy failed"):
+			t.Errorf("a failure that is not the agent's: %+v", f)
+		}
+	}
+	if !legacy {
+		t.Errorf("mise-config-legacy did not fail: %+v", res.Failed)
+	}
+	if want := "then sudo chown agent: " + agentMiseConfig + ", then keelbox apply " + e.Cfg.Box; !strings.Contains(res.Failed[0].Detail, want) {
+		t.Errorf("the failure does not end with the fix %q: %s", want, res.Failed[0].Detail)
+	}
+	if got := s.content(agentMiseConfig); got != data {
+		t.Errorf("config.toml changed: %q", got)
+	}
+	if _, ok := s.Files["/etc/keelbox/AGENTS.md"]; !ok {
+		t.Error("the primer, a box step after runtime, was not written")
+	}
+}
+
+// Doctor's Node and pnpm findings name the file that selects another
+// version and end with the fix.
+func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	if _, err := engine.Apply(context.Background(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	box := e.Cfg.Box
+	for name, c := range map[string]struct {
+		have  string
+		ran   bool
+		sel   miseSelection
+		level engine.Level
+		want  string
+	}{
+		"override in config.toml": {"v22.24.0", true, miseSelection{"22.24.0", "/home/agent/.config/mise/config.toml", true}, engine.LevelWarn,
+			"node v22.24.0 from ~/.config/mise/config.toml, release pins v24.24.0; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"},
+		"override not installed": {"", false, miseSelection{"20.20.2", "/home/agent/.config/mise/config.toml", false}, engine.LevelFail,
+			"mise selects node 20.20.2 from ~/.config/mise/config.toml, which is not installed; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"},
+		"another file": {"v22.24.0", true, miseSelection{"22.24.0", "/home/agent/.tool-versions", true}, engine.LevelWarn,
+			"node v22.24.0 from ~/.tool-versions, release pins v24.24.0; to use the release's, remove node from ~/.tool-versions"},
+		"the release's, missing": {"", false, miseSelection{"24.24.0", "/home/agent/.config/mise/conf.d/keelbox.toml", false}, engine.LevelFail,
+			"mise selects node 24.24.0 from ~/.config/mise/conf.d/keelbox.toml, which is not installed; keelbox apply " + box},
+		"mise unreadable": {"", false, miseSelection{}, engine.LevelFail, "node not on the agent's PATH; keelbox apply " + box},
+	} {
+		f := pinFinding(e, "node", c.have, c.ran, "v24.24.0", c.sel)
+		if f.Level != c.level || f.Detail != c.want {
+			t.Errorf("%s: %v %q\nwant %v %q", name, f.Level, f.Detail, c.level, c.want)
+		}
 	}
 }

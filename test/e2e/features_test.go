@@ -695,6 +695,20 @@ func upgradeChecks(t *testing.T, host, cfg string) {
 // stops at the agent's own permission error and /etc is unchanged. A link
 // from ~/.bashrc to /etc/shadow must not copy the shadow file anywhere the
 // agent can read. Afterwards the agent's home is restored and re-applied.
+// miseGlobalChecks: a tool the agent adds with mise use -g survives the
+// next apply, and the release's Node still comes from keelbox's conf.d
+// fragment (ADR 0107).
+func miseGlobalChecks(t *testing.T, host, cfg string) {
+	t.Helper()
+	must(t, host, "agent", "mise use -g jq@1.7.1 >/dev/null 2>&1; jq --version", "jq-1.7.1")
+	out, err := kb(t, "apply", cfg)
+	if err != nil || !strings.Contains(out, "No changes.") {
+		t.Fatalf("apply after mise use -g (%v):\n%s", err, out)
+	}
+	must(t, host, "agent", "cat ~/.config/mise/config.toml; jq --version; mise ls node", `jq = "1.7.1"`, "jq-1.7.1", "~/.config/mise/conf.d/keelbox.toml")
+	logf(t, "PASS mise use -g jq as the agent survives an apply; node still from conf.d/keelbox.toml")
+}
+
 func symlinkChecks(t *testing.T, host, cfg string) {
 	t.Helper()
 	etc := func() string {
