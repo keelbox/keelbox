@@ -428,7 +428,7 @@ func upThisMachine(t *testing.T) {
 		"sudo systemd-run --unit kb-e2e-lan-a -p DynamicUser=yes python3 -m http.server 8095 >/dev/null && "+
 		"sudo systemd-run --unit kb-e2e-lan-b -p DynamicUser=yes python3 -m http.server 8096 >/dev/null && sleep 2 && "+
 		"curl -fsS -o /dev/null http://127.0.0.1:8765/stable.json && echo served", "served")
-	install := "curl -fsSL http://127.0.0.1:8765/install.sh | KEELBOX_INDEX_URL=http://127.0.0.1:8765/stable.json " +
+	install := "curl -fsSL http://127.0.0.1:8765/install.sh | LANG=C.UTF-8 LC_ALL= KEELBOX_INDEX_URL=http://127.0.0.1:8765/stable.json " +
 		"KEELBOX_RELEASE_URL=http://127.0.0.1:8765/dl KEELBOX_TEST_RELEASE_KEYS=/home/ubuntu/rel/test-keys sh -s -- --test"
 
 	// The installer, piped, as the docs give it.
@@ -438,6 +438,8 @@ func upThisMachine(t *testing.T) {
 	logf(t, "PASS installer: signature and checksums checked, installed to ~/.local/bin")
 
 	// keelbox up on a terminal, Ctrl-C while the runtime module applies.
+	// --auto-reboot answers the restart question, which up asks on a terminal
+	// even with --yes (TestUpReboots covers the question).
 	sshInput(t, ip, "ubuntu", ptyDriver, "cat > /home/ubuntu/rel/kb_pty_driver.py")
 	up := "~/.local/bin/keelbox up " + box + " --provider local --lan-ports 8095 --agents none --gh --tailscale=false --git-name kb-e2e --git-email kb-e2e@example.com --agent-permissions auto --auto-reboot nightly --yes"
 	out, err := sshLong(t, ip, "ubuntu", "TERM=xterm-256color LANG=C.UTF-8 python3 /home/ubuntu/rel/kb_pty_driver.py runtime "+up, 30*time.Minute)

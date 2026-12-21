@@ -54,8 +54,8 @@ func watchdogChecks(t *testing.T, host, cfg string) {
 	must(t, host, "agent", "tmux has-session -t main && echo main", "main")
 	// The watch run writes its record once its own tmux has-session check
 	// returns, and Continuum can restore the sessions before that: on a
-	// loaded host the windows show first. Wait for the record.
-	for wait := time.Now().Add(time.Minute); watchRecords() <= records && time.Now().Before(wait); {
+	// loaded host the windows show first. Wait for the record and its event.
+	for wait := time.Now().Add(time.Minute); (watchRecords() <= records || recovered() <= events) && time.Now().Before(wait); {
 		time.Sleep(2 * time.Second)
 	}
 	must(t, host, "admin", `sudo grep '"kind":"watch"' /var/lib/keelbox/logbook.jsonl | tail -1`, `"step":"tmux"`, "the tmux server was gone", `"result":"ok"`)
