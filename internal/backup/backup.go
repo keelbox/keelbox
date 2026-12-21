@@ -196,6 +196,12 @@ func exitCode(err error) int {
 // exists" on local, sftp and rest; "repository master key and config
 // already ..." from repository.Init on S3), so keelbox reads cat config's
 // exit code instead.
+//
+// cat config goes through restic's retry backend, which keeps trying an
+// error it does not know to be permanent (a wrong key, a mistyped endpoint,
+// a bucket the key cannot create) for 15 minutes. So it runs under
+// ProbeTimeout, and when that runs out init's error stands. --no-lock: a
+// lock another box holds must not turn the answer into an error.
 func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string) error {
 	repo := e.Cfg.Backup.Repository
 	if known == repo {
@@ -206,7 +212,9 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 		fmt.Fprintf(out, "initialised the restic repository %s\n", repo)
 		return nil
 	}
-	_, cerr := e.X.Run(ctx, restic(e, "cat", "config"))
+	probe := restic(e, "cat", "config", "--no-lock")
+	probe.Timeout = ProbeTimeout
+	_, cerr := e.X.Run(ctx, probe)
 	switch {
 	case cerr == nil:
 		return nil
@@ -215,6 +223,9 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 	}
 	return fmt.Errorf("open or initialise the repository %s: %w", repo, err)
 }
+
+// ProbeTimeout bounds restic cat config after a failed init.
+const ProbeTimeout = 90 * time.Second
 
 // unreadableRe finds the snapshot restic could not load in its error. From
 // restic 0.20 snapshots and forget stop at such a file; prune always did.

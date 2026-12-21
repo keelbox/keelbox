@@ -526,8 +526,13 @@ func TestBackupFindsAnExistingS3RepositoryWithoutAStatusFile(t *testing.T) {
 	if err := backup.Run(ctx, e, &out); err != nil {
 		t.Fatalf("backup to an existing S3 repository with no status file: %v", err)
 	}
-	if r.calls[0].Args[0] != "init" || strings.Join(r.calls[1].Args, " ") != "cat config" {
-		t.Errorf("want init, then cat config: %v", r.calls[:2])
+	if r.calls[0].Args[0] != "init" || strings.Join(r.calls[1].Args, " ") != "cat config --no-lock" {
+		t.Errorf("want init, then cat config --no-lock: %v", r.calls[:2])
+	}
+	// restic's retry backend would keep cat config going for 15 minutes on
+	// an error it does not know (a wrong key, a mistyped endpoint).
+	if r.calls[1].Timeout != backup.ProbeTimeout || backup.ProbeTimeout > 2*time.Minute {
+		t.Errorf("cat config runs without a short deadline: %v", r.calls[1].Timeout)
 	}
 	if st, _ := backup.ReadStatus(e); st.Repository == "" || st.Error != "" || st.LastSuccess.IsZero() {
 		t.Errorf("status: %+v", st)
@@ -555,6 +560,21 @@ func TestBackupFindsAnExistingS3RepositoryWithoutAStatusFile(t *testing.T) {
 	}
 	if err := backup.Run(ctx, e, &out); err == nil || !strings.Contains(err.Error(), "Access Denied") {
 		t.Errorf("init refused: %v", err)
+	}
+
+	// init fails at once (a wrong key), and cat config, retrying, runs out
+	// its deadline: init's error stands.
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		switch c.Args[0] {
+		case "init":
+			return resticFail(c, 1, "Fatal: Fatal: create repository at s3:x failed: client.BucketExists: The request signature we calculated does not match the signature you provided.\n")
+		case "cat":
+			return resticFail(c, -1, "Stat(<config/>) returned error, retrying after 1.1s: Stat: The request signature we calculated does not match\nkeelbox: stopped after 1m30s")
+		}
+		return r.run(c)
+	}
+	if err := backup.Run(ctx, e, &out); err == nil || !strings.Contains(err.Error(), "init --quiet: exit 1") || !strings.Contains(err.Error(), "signature we calculated") {
+		t.Errorf("init with a wrong key, cat config out of time: %v", err)
 	}
 }
 
