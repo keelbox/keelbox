@@ -217,7 +217,9 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 		add(engine.ImpactItem{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, Hint: "runtime.docker: false leaves Docker alone",
 			Detail: pkgs + " is replaced by Docker Engine from Docker's repository" + stops + "; images and volumes are kept"})
 		if inv.Docker.Running && c.UnattendedUpgrades() {
-			add(unattendedDockerImpact(e, back, stay))
+			it := unattendedDockerImpact(e, back, stay)
+			it.Detail = "after that, " + it.Detail
+			add(it)
 		}
 		return append(out, dockerPorts(c, inv)...)
 	}

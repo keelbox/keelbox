@@ -414,7 +414,7 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 		delete(s.pkgs, p)
 	}
 	s.pkgs["docker.io"] = "1"
-	if it := find(impactOf(t, s, ""), "docker updates"); it == nil || it.Gate || !strings.Contains(it.Detail, "scratch has no restart policy") {
+	if it := find(impactOf(t, s, ""), "docker updates"); it == nil || it.Gate || !strings.HasPrefix(it.Detail, "after that, unattended-upgrades installs") || !strings.Contains(it.Detail, "scratch has no restart policy") {
 		t.Errorf("docker updates when docker.io is replaced: %+v", it)
 	}
 	// Two that stay stopped: "them".

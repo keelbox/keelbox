@@ -1202,18 +1202,31 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 	// unattended-upgrade gives up at once when apt or dpkg is locked (by
 	// apt-daily, say): wait for the locks before each try, and run each
 	// try as a unit of its own.
-	waitLocks := `for i in $(seq 120); do sudo fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/run/unattended-upgrades.lock >/dev/null 2>&1 || { echo free; exit 0; }; sleep 5; done; echo busy`
+	// One deadline for all of it, well inside the e2e timeout: a go test
+	// timeout panics without running t.Cleanup, which deletes the server.
+	deadline := time.Now().Add(25 * time.Minute)
+	waitLocks := func(steps int) string {
+		return fmt.Sprintf(`command -v fuser >/dev/null || { echo nofuser; exit 0; }; for i in $(seq %d); do sudo fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/run/unattended-upgrades.lock >/dev/null 2>&1 || { echo free; exit 0; }; sleep 5; done; echo busy`, steps)
+	}
 	got := ""
-	for try := 0; try < 4 && got != newest; try++ {
+	for try := 0; try < 4 && got != newest && time.Now().Before(deadline); try++ {
 		if try > 0 {
 			time.Sleep(30 * time.Second)
 		}
-		if out, _ := sshRun(t, host, "admin", nil, waitLocks); !strings.Contains(out, "free") {
-			logf(t, "apt still locked after 10 minutes (try %d): %s", try+1, firstLine(out))
+		// 5-second steps, under sshRun's 10 minutes and the deadline.
+		steps := min(110, int(time.Until(deadline)/(5*time.Second)))
+		if steps < 1 {
+			break
+		}
+		switch out, _ := sshRun(t, host, "admin", nil, waitLocks(steps)); {
+		case strings.Contains(out, "nofuser"):
+			logf(t, "no fuser on the box: unattended-upgrade runs without waiting for apt's locks (try %d)", try+1)
+		case !strings.Contains(out, "free"):
+			logf(t, "apt still locked after %d seconds (try %d): %s", steps*5, try+1, firstLine(out))
 		}
 		unit := fmt.Sprintf("kb-e2e-uu-%d-%d", try, time.Now().Unix())
 		must(t, host, "admin", "sudo systemd-run --quiet --collect --unit="+unit+" unattended-upgrade && echo started", "started")
-		for i := 0; i < 120; i++ {
+		for time.Now().Before(deadline) {
 			// An SSH error (sshd restarted by the upgrade) counts as still running.
 			out, err := sshRun(t, host, "admin", nil, "systemctl is-active "+unit+".service; true")
 			if st := strings.TrimSpace(out); err == nil && st != "active" && st != "activating" && st != "deactivating" {

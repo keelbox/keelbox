@@ -145,4 +145,13 @@ func TestImpactSubjectColumnFitsTheLongest(t *testing.T) {
 	if !strings.Contains(b.String(), "\n  sshd         reloads\n") {
 		t.Errorf("short subjects keep 12 columns:\n%s", b.String())
 	}
+	// 20 columns at most: a longer subject overflows, the rest stay put.
+	b.Reset()
+	long := engine.ImpactItem{Group: engine.ImpactRestarts, Subject: "a-subject-of-25-columns..", Detail: "long"}
+	printImpact(&b, impactReport{Box: "lab", Machine: r.Machine, Items: []engine.ImpactItem{long, r.Items[1]}}, false)
+	for _, want := range []string{"\n  a-subject-of-25-columns.. long\n", "\n  sshd                 reloads\n"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, b.String())
+		}
+	}
 }
