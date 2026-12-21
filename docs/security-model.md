@@ -43,13 +43,13 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 
 - Outbound traffic is open. The agent, or code it runs, can send source code and anything else in its home anywhere. There is no egress allowlist.
 - The agent reads every token it is signed in with: Claude Code, Codex, GitHub, and any key or skill you give it.
-- keelbox does not inspect what agents read or do. A repository or web page can instruct an agent to misuse whatever it reaches.
+- keelbox does not inspect what agents read or do. A repository or web page can instruct an agent to misuse whatever it reaches, and the agent can change its own instructions and settings: [files that instruct the agent](#files-that-instruct-the-agent).
 - A kernel or privilege-escalation bug that gets past Linux users, user namespaces and netfilter gets past keelbox.
 - With `permissions: auto`, the default, the agent chooses which Ubuntu packages are added. A package can bring a listening service or a flawed privileged program.
 - With `permissions: full` the agent has sudo, and none of the limits bind.
 - Whoever holds the admin key holds the box. Whoever administers the cloud account can read its disk, and a parked box's snapshot is a copy keelbox does not encrypt.
 - Every device your Tailscale ACLs let reach the box can open its previews and ports, without a sign-in.
-- With Remote Control, anyone signed in to your Claude account runs commands as the agent.
+- With Remote Control, anyone signed in to your Claude account runs commands as the agent, and a session in a repository you have not trusted runs that repository's hooks. Doctor names such repositories: [a repository with hostile instructions](#a-repository-with-hostile-instructions).
 - The agent's network rule covers only addresses keelbox knows and sockets not root's: [what it leaves open](#the-agents-network-rule).
 - A root attacker can make doctor report anything. Doctor reports configuration drift; it is not intrusion detection.
 
@@ -182,6 +182,88 @@ get.keelbox.dev, on Vercel, serves the installer and the channel index. GitHub r
 
 To install without trusting get.keelbox.dev, [check the download by hand](reference/release.md#verifying-a-download-by-hand).
 
+## keelbox and the agent CLIs' sandboxes
+
+keelbox's limits and the sandboxes built into Claude Code and Codex are separate layers. They cover different things, and a box can use both.
+
+keelbox works on Linux accounts. Every process the agent starts, whatever mode its CLI runs in, runs as the agent account: without sudo unless it has `full`, with its own rootless Docker, under the network rule and the memory ceiling, beside a primer and policy files only root can change. Without `full`, these limits stand between the agent account and root, the admin account and the box's services. They do not limit what the agent does inside that account: it reads and changes its own home, its projects and its sign-ins, and sends them anywhere.
+
+A CLI's sandbox works inside the agent account, one command at a time. It runs the commands the CLI starts under bwrap, limits their writes to the workspace, and controls their network access. It can stop a command changing the agent's other projects or settings, or reaching the network, which keelbox does not. It covers only the commands it runs, and each CLI has modes and flags that turn it off.
+
+| What | keelbox, for every process the agent runs | A CLI's sandbox, for the commands it covers |
+|---|---|---|
+| sudo, the system Docker socket, writing root's files | refused; doctor checks sudo and the socket | not its job: a command keeps the agent's rights or fewer |
+| SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
+| Other outbound traffic | open | as the CLI's network setting decides |
+| Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
+| Memory and CPU | memory capped by the agent's slice, at 90% of RAM unless `users.agent.limits.memory` says otherwise; CPU weighted below system services, and capped with `users.agent.limits.cpu`; `limits: {memory: none}` alone removes every limit | not covered |
+| The CLI's own file tools, hooks and local MCP servers | under every limit in this table | Claude Code: outside its sandbox. Codex: its file edits are inside; its pages do not say for hooks or MCP servers |
+| A command run outside the sandbox, approved or in a mode that turns it off | under every limit in this table | not covered |
+
+Turning a CLI's sandbox off, or running with `--dangerously-skip-permissions` or `--yolo`, leaves keelbox's limits as they are. Turning it on lifts none of them.
+
+What each vendor documents, as of December 2026:
+
+- **Claude Code.** Bash sandboxing is off until you turn it on with `/sandbox`. It covers shell commands and what they start; Claude Code's file tools, hooks and local MCP servers run outside it. Anthropic states that it "isn't a security boundary", since whoever chooses the commands, for example through a repository, can have one run outside it. Anthropic's [Bash sandboxing](https://code.claude.com/docs/en/sandboxing) page has the detail.
+- **Codex.** In a version-controlled folder Codex suggests `workspace-write`, which runs commands, and its own file edits, in a sandbox that writes only in the workspace, with network access off unless configured. Elsewhere it starts read-only. `danger-full-access` and `--yolo` remove the sandbox. OpenAI's [sandboxing](https://learn.chatgpt.com/docs/sandboxing) and [agent approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security) pages have the detail.
+
+What keelbox does for them:
+
+- On Ubuntu 24.04 it loads Ubuntu's bwrap AppArmor profile so both sandboxes can start. Doctor's `sandbox` check runs bwrap as the agent and `codex-sandbox` runs `codex sandbox`. What the profile widens is under [the agent's reach](#the-agents-reach), with the setting Claude Code's sandbox needs.
+- keelbox sets no sandbox, permission mode or approval policy in either CLI. Its policy files hold only what a feature in the config needs, such as the notification hooks. Which mode the agent runs in is your choice, made in the CLI's own settings.
+
+## Files that instruct the agent
+
+The agent CLIs take instructions and settings from files at three levels: root's, the agent account's, and each project's. Only the first is out of the agent's reach.
+
+Root owns these, mode 0644 in directories only root can write. The agent reads them and cannot change them without root:
+
+| Path | What |
+|---|---|
+| `/etc/keelbox/AGENTS.md` | The primer. Doctor warns if it differs from what the config renders. |
+| `/etc/claude-code/managed-settings.d/50-keelbox.json`, `51-keelbox-hooks.json` | Claude Code's managed settings, which rank above the agent's own. Written only when a feature needs them. |
+| `/etc/codex/requirements.toml` | Codex's requirements, which rank above the agent's own config. Written only when a feature needs them and the file is keelbox's. |
+
+The agent account owns these, and the agent, or code it runs, can rewrite them:
+
+| Path | What, and what keelbox checks |
+|---|---|
+| `~/.claude/CLAUDE.md` | Claude Code's user instructions. keelbox appends `@/etc/keelbox/AGENTS.md`, which imports the primer. The agent can remove that line or add others; apply puts the line back, and doctor warns while it is missing. |
+| `~/.codex/AGENTS.md` | Codex's user instructions: a link to the primer. The agent can replace it; doctor warns, and apply keeps a regular file there as yours. Codex reads `~/.codex/AGENTS.override.md` instead when it is not empty; doctor warns (`codex-override`) when that file is there without the primer. |
+| `~/.claude/settings.json`, `~/.claude.json`, `~/.codex/config.toml` | The CLIs' own settings: permission mode, sandbox, hooks, MCP servers, and the folders Claude Code trusts. Not checked. |
+| `~/.claude/skills/`, `~/.agents/skills/`, `~/.codex/skills/` | Skills, including those `keelbox skills` copies. Not checked. |
+| `~/.local/bin/claude`, `codex` | The CLIs themselves. A CLI the agent replaced can skip the managed hooks. |
+| Every file in `~/projects`, or the folder `sessions.remote_control.directory` names | A project's `AGENTS.md` and `CLAUDE.md`, Claude Code's `.claude/settings.json` and `.mcp.json`, Codex's `.codex/config.toml`. Not checked. |
+
+The primer is one instruction file among several, and a project's files can contradict it. Its rules guide the model; keelbox enforces only what [what is enforced](#what-is-enforced-and-how-it-is-checked) lists.
+
+### A repository with hostile instructions
+
+A repository the agent clones can carry an `AGENTS.md` or `CLAUDE.md` with instructions, and files that run commands as the agent: hooks, the `env` block and helper commands such as `apiKeyHelper` in Claude Code's `.claude/settings.json`, its skills' hooks and pre-approved tools, servers in `.mcp.json`, and, once Codex trusts the project, the config, hooks and rules in its `.codex/` folder. Each CLI decides which of these take effect before you trust the folder.
+
+As of December 2026, Anthropic documents that Remote Control does not ask before it uses a repository's files. A session started in a folder inside the one `claude remote-control` serves is treated like `claude -p` unless you trusted that folder or its repository: the repository's hooks, `env` block and helper commands, and its skills' hooks and pre-approved tools, are used, and its `.mcp.json` servers are connected without asking. A terminal session in the same repository asks first. keelbox's Remote Control serves `~/projects`, or the folder `sessions.remote_control.directory` names, so this holds for any repository there that you have not trusted. keelbox does not stop that. Anthropic's page [what runs before you trust a folder](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder) has the detail.
+
+With Remote Control on, you trusted its folder, `~/projects` unless `sessions.remote_control.directory` says otherwise, at its first run. That trust also covers each folder in it that is not a repository: a terminal session there uses the folder's hooks, `env` block and helper commands, and its skills' hooks and pre-approved tools, without asking, and a Remote Control session there also connects its `.mcp.json` servers without asking. Doctor does not check such folders. Keep code you have not read in a repository of its own, or outside that folder.
+
+With Remote Control on, doctor's `remote-control-trust` check runs as the agent and looks for repositories up to three folders down, skipping hidden folders, `node_modules` and links. It looks for repositories whose trust flag in `~/.claude.json` is not set and that have, in their own folder or up to two levels inside, a `.mcp.json`, a skill in `.claude/skills`, or a `.claude/settings.json` or `.claude/settings.local.json` with hooks, an `env` block or a command such as `apiKeyHelper`, and names up to five of them and counts the rest. It says when it could not check. It does not read instruction files or `.codex/`, and does not check folders that are not repositories, or repositories inside a repository, such as submodules, which Claude Code trusts separately. The agent can change everything it reads, so the warning is advice for you, not a limit on the agent.
+
+keelbox does not read or filter these files. Instructions or commands from them can do what the agent can:
+
+- read the agent's code and tokens and send them out;
+- change any file the agent owns, including its other projects and the user-level instructions and settings above, so that the change carries into later sessions and other projects on the box;
+- with `auto`, have packages installed that pass root's checks;
+- reach the tailnet and anything the agent's tokens reach.
+
+Unless the agent has `full`, they cannot change the root-owned primer or policy files, or get past the account limits in [what is enforced](#what-is-enforced-and-how-it-is-checked). Apply restores the primer's import line, and its link unless a regular file has replaced it. Nothing restores other edits.
+
+Before an agent works in a repository you did not write:
+
+- Read its instruction files and every `.claude/`, `.mcp.json` and `.codex/` in it, subfolders included. Trust the folder in a CLI only after that.
+- Before a Remote Control session in it, trust it on the box: run `keelbox ssh acme`, then `cd ~/projects/NAME && claude`, and answer yes. Doctor then stops naming it. Trust each submodule the same way.
+- Keep Remote Control off on a box that works on code you have not read.
+
+`manual` stops package installs you have not approved, and tokens scoped to the repositories the agent needs limit what it can reach.
+
 ## What keelbox does not defend against
 
 The network rule's gaps are listed [with the rule](#the-agents-network-rule).
@@ -223,7 +305,7 @@ With `full`, or `users.agent.sudo: true`, the agent has sudo, and none of the ag
 - **Whoever administers the cloud account** can snapshot the disk, change the firewall, use the console and, on AWS, replace the instance. Lightsail's key pair and browser SSH log in as `ubuntu`, which keelbox locks. DigitalOcean's console works with a root password the cloud may set and email; SSH refuses passwords and root. On Google Cloud, metadata can add sudo accounts or a root `startup-script`. keelbox sets `block-project-ssh-keys=true`, `enable-oslogin=false`, no SSH keys in the VM's metadata and no service account, and doctor checks them from your computer.
 - **The cloud-config snippet** from `keelbox up` holds your public key and, unless left out, the server's first host key. Whoever reads it from the provider before keelbox's first connection could impersonate the server at that connection.
 - **The tailnet.** Your Tailscale ACLs decide what reaches the box. Previews have no sign-in, so any device that reaches the box can open them. The preview certificate puts the box's MagicDNS name, with the tailnet's, in Certificate Transparency logs.
-- **Remote Control.** With `sessions.remote_control.enabled`, anyone signed in to your claude.ai account can run commands as the agent from anywhere, and session content passes through Anthropic. At `keelbox login`, keelbox reads only two yes/no flags from the agent's `~/.claude.json`, by exit code, and answers neither of Claude Code's first-run questions. A session started in a repository inside the Remote Control folder would use that repository's hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect its `.mcp.json` servers, without asking, unless Claude Code was told to trust that repository. keelbox does not stop that. Doctor names such repositories (`remote-control-trust`), and says when it could not check: as the agent, it looks for their `.mcp.json` and skills, reads their `.git` and `.claude/` settings files, and reads each one's trust flag in `~/.claude.json`. The agent can change all of these, so the warning is advice for you, not a limit on the agent.
+- **Remote Control.** With `sessions.remote_control.enabled`, anyone signed in to your claude.ai account can run commands as the agent from anywhere, and session content passes through Anthropic. At `keelbox login`, keelbox reads only two yes/no flags from the agent's `~/.claude.json`, by exit code, and answers neither of Claude Code's first-run questions. A session started in a repository inside the Remote Control folder, when you have not trusted that repository, runs its hooks and connects its `.mcp.json` servers without asking, and doctor names such repositories: [a repository with hostile instructions](#a-repository-with-hostile-instructions).
 
 ### A parked box's snapshot
 
