@@ -49,7 +49,7 @@ keelbox restore acme --target /home/agent/old    # into a new or empty directory
 keelbox restore acme --overwrite                 # over the original path
 ```
 
-`--overwrite` replaces the files the snapshot has and leaves the others. To restore onto a new box, apply a config with the same `box`, `repository` and password first: the box name selects the snapshots.
+`--overwrite` replaces the files the snapshot has and leaves the others. To restore onto a new box, apply a config with the same `box`, `repository` and password first: the box name selects the snapshots. Its first backup finds the existing repository and adds to it.
 
 ## Health
 

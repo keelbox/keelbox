@@ -179,10 +179,14 @@ func exitCode(err error) int {
 	return -1
 }
 
-// ensureRepo initialises the repository the first time. It tries init
-// rather than probing: on a missing bucket restic's probes retry for about
-// 15 minutes, while init creates the bucket, and on an existing repository
-// fails at once with "config file already exists".
+// ensureRepo initialises the repository unless a run has seen it. It tries
+// init before probing: on a missing bucket restic's probes retry for about
+// 15 minutes, while init creates the bucket. When init fails, restic cat
+// config says whether a repository is there after all. init's own message
+// for an existing repository differs by backend ("config file already
+// exists" on local, sftp and rest; "repository master key and config
+// already ..." from repository.Init on S3), so keelbox reads cat config's
+// exit code instead.
 func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string) error {
 	repo := e.Cfg.Backup.Repository
 	if known == repo {
@@ -193,9 +197,12 @@ func ensureRepo(ctx context.Context, e *engine.Env, out io.Writer, known string)
 		fmt.Fprintf(out, "initialised the restic repository %s\n", repo)
 		return nil
 	}
-	var ee *system.ExitError
-	if errors.As(err, &ee) && strings.Contains(ee.Result.Stderr, "config file already exists") {
+	_, cerr := e.X.Run(ctx, restic(e, "cat", "config"))
+	switch {
+	case cerr == nil:
 		return nil
+	case exitCode(cerr) == 12:
+		return fmt.Errorf("the repository %s exists, but its password is not the one in backup.password_file; put the repository's password there and run keelbox apply %s", repo, e.Cfg.Box)
 	}
 	return fmt.Errorf("open or initialise the repository %s: %w", repo, err)
 }

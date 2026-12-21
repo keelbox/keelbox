@@ -312,6 +312,15 @@ func backupChecks(t *testing.T, host, cfg string) {
 	must(t, host, "agent", "cat ~/projects/e2e-backup/a.txt", "keep-me")
 	ok("restore --overwrite brought back a deleted file")
 
+	// A box with no status file (a new box restoring, or the file lost)
+	// finds the existing S3 repository and backs up.
+	must(t, host, "admin", "sudo rm /var/lib/keelbox/backup/status.json")
+	if out := run("backup", cfg); strings.Contains(out, "initialised") || !strings.Contains(out, "backed up /home/agent") {
+		t.Errorf("backup with no status file:\n%s", out)
+	} else {
+		ok("with status.json deleted, backup finds the existing S3 repository and backs up")
+	}
+
 	must(t, host, "admin", "sudo stat -c '%a %U' /etc/keelbox/backup/s3.credentials /etc/keelbox/backup/restic.password", "600 root")
 	if out, err := sshRun(t, host, "agent", nil, "cat /etc/keelbox/backup/s3.credentials"); err == nil {
 		t.Errorf("the agent can read the bucket credentials:\n%s", out)

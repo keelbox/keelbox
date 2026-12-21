@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -362,11 +363,25 @@ func TestBackupSecretOutsideRootOnlyDirIsRefused(t *testing.T) {
 	}
 }
 
-// resticSim answers restic like a repository with the given snapshots.
+// resticSim answers restic 0.20 like an S3 repository with the given
+// snapshots. Snapshots in unreadable are files restic cannot load: like
+// restic, every command that loads all snapshots stops at one.
 type resticSim struct {
-	snapshots []backup.Snapshot
-	calls     []system.Cmd
-	exists    bool
+	snapshots  []backup.Snapshot
+	unreadable []string
+	calls      []system.Cmd
+	exists     bool
+	password   bool // the password file does not open the repository
+}
+
+func resticFail(c system.Cmd, code int, stderr string) (system.Result, error) {
+	rr := system.Result{ExitCode: code, Stderr: stderr}
+	return rr, &system.ExitError{Cmd: c, Result: rr}
+}
+
+// loadErr is restic 0.20.0's error for a snapshot file it cannot load.
+func loadErr(id string) string {
+	return "failed to load snapshot " + id[:8] + ": LoadRaw(<snapshot/" + id[:10] + ">): invalid data returned\n"
 }
 
 func (r *resticSim) run(c system.Cmd) (system.Result, error) {
@@ -374,24 +389,64 @@ func (r *resticSim) run(c system.Cmd) (system.Result, error) {
 	if c.Name == "/bin/bash" {
 		return res("")
 	}
-	switch c.Args[0] {
-	case "cat":
-		if !r.exists {
-			rr := system.Result{ExitCode: 10}
-			return rr, &system.ExitError{Cmd: c, Result: rr}
+	if !r.exists && c.Args[0] != "init" {
+		return resticFail(c, 10, "Fatal: repository does not exist: unable to open config file: Stat: The specified key does not exist.\n")
+	}
+	if r.password && c.Args[0] != "init" {
+		return resticFail(c, 12, "Fatal: wrong password or no key found\n")
+	}
+	var named []string // snapshot IDs given as arguments
+	for _, a := range c.Args[1:] {
+		if len(a) == 64 && strings.Trim(a, "0123456789abcdef") == "" {
+			named = append(named, a)
 		}
+	}
+	switch c.Args[0] {
 	case "init":
 		if r.exists {
-			rr := system.Result{ExitCode: 1, Stderr: "Fatal: create repository at s3:x failed: config file already exists\n"}
-			return rr, &system.ExitError{Cmd: c, Result: rr}
+			return resticFail(c, 1, "Fatal: Fatal: create key in repository at s3:https://s3.example.com/bucket/testbox failed: repository master key and config already initialized\n")
 		}
 		r.exists = true
 	case "backup":
+		// Without --force restic looks for a parent, loading every snapshot.
+		if len(r.unreadable) > 0 && !slices.Contains(c.Args, "--force") {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"Error loading snapshot `+r.unreadable[0][:8]+`: `+strings.TrimSpace(loadErr(r.unreadable[0]))+`"}`+"\n")
+		}
 		id := strings.Repeat("ab", 32)
 		return res(`{"message_type":"status"}` + "\n" + `{"message_type":"summary","snapshot_id":"` + id + `","total_bytes_processed":2048,"data_added":1024}` + "\n")
+	case "list":
+		var ids []string
+		for _, sn := range r.snapshots {
+			ids = append(ids, sn.ID)
+		}
+		return res(strings.Join(append(ids, r.unreadable...), "\n") + "\n")
 	case "snapshots":
-		b, _ := json.Marshal(r.snapshots)
+		if len(named) == 0 && len(r.unreadable) > 0 {
+			return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(loadErr(r.unreadable[0]))+`"}`+"\n")
+		}
+		var out []backup.Snapshot
+		for _, sn := range r.snapshots {
+			if len(named) == 0 || slices.Contains(named, sn.ID) {
+				out = append(out, sn)
+			}
+		}
+		for _, id := range named {
+			if slices.Contains(r.unreadable, id) {
+				return resticFail(c, 1, `{"message_type":"exit_error","code":1,"message":"`+strings.TrimSpace(loadErr(id))+`"}`+"\n")
+			}
+		}
+		b, _ := json.Marshal(out)
 		return res(string(b))
+	case "forget":
+		if len(r.unreadable) > 0 {
+			return resticFail(c, 1, loadErr(r.unreadable[0]))
+		}
+	case "repair":
+		if len(named) == 1 && slices.Contains(r.unreadable, named[0]) && slices.Contains(c.Args, "--forget") {
+			r.unreadable = slices.DeleteFunc(r.unreadable, func(id string) bool { return id == named[0] })
+			return res("removed unreadable snapshot " + named[0] + "\n\nmodified 1 snapshots\n")
+		}
+		return res("\nno snapshots were modified\n")
 	}
 	return res("")
 }
@@ -455,6 +510,51 @@ func TestBackupReadsEachPathAsItsOwner(t *testing.T) {
 	r.calls = nil
 	if err := backup.Run(context.Background(), e, &out); err != nil {
 		t.Fatalf("init on an existing repository: %v", err)
+	}
+}
+
+// On S3, restic init on an existing repository fails with "repository
+// master key and config already initialized", not the "config file
+// already exists" of the local, sftp and rest backends. A box that has no
+// status file (a new box restoring, or the file lost) must still back up.
+func TestBackupFindsAnExistingS3RepositoryWithoutAStatusFile(t *testing.T) {
+	s, e := backupSim(t, "")
+	r := &resticSim{exists: true}
+	s.restic = r.run
+	ctx := context.Background()
+	var out strings.Builder
+	if err := backup.Run(ctx, e, &out); err != nil {
+		t.Fatalf("backup to an existing S3 repository with no status file: %v", err)
+	}
+	if r.calls[0].Args[0] != "init" || strings.Join(r.calls[1].Args, " ") != "cat config" {
+		t.Errorf("want init, then cat config: %v", r.calls[:2])
+	}
+	if st, _ := backup.ReadStatus(e); st.Repository == "" || st.Error != "" || st.LastSuccess.IsZero() {
+		t.Errorf("status: %+v", st)
+	}
+
+	// The repository is there, but the password is not its own.
+	delete(s.Files, backup.StatusPath)
+	r.password = true
+	err := backup.Run(ctx, e, &out)
+	if err == nil || !strings.HasSuffix(err.Error(), "put the repository's password there and run keelbox apply testbox") {
+		t.Errorf("wrong password: %v", err)
+	}
+	if st, _ := backup.ReadStatus(e); st.Repository != "" || st.Error == "" {
+		t.Errorf("status after a wrong password: %+v", st)
+	}
+
+	// init fails, and cat config finds no repository either: init's error.
+	r.password, r.exists = false, false
+	s.restic = func(c system.Cmd) (system.Result, error) {
+		if c.Args[0] == "init" {
+			r.calls = append(r.calls, c)
+			return resticFail(c, 1, "Fatal: create repository at s3:x failed: client.BucketExists: Access Denied.\n")
+		}
+		return r.run(c)
+	}
+	if err := backup.Run(ctx, e, &out); err == nil || !strings.Contains(err.Error(), "Access Denied") {
+		t.Errorf("init refused: %v", err)
 	}
 }
 
