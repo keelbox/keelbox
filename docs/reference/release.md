@@ -162,7 +162,7 @@ A development build, whose `version` shows a git description or `dev`, never dow
 |---|---|---|
 | `release` | | Recorded in the logbook at every apply, and compared by the downgrade guard. |
 | `os.ubuntu`, `os.arch` | | The supported platforms: Ubuntu 24.04 and 26.04, amd64 and arm64. apply refuses any other. |
-| `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version. The apt key must match the fingerprint. |
+| `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version, and pins apt to the series. The apt key must match the fingerprint. |
 | `tailscale.gpg_fingerprint`, `github_cli.gpg_fingerprint` | key | The apt keys must match. The packages are the repository's current ones. |
 | `mise.version`, `mise.sha256` | exact | Installs that mise, checked against the SHA-256 for the box's architecture. |
 | `node`, `pnpm` | exact | Installed through mise for the agent. |
@@ -173,3 +173,13 @@ A development build, whose `version` shows a git description or `dev`, never dow
 An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
 
 Checksums and key fingerprints come from the vendors. The source of the Caddy, mise and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
+
+## Updates between applies
+
+unattended-upgrades installs updates from the Tailscale, Docker and GitHub CLI repositories as well as Ubuntu's, each only while its feature is on, once a day between 06:00 and 07:00 in the box's timezone.
+
+- **Docker Engine stays in the manifest's series.** `/etc/apt/preferences.d/keelbox-docker` lets apt take the newest 29.x and nothing outside it. A release with a new series moves the pin at the next apply. containerd, Buildx and Compose take Docker's newest.
+- **A Docker update restarts the system daemon**, which stops its containers. Those with a restart policy come back; the others stay stopped, as after a reboot: `sudo docker update --restart unless-stopped NAME`. The agent's rootless Docker keeps running the old version until it restarts.
+- **A Tailscale update restarts tailscaled.** The box leaves the tailnet for a few seconds, then returns with the same address and sign-in. A new connection in those seconds fails; an open SSH session waits, as through a short network drop.
+
+To keep a package where it is, hold it as the admin: `sudo apt-mark hold tailscale`.

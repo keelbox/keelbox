@@ -18,6 +18,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 | The cloud account | the server, its firewall and console, a parked box's snapshot | read the disk and replace the server, outside every limit here |
 | Your Claude account, with Remote Control on | sessions on the box, as the agent | what the agent can do |
 | Anthropic and OpenAI | Claude Code and Codex: their installers and every later update | run as the agent, with the agent's rights |
+| Tailscale, Docker and GitHub | their apt repositories, signed with the keys the release manifest pins, and the updates unattended-upgrades installs from them each day | run as root, through each package's install scripts |
 | keelbox's release hosts | the installer, the channel index, the binaries | withhold updates, change the installer; a binary also needs the release key's signature |
 | Notification channels | each message: box name, project name, event kind and time | deliver it, and whatever their operator does with it |
 
@@ -74,7 +75,7 @@ What the rule leaves open:
 - **Addresses keelbox was never told**: a forwarded port or load balancer in no config, a router's WAN address or a translated cloud address when `keelbox up` ran on the machine itself, and a new public address until the next `keelbox apply` from your computer. To cover one, add `ADDRESS:PORT` to `/etc/keelbox/outside-addresses` and run `keelbox apply`.
 - **SSH through another machine**: a connection forwarded back to the box arrives as an outside client's.
 - **The first minute after a resume on AWS and Google Cloud**: until the apply at the end of `keelbox resume`, the file has the old public address while the agent's services and containers already run. An AWS `resize` keeps its static IP.
-- **tailscaled before Tailscale 1.98**: its local API dials for any caller as root, so `tailscale nc` reaches port 22 and the metadata address. From 1.98 the client dials non-tailnet addresses itself. This is read from Tailscale's source. keelbox does not upgrade a Tailscale already installed, and unattended upgrades skip it: run `sudo apt-get update && sudo apt-get install --only-upgrade tailscale`.
+- **tailscaled before Tailscale 1.98**: its local API dials for any caller as root, so `tailscale nc` reaches port 22 and the metadata address. From 1.98 the client dials non-tailnet addresses itself. This is read from Tailscale's source. Apply does not upgrade a Tailscale already installed. unattended-upgrades does, from Tailscale's repository, at its next daily run ([updates between applies](reference/release.md#updates-between-applies)); with `host.unattended_upgrades: false`, run `sudo apt-get update && sudo apt-get install --only-upgrade tailscale`.
 - **Root services that connect for a caller**: a package's service under its own account is refused, one running as root is not. The package deny-list names known relays, not every one.
 
 In the first three cases the agent meets sshd as an internet client does: keys only, and once public SSH is closed only at a tailnet or loopback address (or the LAN, with `public_ssh: lan`). Give the agent its own key, never the admin's.
@@ -291,7 +292,7 @@ With `auto`, the default, the agent has any package installed that passes the [c
 - apt may upgrade a dependency, never a deny-listed one;
 - an install runs as root, outside `users.agent.limits`, and can fill the disk.
 
-Unattended security updates patch a package once Ubuntu ships a fix, and nothing before that or from other sources; `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
+Unattended updates patch a package once Ubuntu ships a fix, and Tailscale, Docker and GitHub CLI once their vendors publish one; nothing before that, and nothing from a source keelbox did not add. `universe` packages get fixes from the community or Ubuntu Pro. `manual` limits installs to the ones you approve, and the agent's stated reason you see then is its own text, not a fact about the package.
 
 ### `users.agent.permissions: full`
 
@@ -359,7 +360,7 @@ Every notification tells the channel's operator the box name, a project's direct
 
 | What | keelbox does | You do |
 |---|---|---|
-| Patching | Enables unattended security updates. With `host.auto_reboot` nightly (the default) or weekly, reboots an idle box at night for an update. | Leave both on. With `never`, run `keelbox reboot` when status says so. Apply new keelbox releases. |
+| Patching | Enables unattended security updates, and updates from the Tailscale, Docker and GitHub CLI repositories it added, Docker Engine held to the release's major series by an apt pin. With `host.auto_reboot` nightly (the default) or weekly, reboots an idle box at night for an update. The end-to-end test checks the config and runs unattended-upgrade's dry run. | Leave both on. With `never`, run `keelbox reboot` when status says so. Give system containers a restart policy: a Docker update restarts the daemon. Apply new keelbox releases. |
 | What the agent may change | `auto` is the default. `keelbox status` lists what was installed. keelbox never removes a package. | Use `manual` on a machine that also runs your own services or data. Keep `full` for a box you would hand to the agent whole. Remove a package with `sudo apt-get remove NAME`. |
 | Parked boxes | `keelbox destroy` deletes the snapshot. | Guard access to the cloud account. Revoke the agent's sign-ins when you park or destroy. |
 | SSH keys | sshd forwards no SSH agent to the agent. | Give the agent its own key. Keep the admin key off the box, behind a passphrase or hardware key. Rotate a key you suspect. |

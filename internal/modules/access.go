@@ -24,13 +24,14 @@ func (Access) Enabled(c *config.Config) bool { return c.Tailscale() }
 const (
 	tailscaleKeyring = "/usr/share/keyrings/tailscale-archive-keyring.gpg"
 	tailscaleSources = "/etc/apt/sources.list.d/tailscale.list"
+	tailscaleRepoURL = "https://pkgs.tailscale.com/stable/ubuntu"
 )
 
 func (a Access) Steps(e *engine.Env) []engine.Step {
 	cn := e.Facts.Codename
 	steps := []engine.Step{
-		aptKeyStep("tailscale-key", fmt.Sprintf("https://pkgs.tailscale.com/stable/ubuntu/%s.noarmor.gpg", cn), tailscaleKeyring, e.M.Tailscale.GPGFingerprint),
-		aptSourceStep("tailscale-repo", tailscaleSources, fmt.Sprintf("# Managed by keelbox.\ndeb [signed-by=%s] https://pkgs.tailscale.com/stable/ubuntu %s main\n", tailscaleKeyring, cn)),
+		aptKeyStep("tailscale-key", fmt.Sprintf("%s/%s.noarmor.gpg", tailscaleRepoURL, cn), tailscaleKeyring, e.M.Tailscale.GPGFingerprint),
+		aptSourceStep("tailscale-repo", tailscaleSources, fmt.Sprintf("# Managed by keelbox.\ndeb [signed-by=%s] %s %s main\n", tailscaleKeyring, tailscaleRepoURL, cn)),
 		engine.PackagesStep("tailscale-package", func(*engine.Env) []string { return []string{"tailscale"} }),
 		engine.ServiceStep("tailscaled", "tailscaled.service"),
 	}

@@ -17,6 +17,7 @@ Each keelbox carries a [release manifest](../reference/release.md#release-manife
 | What | How | To change it |
 |---|---|---|
 | Ubuntu security updates | unattended-upgrades, daily | `host.unattended_upgrades: false` |
+| Tailscale, Docker Engine (in its series) and GitHub CLI | unattended-upgrades, daily: [what restarts](../reference/release.md#updates-between-applies) | `host.unattended_upgrades: false` |
 | A reboot those updates need | the box, once idle: [reboots](#reboots) | `host.auto_reboot` |
 | Claude Code and Codex | themselves | [the agent CLIs](#the-agent-clis) |
 

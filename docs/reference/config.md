@@ -77,7 +77,7 @@ Where the box runs and how keelbox reaches it.
 | `host.locale` | string | `C.UTF-8` | A UTF-8 locale such as `en_GB.UTF-8`, generated if needed and set as `LANG`. |
 | `host.swap` | size | `2G` | Such as `512M` or `2G`; `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. |
 | `host.packages` | list | none | Extra apt packages. Removing a name leaves the package installed. |
-| `host.unattended_upgrades` | bool | `true` | Unattended security updates. `false` turns them off. |
+| `host.unattended_upgrades` | bool | `true` | Unattended security updates, and [updates](release.md#updates-between-applies) from the Tailscale, Docker and GitHub CLI repositories keelbox added. `false` turns them off. |
 | `host.auto_reboot` | string | `nightly` | When the box reboots for an installed update: [values below](#auto_reboot). |
 | `host.firewall.enabled` | bool | `true` | UFW: deny inbound, allow outbound, allow 22/tcp, allow everything on `tailscale0`. `false` leaves UFW as it is. |
 | `host.firewall.public_ssh` | string | `auto` | When 22/tcp is open to the internet: [values below](#public_ssh). `closed` with Tailscale off is an error; `auto` and `lan` then leave it open. `true` and `false` read as `open` and `closed`. |

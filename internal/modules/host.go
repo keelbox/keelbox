@@ -99,7 +99,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 				return err
 			}}),
 		engine.FileStep("unattended-upgrades-periodic", engine.File{Path: uuPeriodic, Content: []byte(periodicConfig(c.UnattendedUpgrades())), Mode: 0o644}),
-		engine.FileStep("unattended-upgrades-reboot", engine.File{Path: uuLocalFile, Content: []byte(rebootConfig(c.Host.AutoReboot)), Mode: 0o644}),
+		engine.FileStep("unattended-upgrades-local", engine.File{Path: uuLocalFile, Content: []byte(unattendedConfig(c)), Mode: 0o644}),
 	)
 	if c.UnattendedUpgrades() {
 		steps = append(steps, engine.ServiceStep("unattended-upgrades-service", "unattended-upgrades.service"))
@@ -152,6 +152,50 @@ func periodicConfig(on bool) string {
 		v = "1"
 	}
 	return fmt.Sprintf("// Managed by keelbox.\nAPT::Periodic::Update-Package-Lists \"%s\";\nAPT::Periodic::Unattended-Upgrade \"%s\";\n", v, v)
+}
+
+// unattendedConfig is 52keelbox-unattended-upgrades: when unattended-upgrades
+// may reboot, and the vendor repositories it may update from.
+func unattendedConfig(c *config.Config) string {
+	out := rebootConfig(c.Host.AutoReboot)
+	sites := vendorSites(c)
+	if len(sites) == 0 {
+		return out
+	}
+	out += "\n// The vendor repositories keelbox added, besides Ubuntu's own. Entries here\n" +
+		"// add to the Allowed-Origins in 50unattended-upgrades; they replace none.\n"
+	if c.Docker() {
+		out += "// Docker Engine stays in the release's series (" + dockerPin + ").\n"
+	}
+	out += "Unattended-Upgrade::Origins-Pattern {\n"
+	for _, s := range sites {
+		out += "\t\"site=" + s + "\";\n"
+	}
+	return out + "};\n"
+}
+
+// vendorSites are the hosts of the apt repositories keelbox adds for this
+// config, in apply order. The sources and the unattended-upgrades origins
+// come from the same URLs, so the two cannot drift apart; a site is the
+// host apt downloaded the package from, which keelbox chose, where Origin
+// and Label are what the vendor writes in its Release file.
+func vendorSites(c *config.Config) []string {
+	var urls []string
+	if c.Tailscale() {
+		urls = append(urls, tailscaleRepoURL)
+	}
+	if c.Docker() {
+		urls = append(urls, dockerBaseURL)
+	}
+	if c.GH() {
+		urls = append(urls, ghRepoURL)
+	}
+	sites := make([]string, 0, len(urls))
+	for _, u := range urls {
+		host, _, _ := strings.Cut(strings.TrimPrefix(u, "https://"), "/")
+		sites = append(sites, host)
+	}
+	return sites
 }
 
 func rebootConfig(when string) string {
