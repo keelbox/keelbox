@@ -1283,10 +1283,13 @@ func pinChecks(t *testing.T, host, series string) {
 	if newest == "" || prio[newest] != "990" {
 		t.Errorf("want the newest %s.x at priority 990 (%s at %q):\n%s", series, newest, prio[newest], policy)
 	}
-	if older == "" {
+	switch {
+	case older == "":
+		logf(t, "PASS apt pin: %s at 990", newest)
 		logf(t, "SKIP pin below the series: the repository has no %d.x here", n-1)
-	} else if prio[older] != "-1" {
+	case prio[older] != "-1":
 		t.Errorf("want %s at priority -1, got %q:\n%s", older, prio[older], policy)
+	default:
+		logf(t, "PASS apt pin: %s at 990, %s at -1", newest, older)
 	}
-	logf(t, "PASS apt pin: %s at 990, %s at %s", newest, older, prio[older])
 }
