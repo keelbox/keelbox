@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -102,11 +103,12 @@ exec sh -c "$1"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	run := func(args ...string) (int, string, string) {
+	runAs := func(admin bool, args ...string) (int, string, string) {
 		var out, errb bytes.Buffer
-		code := runOnBox(context.Background(), cfg, options{hasRemote: true, remote: args}, "kbtest", &out, &errb)
+		code := runOnBox(context.Background(), cfg, options{hasRemote: true, remote: args, admin: admin}, "kbtest", &out, &errb)
 		return code, out.String(), errb.String()
 	}
+	run := func(args ...string) (int, string, string) { return runAs(false, args...) }
 	if code, _, e := run("true"); code != exitNoConnection || !strings.Contains(e, "no pinned host key for lab at 192.0.2.10") || !strings.Contains(e, "keelbox ssh lab") {
 		t.Errorf("not pinned: %d %s", code, e)
 	}
@@ -124,14 +126,27 @@ exec sh -c "$1"
 	if code, out, _ := run(append([]string{"printf", "%s|"}, quotingCases...)...); code != 0 || out != quotingWant() {
 		t.Errorf("words: %d %q, want %q", code, out, quotingWant())
 	}
-	// Longer than one argument may be: ssh never starts, and keelbox says
-	// how to pass it.
-	if code, out, e := run("printf", "%s", strings.Repeat("x", 140_000)); code != exitNoConnection || out != "" || !strings.Contains(e, "too long") || !strings.Contains(e, "keelbox ssh lab -- sh < script.sh") {
-		t.Errorf("too long: %d %q %s", code, out, e)
+	// Longer than the system lets one command be: ssh never starts, and
+	// keelbox says how to pass it, with --admin kept. On Linux one argument
+	// may be at most 128 KiB, a smaller limit than the whole command's.
+	sizes := []int{2 << 20}
+	if runtime.GOOS == "linux" {
+		sizes = append(sizes, 140_000)
+	}
+	for _, n := range sizes {
+		if code, out, e := run("printf", "%s", strings.Repeat("x", n)); code != exitNoConnection || out != "" || !strings.Contains(e, "too long") || !strings.Contains(e, "keelbox ssh lab -- sh < script.sh") {
+			t.Errorf("too long, %d bytes: %d %q %s", n, code, out, e)
+		}
+		if code, _, e := runAs(true, "printf", "%s", strings.Repeat("x", n)); code != exitNoConnection || !strings.Contains(e, "keelbox ssh lab --admin -- sh < script.sh") {
+			t.Errorf("too long as the admin, %d bytes: %d %s", n, code, e)
+		}
 	}
 	t.Setenv("FAIL", "1")
 	if code, _, e := run("true"); code != exitNoConnection || !strings.Contains(e, "could not log in to lab as kbtest at 192.0.2.10; the command did not run") {
 		t.Errorf("no connection: %d %s", code, e)
+	}
+	if code, _, e := runAs(true, "true"); code != exitNoConnection || !strings.HasSuffix(strings.TrimSpace(e), "Check on a terminal: keelbox ssh lab --admin") {
+		t.Errorf("no connection as the admin: %d %s", code, e)
 	}
 }
 
@@ -172,13 +187,35 @@ func TestRunOnBoxHereThroughSudo(t *testing.T) {
 		t.Errorf("stdin and exit code: %v %q", err, out.String())
 	}
 
-	// Longer than one argument may be, as base64: keelbox says so and how
-	// to pass it, and nothing runs.
-	out.Reset()
+	// Longer than the system lets one command be: keelbox says so and how
+	// to pass it, with --admin kept, and nothing runs. On Linux 100,000
+	// bytes are within the whole command's limit but, as base64, over one
+	// argument's 128 KiB.
+	sizes := []int{2 << 20}
+	if runtime.GOOS == "linux" {
+		sizes = append(sizes, 100_000)
+	}
+	for _, n := range sizes {
+		for _, admin := range []bool{false, true} {
+			out.Reset()
+			errb.Reset()
+			o := options{hasRemote: true, remote: []string{"printf", "%s", strings.Repeat("x", n)}, admin: admin}
+			want := "keelbox ssh lab -- sh < script.sh"
+			if admin {
+				want = "keelbox ssh lab --admin -- sh < script.sh"
+			}
+			if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "too long") || !strings.Contains(errb.String(), want) {
+				t.Errorf("too long, %d bytes, admin %v: %d %q %q", n, admin, code, out.String(), errb.String())
+			}
+		}
+	}
+
+	// Ctrl-C before the command starts is Ctrl-C, not a failure to start.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	errb.Reset()
-	o.remote = []string{"printf", "%s", strings.Repeat("x", 100_000)}
-	if code := runOnBox(context.Background(), cfg, o, "kbtest", &out, &errb); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "too long") || !strings.Contains(errb.String(), "keelbox ssh lab -- sh < script.sh") {
-		t.Errorf("too long: %d %q %q", code, out.String(), errb.String())
+	if code := runOnBox(ctx, cfg, options{hasRemote: true, remote: []string{"true"}}, "kbtest", &out, &errb); code != exitInterrupted || strings.Contains(errb.String(), "could not start") {
+		t.Errorf("cancelled: %d %q", code, errb.String())
 	}
 
 	// A decoder that fails: the command did not run, so not exit 0.
