@@ -112,7 +112,7 @@ Type `claude` or `codex` to start an agent. To leave, press `Ctrl-b`, let go, th
 
 ## Stop paying for it
 
-A powered-off server is still billed. A parked box's snapshot is billed per GB stored.
+A switched-off server is still billed: [where a box can run](guides/where-to-run.md#a-new-cloud-server) says for what on each cloud. A parked box's snapshot is billed per GB stored.
 
 ```sh
 keelbox park acme       # delete the server, keep its disk as a snapshot
