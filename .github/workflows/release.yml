@@ -57,14 +57,16 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
           persist-credentials: false
-      # The mise the manifest pins, not the newest: it installs the tools
-      # that build and sign keelbox. The manifest has the archive's checksum,
-      # the action wants the program's.
+      # The mise that main's manifest pins, not the newest: it installs the
+      # tools that build and sign keelbox. The manifest has the archive's
+      # checksum, the action wants the program's. No cache: other jobs can
+      # write it, and mise does not check tools that are already there.
       - id: mise
         run: |
-          read -r version sha < <(awk '/^[^ ]/ { m = /^mise:/ }
-            m && $1 == "version:" { v = $2 }
-            m && $1 == "amd64:" { print v, $2 }' internal/manifest/stable.yaml)
+          read -r version sha < <(git show "${GITHUB_SHA}:internal/manifest/stable.yaml" |
+            awk '/^[^ ]/ { m = /^mise:/ }
+              m && $1 == "version:" { v = $2 }
+              m && $1 == "amd64:" { print v, $2 }')
           cd "${RUNNER_TEMP}"
           curl -fsSL --retry 3 -o mise.tar.gz "https://github.com/jdx/mise/releases/download/v${version:?}/mise-v${version}-linux-x64.tar.gz"
           echo "${sha:?}  mise.tar.gz" | sha256sum -c -
@@ -74,6 +76,7 @@ jobs:
         with:
           version: ${{ steps.mise.outputs.version }}
           sha256: ${{ steps.mise.outputs.sha256 }}
+          cache: false
       # A test build trusts a key from its environment (ADR 0018) and is
       # never published. Checked before the build, and on the binaries
       # before they are signed.
