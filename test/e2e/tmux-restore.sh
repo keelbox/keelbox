@@ -445,7 +445,9 @@ if [[ $mode == race ]]; then
         done
     done
 elif [[ $mode == default-command ]]; then
-    for command in "$SHELL" "exec bash" "bash -l"; do twice "$command"; done
+    # tmux expands SHELL itself, and prints this form with backslashes.
+    # shellcheck disable=SC2016
+    for command in "$SHELL" "exec bash" "bash -l" 'exec "$SHELL" -l'; do twice "$command"; done
 elif [[ $mode == default-shell ]]; then
     for shell in bash fish zsh; do
         if path=$(command -v "$shell"); then twice "$path"; fi

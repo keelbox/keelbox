@@ -187,7 +187,8 @@ replace_idle() {
     default=$(tmux display -p -t "$pane" '#{default-command}') || return 1
     # Keeping tmux's own startup pane costs only the saved directory.
     # An explicit command or a busy pane on retry still blocks verification.
-    if [[ $action != start || ( -n $start && $start != "$default" && $start != \"$default\" ) ]]; then
+    # tmux prints the start command with its own quotes and backslashes.
+    if [[ $action != start || ( -n $start && ${start//[\\\"\']/} != "${default//[\\\"\']/}" ) ]]; then
         tmux set -p -t "$pane" @keelbox-skipped "${initial##*:}" || return 1
     fi
     [[ -z $start ]] || return 1
