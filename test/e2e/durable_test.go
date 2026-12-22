@@ -36,11 +36,9 @@ import (
 //     served on the box's loopback (make snapshot), into a new directory
 //     each round; the cut comes once it prints "Installed to".
 //
-// Two more subtests: admin keys cuts the power once apply has rewritten
-// the admin's authorized_keys and checks the new key is there; account
-// files empties or removes files apply wrote in the agent's home, which
-// are not flushed, and checks that doctor names them and apply puts them
-// back.
+// A third subtest, account files, empties or removes files apply wrote in
+// the agent's home, which are not flushed, and checks that doctor names
+// them and apply puts them back.
 //
 // After the restart the binary must be there with its checksum. Ubuntu's
 // cloud image mounts / with commit=30, so ext4 may hold a rename that was
@@ -97,45 +95,6 @@ func TestDurableInstall(t *testing.T) {
 		}
 		must(t, host, "admin", "sudo grep -c '^# >>> keelbox ' -- "+bashrc)
 		logf(t, "PASS %s empty: named by doctor, keelbox's blocks put back by apply", bashrc)
-	})
-
-	// The admin's authorized_keys, written as the admin, is flushed after
-	// the write: lost, it would stop the SSH login apply needs. A second
-	// key in the config makes apply rewrite it; the cut follows that step.
-	t.Run("admin keys", func(t *testing.T) {
-		extra := filepath.Join(workDir, "durable-e2e-extra")
-		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "durable-e2e-extra", "-f", extra).CombinedOutput(); err != nil {
-			t.Fatalf("ssh-keygen: %v\n%s", err, out)
-		}
-		pub, err := os.ReadFile(extra + ".pub")
-		if err != nil {
-			t.Fatal(err)
-		}
-		y, err := os.ReadFile(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		one := "ssh_authorized_key_files: [" + keyPath + ".pub]"
-		if !strings.Contains(string(y), one) {
-			t.Fatalf("%s has no %q", cfg, one)
-		}
-		// The first is the admin's; the agent's stays as it is.
-		y = []byte(strings.Replace(string(y), one, "ssh_authorized_key_files: ["+keyPath+".pub, "+extra+".pub]", 1))
-		if err := os.WriteFile(cfg, y, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cutAfter(t, box, host, exec.Command(keelbox, "apply", cfg), nil, afterStep(t, box, host, "admin-ssh-keys"))
-		got := lxc(t, "exec", box, "--", "cat", "/home/admin/.ssh/authorized_keys")
-		if key := strings.Fields(string(pub))[1]; !strings.Contains(got, key) {
-			t.Errorf("/home/admin/.ssh/authorized_keys lacks the new key after a power cut:\n%s", got)
-		} else {
-			logf(t, "PASS /home/admin/.ssh/authorized_keys holds the new key after a power cut")
-		}
-		// The cut killed the laptop's apply, which may have finished on the
-		// box first; the next apply would then only report that run.
-		if out, err := kb(t, "apply", cfg); err != nil {
-			t.Fatalf("apply after the cut: %v\n%s", err, out)
-		}
 	})
 
 	t.Run("apply", func(t *testing.T) {

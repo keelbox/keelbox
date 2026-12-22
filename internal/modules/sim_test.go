@@ -27,9 +27,7 @@ import (
 type sim struct {
 	*system.Fake
 	// miseLs, when set, answers mise ls in place of the sim's own.
-	miseLs func(system.Cmd) (system.Result, error)
-	// syncCmd, when set, answers sync in place of the sim's own.
-	syncCmd   func(system.Cmd) (system.Result, error)
+	miseLs    func(system.Cmd) (system.Result, error)
 	m         *manifest.Manifest
 	pkgs      map[string]string // package -> version
 	groups    map[string][]string
@@ -571,7 +569,7 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			}
 		}
 		return res("")
-	case "chown", "mkswap", "sysctl", "visudo":
+	case "chown", "sync", "mkswap", "sysctl", "visudo":
 		return res("")
 	case "rm":
 		paths := a[len(a)-1:]
@@ -1104,11 +1102,6 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			v = "v" + v
 		}
 		return res(v + "\n")
-	case "sync":
-		if s.syncCmd != nil {
-			return s.syncCmd(c)
-		}
-		return res("")
 	case "gh":
 		if _, ok := s.pkgs["gh"]; !ok {
 			return failed(c)

@@ -117,7 +117,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 			Validate: visudo(adminSudoers),
 		}),
 		authorizedKeysDir("admin-ssh-dir", e.AdminUser()),
-		flushedAfterApply(authorizedKeysStep("admin-ssh-keys", e.AdminUser(), admin.SSHAuthorizedKeys), e.AdminUser().Name, e.AdminUser().Home+"/.ssh/authorized_keys"),
+		authorizedKeysStep("admin-ssh-keys", e.AdminUser(), admin.SSHAuthorizedKeys),
 		userStep("agent-user", agent.Name),
 		authorizedKeysDir("agent-ssh-dir", e.AgentUser()),
 		authorizedKeysStep("agent-ssh-keys", e.AgentUser(), agent.SSHAuthorizedKeys),
@@ -466,22 +466,6 @@ func authorizedKeysStep(step string, u system.User, keys []string) engine.Step {
 		Path: u.Home + "/.ssh/authorized_keys", ID: "keys", Content: strings.Join(keys, "\n"),
 		Mode: 0o600, Owner: u.Name,
 	})
-}
-
-// flushedAfterApply runs flushAsAccount on file once s has applied. Only
-// the admin's authorized_keys gets it: lost or emptied by a power cut, it
-// stops the admin's SSH login and so the apply that would put it back. The
-// agent's is put back by the next apply.
-func flushedAfterApply(s engine.Step, user, file string) engine.Step {
-	apply := s.Apply
-	s.Apply = func(ctx context.Context, e *engine.Env) error {
-		if err := apply(ctx, e); err != nil {
-			return err
-		}
-		flushAsAccount(ctx, e, user, file)
-		return nil
-	}
-	return s
 }
 
 // sshdStep hardens sshd with a drop-in. It refuses to apply unless the admin
