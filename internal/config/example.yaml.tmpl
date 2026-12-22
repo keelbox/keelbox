@@ -210,8 +210,8 @@ agents: [{{join .Agents}}]
 
 sessions:
   tmux: true
-  recovery: true                       # tmux-resurrect + continuum
-  start_on_boot: true                  # tmux server starts at boot and restores sessions
+  recovery: true                       # save and restore tmux sessions
+  start_on_boot: true                  # start the tmux server at boot
   welcome: true                        # a new session starts with a few lines: where you are, how to leave
   remote_control:
     {{pad 35 (print "enabled: " .RemoteControl)}}# true: Claude Code Remote Control as a service, after keelbox login

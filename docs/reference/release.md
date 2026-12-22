@@ -168,7 +168,7 @@ A development build, whose `version` shows a git description or `dev`, never dow
 | `node`, `pnpm` | exact | Installed through mise for the agent. |
 | `caddy.version`, `caddy.sha512` | exact | Installs that Caddy for previews from the release tarball, checked against the SHA-512. |
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
-| `tmux.resurrect`, `tmux.continuum` | exact | The plugins' git commits. |
+| `tmux.resurrect`, `tmux.continuum` | exact | Only Resurrect is installed. |
 
 An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
 

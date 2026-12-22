@@ -265,6 +265,15 @@ var errNoServer = errors.New("no tmux server")
 // start removes it, at every boot. Only root can write /run.
 const ShutdownSavedPath = "/run/keelbox-tmux-saved"
 
+// sessionsReady keeps automatic saves and conversation replay away from
+// a running restore. Only an explicit zero holds saves.
+func sessionsReady(ctx context.Context, e *engine.Env, atShutdown bool) bool {
+	check := system.As(e.AgentUser().Name, "tmux", "show-options", "-gqv", "@keelbox-ready")
+	check.NoScope = atShutdown
+	out, err := bounded(ctx, e.X, check)
+	return err == nil && out != "0"
+}
+
 // saveSessionsNow has tmux-resurrect save the agent's sessions now, while
 // every pane runs. With no server, the save is skipped: resurrect would
 // write an empty save and point its last at it, so the boot would restore
@@ -280,6 +289,9 @@ func saveSessionsNow(ctx context.Context, e *engine.Env, atShutdown bool) error 
 	has.NoScope = atShutdown
 	if _, err := bounded(ctx, e.X, has); err != nil {
 		return errNoServer
+	}
+	if !sessionsReady(ctx, e, atShutdown) {
+		return errors.New("cannot confirm the tmux restore has finished. Check with keelbox doctor " + e.Cfg.Box)
 	}
 	script := agent.Home + "/.tmux/plugins/tmux-resurrect/scripts/save.sh"
 	if !atShutdown {

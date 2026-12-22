@@ -19,12 +19,13 @@ func TestTmuxUnitChangeNeverRestartsTheServer(t *testing.T) {
 	}
 	path := "/home/agent/.config/systemd/user/" + tmuxService
 	unit := s.content(path)
-	if !strings.Contains(unit, "ExecStop=-/bin/sh -c '[ -e /run/keelbox-tmux-saved ] && exit 0; tmux has-session 2>/dev/null || exit 0; exec /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh'") {
-		t.Errorf("tmux unit saves without a server:\n%s", unit)
+	if !strings.Contains(unit, "tmux new-session -d -s main") ||
+		!strings.Contains(unit, `[ -e /run/keelbox-tmux-saved ] && exit 0; tmux has-session 2>/dev/null && ready=$$(tmux show -gqv @keelbox-ready) && [ "$$ready" != 0 ] || exit 0; exec /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet`) {
+		t.Errorf("tmux unit lacks the start or the stop guard:\n%s", unit)
 	}
 	// An older keelbox's unit text: the upgrade apply rewrites it and
 	// reloads, and never restarts the server the agent's sessions run in.
-	s.Files[path].Data = []byte(strings.Replace(unit, "has-session 2>/dev/null || exit 0; ", "", 1))
+	s.Files[path].Data = []byte("# old unit\n")
 	s.Calls = nil
 	res, err := engine.Apply(ctx, e, All())
 	if err != nil || len(res.Changes) != 1 || res.Changes[0].Step != "tmux-boot-unit" {
@@ -244,7 +245,7 @@ func TestSessionWelcomeIsWiredAndTurnsOff(t *testing.T) {
 	conf, rc := s.content("/home/agent/.config/tmux/keelbox.conf"), s.content("/home/agent/.bashrc")
 	for _, want := range []string{
 		// The mark: the new session's first pane, and no other.
-		`set-hook -g session-created[90] 'set -F @keelbox-welcome "#{pane_id}"'`,
+		`set-hook -g session-created[90] 'set -F @keelbox-welcome "#{?@keelbox-restoring,,#{pane_id}}"'`,
 		// The second try, only for a shell that has done nothing.
 		"set-hook -g client-attached[90] {",
 		`#{==:#{@keelbox-welcome},retry#{pane_id}}`, `#{==:#{pane_current_command},bash}`, `#{==:#{history_size},0}`, `#{==:#{cursor_y},0}`,
@@ -357,7 +358,9 @@ func TestSessionWelcomeNeedsTmux(t *testing.T) {
 // in use; with no server there is nothing to reload, and nothing is run.
 func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 	const conf = "/home/agent/.config/tmux/keelbox.conf"
-	reloaded := func(s *sim) bool { return s.Ran("(as agent) tmux source-file " + conf) }
+	reloaded := func(s *sim) bool {
+		return s.Ran("(as agent) tmux set-option -g @keelbox-decided 1 ; source-file " + conf)
+	}
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
 	ctx := context.Background()
@@ -381,5 +384,88 @@ func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 	s.Calls = nil
 	if _, err := engine.Apply(ctx, e, All()); err != nil || reloaded(s) {
 		t.Errorf("an apply that changed nothing reloaded tmux: %v", err)
+	}
+}
+
+func TestTmuxReloadFailure(t *testing.T) {
+	s := newSim(t)
+	s.tmuxEnv = map[string]string{}
+	s.Fail("(as agent) tmux set-option -g @keelbox-decided")
+	e := simEnv(t, s, testConfig(t, ""))
+	if res, _ := engine.Apply(context.Background(), e, All()); len(res.Failed) == 0 || res.Failed[0].Step != "tmux-config" {
+		t.Fatal("failed to mark the live server but apply succeeded")
+	}
+}
+
+func TestTmuxRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		unit, helper bool
+	}{
+		{"unit", "", true, true},
+		{"manual start", "sessions:\n  start_on_boot: false\n", false, true},
+		{"off", "sessions:\n  recovery: false\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSim(t)
+			e := simEnv(t, s, testConfig(t, tc.config))
+			if _, err := engine.Apply(context.Background(), e, All()); err != nil {
+				t.Fatal(err)
+			}
+			const dir = "/home/agent/.config/"
+			unit := s.content(dir + "systemd/user/" + tmuxService)
+			conf := s.content(dir + "tmux/keelbox.conf")
+			helper := s.Files[dir+"tmux/keelbox-restore"]
+			if (unit != "") != tc.unit || (helper != nil) != tc.helper || strings.Contains(conf, "continuum.tmux") ||
+				strings.Contains(conf, "/resurrect.tmux") || strings.Contains(unit, "save.sh") != (tc.unit && tc.helper) {
+				t.Fatalf("wrong recovery settings for %s:\n%s\n%s", tc.name, unit, conf)
+			}
+			if tc.helper && (helper.Owner != "agent" || helper.Mode != 0o755 || !strings.Contains(string(helper.Data), "timeout -k 1 15") ||
+				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{!=:#{@keelbox-ready},0}") || !strings.Contains(conf, "keelbox-restore manual")) {
+				t.Error("missing restore helper, save guard or manual retry")
+			}
+		})
+	}
+}
+
+func TestTurningOffTmuxBootLeavesTheServerRunning(t *testing.T) {
+	s := newSim(t)
+	ctx := context.Background()
+	if _, err := engine.Apply(ctx, simEnv(t, s, testConfig(t, "")), All()); err != nil {
+		t.Fatal(err)
+	}
+	e := simEnv(t, s, testConfig(t, "sessions:\n  start_on_boot: false\n"))
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Ran("systemctl --user -M agent@ disable "+tmuxService) || !s.units["user:"+tmuxService] {
+		t.Error("turning off boot should disable the unit and leave the server up")
+	}
+	if res, err := engine.Apply(ctx, e, All()); err != nil || len(res.Changes) != 0 {
+		t.Errorf("second apply: %v %v", res.Changes, err)
+	}
+}
+
+func TestDoctorNamesKeptLayout(t *testing.T) {
+	for _, config := range []string{"", "sessions:\n  start_on_boot: false\n"} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, config))
+		for _, kept := range []bool{false, true} {
+			const check = "(as agent) /home/agent/.config/tmux/keelbox-restore kept"
+			if kept {
+				s.OK(check, "")
+			} else {
+				s.Fail(check)
+			}
+			warned := false
+			for _, f := range (Sessions{}).Verify(context.Background(), e) {
+				if f.Check == "tmux-restore" {
+					warned = strings.Contains(f.Detail, "keelbox attach "+e.Cfg.Box) && strings.Contains(f.Detail, "Ctrl-b Ctrl-r") && strings.Contains(f.Detail, "keelbox-restore drop")
+				}
+			}
+			if warned != kept {
+				t.Errorf("kept %v, warned %v", kept, warned)
+			}
+		}
 	}
 }

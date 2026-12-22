@@ -18,7 +18,7 @@ import (
 )
 
 // watchdogChecks: the agent's tmux server dies (tmux kill-server, as the
-// agent); within three minutes the watch run has restarted it, Continuum
+// agent); within three minutes the watch run has restarted it, the unit
 // has brought back the sessions from the last save, and the logbook and
 // the event queue say so (ADR 0039).
 func watchdogChecks(t *testing.T, host, cfg string) {
@@ -53,7 +53,7 @@ func watchdogChecks(t *testing.T, host, cfg string) {
 	logf(t, "PASS watchdog: tmux server back with session wd (2 windows) %s after kill-server", time.Since(killed).Round(time.Second))
 	must(t, host, "agent", "tmux has-session -t main && echo main", "main")
 	// The watch run writes its record once its own tmux has-session check
-	// returns, and Continuum can restore the sessions before that: on a
+	// returns, and the unit restores the sessions before that: on a
 	// loaded host the windows show first. Wait for the record and its event.
 	for wait := time.Now().Add(time.Minute); (watchRecords() <= records || recovered() <= events) && time.Now().Before(wait); {
 		time.Sleep(2 * time.Second)

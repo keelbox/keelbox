@@ -198,7 +198,7 @@ func TestNoteAtShutdown(t *testing.T) {
 		t.Errorf("noted %+v", r)
 	}
 
-	for _, c := range []string{"(as agent) tmux list-panes", "(as agent) tmux has-session", "(as agent) tmux run-shell '/home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh' quiet"} {
+	for _, c := range []string{"(as agent) tmux list-panes", "(as agent) tmux has-session", "(as agent) tmux show-options -gqv @keelbox-ready", "(as agent) tmux run-shell '/home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh' quiet"} {
 		if l := lastCall(b, c); l.Name == "" || !l.NoScope {
 			t.Errorf("%s: not run, or in a scope at shutdown, which systemd refuses: %+v", c, l)
 		}

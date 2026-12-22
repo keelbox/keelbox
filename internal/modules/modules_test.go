@@ -375,7 +375,7 @@ func TestStaleDownloadsStepComesFirst(t *testing.T) {
 
 func TestTmuxConfigIsGeneric(t *testing.T) {
 	c := TmuxConfig(TmuxOptions{Box: "acme", Home: "/home/agent", Recovery: true})
-	for _, want := range []string{"acme:#S", "bind % split-window", "tmux-continuum/continuum.tmux"} {
+	for _, want := range []string{"acme:#S", "bind % split-window", "keelbox-restore start"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("tmux config missing %q", want)
 		}

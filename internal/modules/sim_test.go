@@ -680,6 +680,8 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 					return res("PATH=/usr/local/bin:/usr/bin:/bin\n")
 				}
 				return res(s.userEnv)
+			case "disable":
+				delete(s.Files, "/home/agent/.config/systemd/user/default.target.wants/"+unit)
 			case "enable":
 				s.Files["/home/agent/.config/systemd/user/default.target.wants/"+unit] = &system.FakeFile{Target: "../" + unit, Owner: "agent", Group: "agent"}
 				// The Remote Control unit is skipped by its ExecCondition

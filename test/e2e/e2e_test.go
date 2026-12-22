@@ -408,8 +408,8 @@ chmod +x ~/kb-e2e-fake/claude && echo 'alias claude=~/kb-e2e-fake/claude # kb-e2
 				break
 			}
 			if time.Now().After(deadline) {
-				d, _ := sshRun(t, host, "admin", nil, "sudo -u agent tmux ls; ls -l /home/agent/.local/share/tmux/resurrect/ | tail -4; sudo -u agent tmux capture-pane -p -t kb-resume; sudo cat /home/agent/kb-e2e-claude-args /var/lib/keelbox/watch/resume.json; "+
-					"sudo journalctl -b -1 --no-pager -u keelbox-conversations.service; sudo journalctl -b --no-pager -u keelbox-watch.service -n 20")
+				d, _ := sshRun(t, host, "admin", nil, "sudo -u agent tmux ls; sudo ls -l /home/agent/.local/share/tmux/resurrect/ | tail -4; sudo -u agent tmux capture-pane -p -t kb-resume; sudo cat /home/agent/kb-e2e-claude-args /var/lib/keelbox/watch/resume.json; "+
+					"sudo journalctl -b -1 --no-pager -u keelbox-conversations.service; sudo journalctl -b --no-pager _SYSTEMD_USER_UNIT=keelbox-tmux.service _UID=$(id -u agent); sudo journalctl -b --no-pager -u keelbox-watch.service -n 20")
 				t.Fatalf("the conversation in session kb-resume did not open again after systemctl reboot:\n%s", d)
 			}
 			time.Sleep(5 * time.Second)
