@@ -54,9 +54,9 @@ To start Claude Code sessions without SSH, use [the Claude app](remote-control.m
 
 ## After a reboot
 
-keelbox saves each session's windows, panes and directories every 15 minutes and restores them at boot. Programs in them do not restart, except Claude Code and Codex after a reboot keelbox made ([auto_reboot](../reference/config.md#auto_reboot)). Otherwise run `claude --continue` or `codex resume`.
+keelbox saves each session's windows, panes and directories every 15 minutes and restores them at boot. Claude Code and Codex reopen their conversations after an orderly reboot ([auto_reboot](../reference/config.md#auto_reboot)); nothing else restarts. If one stays closed, as after a crash, run `claude --continue` or `codex resume`.
 
-Every two minutes the box restarts the agent's tmux server if it has stopped. `keelbox status acme` shows the last restart. The [`sessions`](../reference/config.md#sessions) keys turn each part off.
+Every two minutes the box restarts the agent's tmux server if stopped; `keelbox status acme` shows when. The [`sessions`](../reference/config.md#sessions) keys turn each part off.
 
 ## Your own tmux settings
 
