@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"fmt"
 	"net"
 	"os"
@@ -459,7 +460,7 @@ func statusLineChecks(t *testing.T, host, box string) {
 	}
 	// What the user sets after keelbox's source-file line wins: a server on
 	// its own socket reads keelbox's config as ~/.tmux.conf does, then one
-	// line of the user's. The plugins are left out, so Continuum in this
+	// line of the user's. The plugins are left out, so this
 	// second server neither saves nor restores the agent's real sessions.
 	out, err = sshRun(t, host, "agent", nil, `set -e; grep -v run-shell ~/.config/tmux/keelbox.conf > /tmp/kb-base.conf; `+
 		`printf 'source-file -q /tmp/kb-base.conf\nset -g status-right "mine"\n' > /tmp/kb-tmux.conf; `+
@@ -561,27 +562,52 @@ func firstAttachChecks(t *testing.T, host, box, cfg string) {
 }
 
 // welcomeAfterRebootChecks count the welcome in every pane of the sessions
-// tmux-resurrect brought back. A restored session is marked only after its
-// shells have started, so as a rule it shows no welcome; whatever the
-// timing, no session shows it twice, and a session created now shows it.
+// tmux-resurrect brought back. A restored session skips the welcome.
+// A new session created after the restore still shows it once.
 func welcomeAfterRebootChecks(t *testing.T, host string) {
 	t.Helper()
 	out := must(t, host, "agent", `for s in $(tmux list-sessions -F '#{session_id}'); do n=0; `+
 		`for p in $(tmux list-panes -s -t "$s" -F '#{pane_id}'); do n=$((n + $(tmux capture-pane -p -S - -t "$p" | grep -c 'Come back'))); done; `+
 		`echo "session $(tmux display-message -p -t "$s" '#{session_name}') welcomes=$n"; done`, "session main welcomes=")
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if !strings.HasSuffix(l, "welcomes=0") && !strings.HasSuffix(l, "welcomes=1") {
-			t.Errorf("after the reboot a session shows the welcome more than once:\n%s", out)
+		if !strings.HasSuffix(l, "welcomes=0") {
+			t.Errorf("a restored session shows the welcome:\n%s", out)
 			return
 		}
 	}
-	logf(t, "PASS after the reboot no session shows the welcome more than once")
+	logf(t, "PASS restored sessions skip the welcome")
 	out, err := sshRun(t, host, "agent", nil, `tmux new-session -d -s kb-after -x 160 -y 30; `+
 		`for i in $(seq 1 30); do tmux capture-pane -p -t kb-after | grep -q 'Come back' && break; sleep 0.5; done; tmux capture-pane -p -t kb-after | grep -c 'Come back'; tmux kill-session -t kb-after`)
 	if err != nil || strings.TrimSpace(out) != "1" {
 		t.Errorf("a session created after the reboot does not start with the welcome: %v\n%s", err, out)
 	} else {
 		logf(t, "PASS a session created after the reboot starts with the welcome")
+	}
+}
+
+//go:embed tmux-restore.sh
+var restoreScript string
+
+func restoreChecks(t *testing.T, host string) {
+	t.Helper()
+	for _, mode := range []string{
+		"busy-manual", "busy-expire", "busy-start", "tmpdir",
+		"default-command", "exec-shell", "helper", "default-shell",
+		"normal", "other", "together", "slow", "race", "unit", "crash", "manual", "partial", "small", "timeout", "manual-timeout",
+		"killed", "empty", "unreadable", "only-empty", "only-unreadable", "invalid", "stop", "mark", "limit", "replaced", "sessionless", "held", "busy", "restart", "blocked", "inaccessible",
+	} {
+		// The unit runs under the user manager, so give its bwrap the
+		// same private directory to mount over /tmp.
+		out, err := sshRun(t, host, "agent", nil, `private=$(mktemp -d "$HOME/kb-restore.XXXXXXXX") || exit 1
+trap 'rm -rf "$private"' EXIT
+bwrap --dev-bind / / --bind "$private" /tmp -- bash -s -- `+mode+` "$private" <<'CHECK'
+`+restoreScript+"CHECK")
+		if err != nil {
+			j, _ := sshRun(t, host, "agent", nil, "journalctl --user -b --no-pager -u keelbox-tmux.service -n 30")
+			t.Errorf("tmux restore (%s): %v\n%s\n%s", mode, err, out, j)
+		} else {
+			logf(t, "PASS tmux restore (%s)", mode)
+		}
 	}
 }
 
@@ -626,6 +652,7 @@ func sessionChecks(t *testing.T, host, box, cfg string) {
 	terminfoChecks(t, host)
 	paneOOMCheck(t, host)
 	welcomeChecks(t, host, box)
+	restoreChecks(t, host)
 	if out, err := kb(t, "login", cfg); err == nil || !strings.Contains(out, "needs a terminal") {
 		t.Errorf("login without a terminal: %v\n%s", err, out)
 	} else {

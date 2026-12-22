@@ -378,7 +378,7 @@ func resumeConversations(ctx context.Context, e *engine.Env, now time.Time) {
 		}
 		return
 	}
-	if !rebooted {
+	if !rebooted || !sessionsReady(ctx, e, false) {
 		return
 	}
 	agent := e.AgentUser()

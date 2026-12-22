@@ -257,7 +257,7 @@ func (w *watchdog) tmux(ctx context.Context) {
 	}
 	// The unit is a oneshot that stays active after the server it started
 	// is gone, so systemd never notices; a restart runs its ExecStart,
-	// which starts the server, and Continuum restores the last save. Its
+	// which starts a server. The server restores the last save. Its
 	// ExecStop saves only while a server runs, so the save is kept.
 	err := w.startUserManager(ctx)
 	if err == nil {
@@ -482,18 +482,32 @@ func oneLine(s string) string {
 // SaveEvery is how often the watch run saves the agent's tmux sessions.
 const SaveEvery = 15 * time.Minute
 
-// saveSessions runs tmux-resurrect's save as the agent every SaveEvery
-// while its server runs. Continuum saves from the status line, which tmux
-// draws only while a client is attached, so a box whose agents work
-// detached would otherwise keep a save as old as the last attach, and a
-// restart or power loss would bring back that. The save only reads the
-// server's layout.
+// Allow a slow config to finish. After that the helper starts a missed
+// restore or keeps the layout from an interrupted one. Retry a blocked
+// copy on every run, even if the server is young or a save is not due.
 func saveSessions(ctx context.Context, e *engine.Env, st *State, obs Observed, now time.Time) {
-	if !e.Cfg.TmuxRecovery() || !obs.TmuxUp || now.Sub(st.TmuxSaved) < SaveEvery {
+	if !e.Cfg.TmuxRecovery() || !obs.TmuxUp {
 		return
 	}
-	agent := e.AgentUser()
-	if _, err := bounded(ctx, e.X, system.As(agent.Name, agent.Home+"/.tmux/plugins/tmux-resurrect/scripts/save.sh", "quiet")); err != nil {
+	if !sessionsReady(ctx, e, false) {
+		start, ok := tmuxStarted(ctx, e)
+		if !ok {
+			return
+		}
+		agent := e.AgentUser()
+		if now.Sub(start) <= 2*time.Minute {
+			blocked, err := bounded(ctx, e.X, system.As(agent.Name, "tmux", "show-options", "-gqv", "@keelbox-copy-failed"))
+			if err != nil || blocked != "1" {
+				return
+			}
+		}
+		if _, err := bounded(ctx, e.X, system.As(agent.Name, agent.Home+"/.config/tmux/keelbox-restore", "expire", fmt.Sprint(start.Unix()))); err != nil {
+			return
+		}
+	} else if now.Sub(st.TmuxSaved) < SaveEvery {
+		return
+	}
+	if err := saveSessionsNow(ctx, e, false); err != nil {
 		if e.Log != nil {
 			fmt.Fprintf(e.Log, "keelbox watch-run: saving the tmux sessions: %s\n", oneLine(err.Error()))
 		}

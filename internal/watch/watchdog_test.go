@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,9 @@ func (b *box) run(c system.Cmd) (system.Result, error) {
 		}
 		if !b.tmux {
 			return noTmuxServer(c)
+		}
+		if s == "(as agent) tmux show-options -gqv @keelbox-ready" {
+			return system.Result{Stdout: "1\n"}, nil
 		}
 		return system.Result{Stdout: "main\nwork\n"}, nil
 	case s == "systemctl start user@1001.service":
@@ -391,11 +395,11 @@ func TestStatusRows(t *testing.T) {
 
 func TestWatchRunSavesSessionsEvery15Minutes(t *testing.T) {
 	b := newBox(t, "")
-	b.OK("(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet", "")
+	b.OK("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet", "")
 	saves := func() int {
 		n := 0
 		for _, c := range b.Commands() {
-			if strings.HasSuffix(c, "save.sh quiet") {
+			if strings.HasSuffix(c, "keelbox-restore save quiet") {
 				n++
 			}
 		}
@@ -435,5 +439,87 @@ func TestWatchdogLeavesTmuxAloneWhenTheLookTimesOut(t *testing.T) {
 	}
 	if c := st.check(CheckTmux); c.DownSince != nil || len(c.Restarts) != 0 {
 		t.Errorf("a timed-out look counts as down: %+v", c)
+	}
+}
+
+// No automatic save can replace the layout while a restore is running
+// or after it failed. Even a shell in main might still be replaced.
+func TestIncompleteTmuxRestore(t *testing.T) {
+	b := newBox(t, "")
+	ctx := context.Background()
+	check := "(as agent) tmux show-options -gqv @keelbox-ready"
+	b.OK(check, "0\n")
+	bootIs(t, b, "new")
+	writeResume(t, b, Resume{Saved: t0, Boot: "old", Panes: []ResumePane{{Pane: "main:1.1", Command: []string{"claude", "--continue"}}}})
+	b.OK("(as agent) tmux list-panes", "main:1.1\tbash\t/home/agent\n")
+	var st State
+	saveSessions(ctx, b.e, &st, Observed{TmuxUp: true}, t0)
+	resumeConversations(ctx, b.e, t0)
+	for _, shutdown := range []bool{false, true} {
+		if err := saveSessionsNow(ctx, b.e, shutdown); err == nil {
+			t.Error("save succeeded during restore")
+		}
+	}
+	if !st.TmuxSaved.IsZero() || b.Ran("(as agent) tmux run-shell") || b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save") || b.Ran("(as agent) tmux send-keys") {
+		t.Fatalf("saved or resumed during restore: %v", b.Commands())
+	}
+	b.OK(check, "1\n")
+	resumeConversations(ctx, b.e, t0)
+	if !b.Ran("(as agent) tmux send-keys") {
+		t.Error("the conversation did not reopen after the restore finished")
+	}
+}
+
+func TestStaleTmuxHold(t *testing.T) {
+	ctx := context.Background()
+	b := newBox(t, "sessions:\n  start_on_boot: false\n")
+	const check = "(as agent) tmux show-options -gqv @keelbox-ready"
+	const save = "(as agent) /home/agent/.config/tmux/keelbox-restore save quiet"
+	start := fmt.Sprint(t0.Unix())
+	expire := "(as agent) /home/agent/.config/tmux/keelbox-restore expire " + start
+	b.OK(check, "0")
+	b.OK("(as agent) tmux display-message -p #{start_time}", start)
+	b.OK(save, "")
+	st := State{TmuxSaved: t0}
+	run := func(age time.Duration) {
+		saveSessions(ctx, b.e, &st, Observed{TmuxUp: true}, t0.Add(age))
+	}
+	run(2 * time.Minute)
+	if b.Ran(expire) || b.Ran(save) {
+		t.Fatal("released a young server")
+	}
+	b.OK("(as agent) tmux show-options -gqv @keelbox-copy-failed", "1")
+	run(2 * time.Minute)
+	if !b.Ran(expire) || b.Ran(save) {
+		t.Fatal("the watch run must retry a blocked copy even on a young server")
+	}
+	b.Calls = nil
+	run(3 * time.Minute)
+	if !b.Ran(expire) || b.Ran(save) {
+		t.Fatal("a failed expiry must leave last alone")
+	}
+	b.OnFunc(expire, func(system.Cmd) (system.Result, error) {
+		b.OK(check, "1")
+		return system.Result{}, nil
+	})
+	run(4 * time.Minute)
+	if !st.TmuxSaved.Equal(t0.Add(4*time.Minute)) || !b.Ran(save) {
+		t.Fatalf("did not save after expiry: %v", b.Commands())
+	}
+}
+
+func TestUnmarkedTmuxSavesThroughHelper(t *testing.T) {
+	b := newBox(t, "")
+	b.OK("(as agent) tmux show-options -gqv @keelbox-ready", "")
+	b.OK("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet", "")
+	var st State
+	saveSessions(context.Background(), b.e, &st, Observed{TmuxUp: true}, t0)
+	if !st.TmuxSaved.Equal(t0) || !b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet") {
+		t.Fatalf("unmarked server bypassed protection: %v", b.Commands())
+	}
+	for _, shutdown := range []bool{false, true} {
+		if err := saveSessionsNow(context.Background(), b.e, shutdown); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

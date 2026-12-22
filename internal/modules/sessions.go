@@ -2,7 +2,9 @@ package modules
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -13,9 +15,9 @@ import (
 )
 
 // Sessions makes interactive work survive disconnects and reboots: a
-// managed tmux config, Resurrect + Continuum at pinned commits, user
+// managed tmux config, Resurrect at a pinned commit, user
 // lingering, and (optionally) a user service that starts the tmux server at
-// boot so Continuum restores the saved sessions.
+// boot. The default server restores its own sessions.
 //
 // No tmux auto-attach is added to shell startup files: it breaks scp, rsync,
 // editors' remote SSH and `ssh box command`. Attach explicitly:
@@ -52,9 +54,8 @@ const welcomeMark = "@keelbox-welcome"
 
 // welcomeMarkAge is how old, in seconds, a new session's mark may be for
 // its first shell to act on it. tmux runs hooks late while its config is
-// still loading, which is when tmux-continuum restores sessions at boot:
-// their marks arrive after their shells have started. A late mark is not
-// for whatever shell starts in that pane next.
+// still loading, so marks can arrive after shells have started. A late
+// mark is not for whatever shell starts in that pane next.
 const welcomeMarkAge = 30
 
 // tmuxWelcome marks a new session's first pane, so the shell in it, and no
@@ -72,9 +73,10 @@ const tmuxWelcome = `
 # still at its first prompt, with nothing else on its screen, tmux starts it
 # again so it can. Add hooks of your own with "set-hook -ga"; "set-hook -g"
 # replaces these.
-set-hook -g session-created[90] 'set -F ` + welcomeMark + ` "#{pane_id}"'
+set-hook -g session-created[90] 'set -F ` + welcomeMark + ` "#{?@keelbox-restoring,,#{pane_id}}"'
 set-hook -g client-attached[90] {
-    if -F "#{&&:#{==:#{` + welcomeMark + `},retry#{pane_id}},#{&&:#{==:#{pane_current_command},bash},#{&&:#{==:#{history_size},0},#{==:#{cursor_y},0}}}}" {
+    # A restore attaches a control client to select windows.
+    if -F "#{?client_control_mode,0,#{&&:#{==:#{` + welcomeMark + `},retry#{pane_id}},#{&&:#{==:#{pane_current_command},bash},#{&&:#{==:#{history_size},0},#{==:#{cursor_y},0}}}}}" {
         set -F ` + welcomeMark + ` "again#{pane_id}"
         respawn-pane -k
     }
@@ -127,7 +129,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // TmuxOptions shape the managed tmux configuration.
 type TmuxOptions struct {
 	Box, Home string
-	Recovery  bool // load tmux-resurrect and tmux-continuum
+	Recovery  bool // load tmux-resurrect
 	// CSIu selects CSI u for extended keys; the option exists from tmux 3.5
 	// (Ubuntu 26.04), and 3.4 (Ubuntu 24.04) rejects it.
 	CSIu bool
@@ -195,12 +197,27 @@ bind r source-file "%[2]s/.tmux.conf" \; display-message "tmux config reloaded"
 	}
 	if o.Recovery {
 		fmt.Fprintf(&b, `
-# Resurrect: Prefix Ctrl-s saves, Prefix Ctrl-r restores. Continuum saves
-# every 15 minutes and restores when a new tmux server starts.
-set -g @continuum-save-interval 15
-set -g @continuum-restore on
-run-shell "%[1]s/.tmux/plugins/tmux-resurrect/resurrect.tmux"
-run-shell "%[1]s/.tmux/plugins/tmux-continuum/continuum.tmux"
+# A named socket may belong to another program with its own main.
+%%if #{==:#{socket_path},/tmp/tmux-#{uid}/default}
+# tmux queues session-created behind the entire config, even for a
+# session created by a second client during startup. Arm the hook once.
+if -F "#{==:#{@keelbox-decided},}" {
+    set -g @keelbox-decided 1
+    set -g @keelbox-ready 0
+    set-hook -g session-created[89] {
+        set-hook -gu session-created[89]
+        run-shell -b "%[1]s/.config/tmux/keelbox-restore start"
+    }
+}
+set-hook -g client-attached[89] 'run-shell -b "%[1]s/.config/tmux/keelbox-restore notice"'
+
+# Call the scripts directly. Loading resurrect.tmux would also bind
+# unguarded keys from @resurrect-save and @resurrect-restore.
+set -g @continuum-restore off
+set -g @continuum-save-interval 0
+bind C-r run-shell "%[1]s/.config/tmux/keelbox-restore manual"
+bind C-s run-shell "%[1]s/.config/tmux/keelbox-restore save"
+%%endif
 `, home)
 	}
 	return b.String()
@@ -330,7 +347,11 @@ const paneOOMConfig = `# Managed by keelbox. When the kernel stops a process bec
 DefaultOOMPolicy=continue
 `
 
+//go:embed tmux-restore.sh
+var tmuxRestore []byte
+
 func tmuxUnit(home string, recovery bool) string {
+	start := "/bin/sh -c 'tmux has-session 2>/dev/null || tmux new-session -d -s main || tmux has-session'"
 	stop := ""
 	if recovery {
 		// Save only while a server runs: a save without one would replace
@@ -340,27 +361,24 @@ func tmuxUnit(home string, recovery bool) string {
 		// where keelbox-conversations.service has saved while every pane
 		// ran, this save is skipped: it would miss panes systemd has
 		// stopped, and could replace that save (docs/adr/0096).
-		stop = "ExecStop=-/bin/sh -c '[ -e " + watch.ShutdownSavedPath + " ] && exit 0; tmux has-session 2>/dev/null || exit 0; exec " + home + "/.tmux/plugins/tmux-resurrect/scripts/save.sh'\n"
+		stop = fmt.Sprintf(`ExecStop=-/bin/sh -c '[ -e %s ] && exit 0; exec %s/.config/tmux/keelbox-restore save quiet'
+`, watch.ShutdownSavedPath, home)
 	}
-	return fmt.Sprintf(`# Managed by keelbox. Starts the tmux server at boot (user lingering is on)
-# so tmux-continuum restores the last saved sessions.
+	return fmt.Sprintf(`# Managed by keelbox. Starts the tmux server at boot.
 [Unit]
 Description=keelbox tmux server
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# At boot, tmux 3.4 (Ubuntu 24.04) can report failure while Continuum
-# restores sessions, though the server is up: accept an existing session,
-# and retry rather than leave the box without one.
-ExecStart=/bin/sh -c 'tmux has-session -t main 2>/dev/null || tmux new-session -d -s main || { sleep 1; tmux has-session -t main; }'
+ExecStart=%s
 Restart=on-failure
 RestartSec=3
 %sExecStop=-/usr/bin/tmux kill-server
 
 [Install]
 WantedBy=default.target
-`, stop)
+`, start, stop)
 }
 
 func (s Sessions) Steps(e *engine.Env) []engine.Step {
@@ -375,13 +393,17 @@ func (s Sessions) Steps(e *engine.Env) []engine.Step {
 	if opts.Welcome {
 		shell += "\n\n" + SessionWelcome(WelcomeOptions{Box: e.Cfg.Box, Agent: u.Name, Projects: e.Cfg.ProjectsDir(), Sudo: e.Cfg.AgentSudo()})
 	}
+	managed := TmuxConfig(opts)
 	base := opts
 	base.Recovery = false
 	var steps []engine.Step
 	if recovery {
 		steps = append(steps,
 			pluginStep(u.Name, "tmux-resurrect", "https://github.com/tmux-plugins/tmux-resurrect.git", u.Home+"/.tmux/plugins/tmux-resurrect", e.M.Tmux.Resurrect),
-			pluginStep(u.Name, "tmux-continuum", "https://github.com/tmux-plugins/tmux-continuum.git", u.Home+"/.tmux/plugins/tmux-continuum", e.M.Tmux.Continuum),
+			engine.FileStep("tmux-restore", engine.File{
+				Path: u.Home + "/.config/tmux/keelbox-restore", Content: tmuxRestore, Mode: 0o755, Owner: u.Name,
+			}),
+			markTmux(u, conf, managed),
 		)
 	}
 	steps = append(steps,
@@ -389,18 +411,9 @@ func (s Sessions) Steps(e *engine.Env) []engine.Step {
 		// and the panes that are open take the new default with it.
 		engine.FileStep("pane-oom-policy", engine.File{Path: PaneOOMFile, Content: []byte(paneOOMConfig), Mode: 0o644, OnChange: agentDaemonReload}),
 		engine.FileStep("tmux-config", engine.File{
-			Path: conf, Content: []byte(TmuxConfig(opts)), Mode: 0o644, Owner: u.Name,
-			Validate: validateTmux(u, TmuxConfig(base)),
-			// A server that is already running keeps the old status line
-			// and hooks until it reads the config again. Reading it ends no
-			// session and restarts nothing; with no server there is nothing
-			// to do, and a failure here is not a reason to fail the apply.
-			OnChange: func(ctx context.Context, e *engine.Env) error {
-				if system.Succeeds(ctx, e.X, system.As(u.Name, "tmux", "has-session")) {
-					_, _ = e.X.Run(ctx, system.As(u.Name, "tmux", "source-file", conf))
-				}
-				return nil
-			},
+			Path: conf, Content: []byte(managed), Mode: 0o644, Owner: u.Name,
+			// Roll the file back on a failed reload so apply retries it.
+			Validate: validateTmux(u, TmuxConfig(base), conf),
 		}),
 		engine.LineStep("tmux-source", u.Home+"/.tmux.conf", "source-file -q "+conf, 0o644, u.Name),
 		engine.BlockStep("tmux-bashrc", engine.Block{Path: u.Home + "/.bashrc", ID: "sessions", Content: shell, Mode: 0o644, Owner: u.Name}),
@@ -416,15 +429,63 @@ func (s Sessions) Steps(e *engine.Env) []engine.Step {
 			}),
 			userUnitStep("tmux-boot-enabled", u, tmuxService),
 		)
+	} else {
+		// An earlier apply may have enabled the unit. Leave its server
+		// running, but keep it out of the next boot.
+		link := u.Home + "/.config/systemd/user/default.target.wants/" + tmuxService
+		steps = append(steps, engine.Step{
+			Name: "tmux-boot-disabled", User: u.Name,
+			Check: func(_ context.Context, e *engine.Env) (engine.Status, error) {
+				if st, err := e.FS(u.Name).Stat(link); err != nil || st.IsSymlink {
+					return engine.Pending("disable %s for %s", tmuxService, u.Name), err
+				}
+				return engine.Converged(), nil
+			},
+			Apply: func(ctx context.Context, e *engine.Env) error {
+				_, err := e.X.Run(ctx, userctl(u.Name, "disable", tmuxService))
+				return err
+			},
+		})
 	}
 	return steps
 }
 
-// validateTmux loads the config (without plugins, so Continuum cannot
+// Decide before writing the file. An upgrade must not restore over live
+// work. If this config is already installed but never loaded, protect the
+// old layout first and reload even when the file step has nothing to do.
+func markTmux(u system.User, conf, managed string) engine.Step {
+	return engine.Step{
+		Name: "tmux-mark", User: u.Name,
+		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+			mark, err := system.Output(ctx, e.X, system.As(u.Name, "tmux", "show-options", "-gqv", "@keelbox-decided"))
+			if err == nil && mark == "" {
+				return engine.Pending("mark the running tmux server"), nil
+			}
+			return engine.Converged(), nil
+		},
+		Apply: func(ctx context.Context, e *engine.Env) error {
+			prev, _ := e.FS(u.Name).ReadFile(conf)
+			if strings.Contains(string(prev), "@keelbox-decided") {
+				if _, err := e.X.Run(ctx, system.As(u.Name, u.Home+"/.config/tmux/keelbox-restore", "protect")); err != nil {
+					return err
+				}
+			}
+			_, err := e.X.Run(ctx, system.As(u.Name, "tmux", "set-option", "-g", "@keelbox-decided", "1"))
+			if err == nil && string(prev) == managed {
+				if _, err = e.X.Run(ctx, system.As(u.Name, "tmux", "source-file", conf)); err != nil {
+					_, _ = e.X.Run(ctx, system.As(u.Name, "tmux", "set-option", "-gu", "@keelbox-decided"))
+				}
+			}
+			return err
+		},
+	}
+}
+
+// validateTmux loads the config (without recovery, so the test cannot
 // restore real sessions) into a throwaway server on its own socket.
 // source-file exits non-zero on any line tmux rejects, which a plain
 // new-session -f does not.
-func validateTmux(u system.User, base string) func(context.Context, *engine.Env) error {
+func validateTmux(u system.User, base, conf string) func(context.Context, *engine.Env) error {
 	return func(ctx context.Context, e *engine.Env) error {
 		tmp := u.Home + "/.config/tmux/.keelbox-check.conf"
 		if err := e.FS(u.Name).WriteFile(tmp, []byte(base), 0o600, u.Name, ""); err != nil {
@@ -437,7 +498,10 @@ func validateTmux(u system.User, base string) func(context.Context, *engine.Env)
 		if err != nil {
 			return fmt.Errorf("tmux rejected the generated config: %w", err)
 		}
-		return nil
+		if system.Succeeds(ctx, e.X, system.As(u.Name, "tmux", "list-sessions")) {
+			_, err = e.X.Run(ctx, system.As(u.Name, "tmux", "source-file", conf))
+		}
+		return err
 	}
 }
 
@@ -496,7 +560,8 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	} else {
 		out = append(out, ok("sessions", "tmux", v))
 	}
-	if st, _ := e.FS(u.Name).Stat(u.Home + "/.config/tmux/keelbox.conf"); st.Exists {
+	conf := u.Home + "/.config/tmux/keelbox.conf"
+	if st, _ := e.FS(u.Name).Stat(conf); st.Exists {
 		out = append(out, ok("sessions", "tmux-config", "managed config present"))
 	} else {
 		out = append(out, fail("sessions", "tmux-config", "managed tmux config missing"))
@@ -506,6 +571,22 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			out = append(out, ok("sessions", "tmux-server", tmuxService+" active"))
 		} else {
 			out = append(out, fail("sessions", "tmux-server", tmuxService+" not active for "+u.Name))
+		}
+	}
+	if e.Cfg.TmuxRecovery() {
+		state, err := system.Output(ctx, e.X, system.As(u.Name, "tmux", "display-message", "-p", "#{@keelbox-decided}:#{@keelbox-copy-failed}"))
+		if err == nil && strings.HasPrefix(state, ":") {
+			installed, _ := e.FS(u.Name).ReadFile(conf)
+			if strings.Contains(string(installed), "set -g @keelbox-decided 1") {
+				out = append(out, warn("sessions", "tmux-loaded", "The running server has not loaded keelbox's tmux config. Fix ~/.tmux.conf as "+u.Name+" and run keelbox apply "+e.Cfg.Box+"."))
+			}
+		}
+		if err == nil && strings.HasSuffix(state, ":1") {
+			out = append(out, fail("sessions", "tmux-copy", "Saves are paused because keelbox could not copy the layout. Free space and give "+u.Name+" read, search and write access to the Resurrect directory. The next watch run retries. Check with keelbox doctor "+e.Cfg.Box+"."))
+		}
+		count, err := system.Output(ctx, e.X, system.As(u.Name, u.Home+"/.config/tmux/keelbox-restore", "kept"))
+		if n, parseErr := strconv.Atoi(count); err == nil && parseErr == nil && n > 0 {
+			out = append(out, warn("sessions", "tmux-restore", fmt.Sprintf("keelbox kept %s beside Resurrect's last. Run keelbox attach %s and press Ctrl-b Ctrl-r to retry the newest. To discard all copies, run ~/.config/tmux/keelbox-restore drop as %s.", plural(n, "layout", "layouts"), e.Cfg.Box, u.Name)))
 		}
 	}
 	return out

@@ -198,7 +198,7 @@ func TestNoteAtShutdown(t *testing.T) {
 		t.Errorf("noted %+v", r)
 	}
 
-	for _, c := range []string{"(as agent) tmux list-panes", "(as agent) tmux has-session", "(as agent) tmux run-shell '/home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh' quiet"} {
+	for _, c := range []string{"(as agent) tmux list-panes", "(as agent) tmux has-session", "(as agent) tmux show-options -gqv @keelbox-ready", "(as agent) tmux run-shell '/home/agent/.config/tmux/keelbox-restore' save quiet"} {
 		if l := lastCall(b, c); l.Name == "" || !l.NoScope {
 			t.Errorf("%s: not run, or in a scope at shutdown, which systemd refuses: %+v", c, l)
 		}
@@ -219,7 +219,7 @@ func TestNoteAtShutdown(t *testing.T) {
 	// A save that did not finish leaves no mark: the tmux unit saves as
 	// before.
 	b = setup(t, "", "stopping")
-	b.On("(as agent) tmux run-shell", system.Result{Stdout: "'save.sh quiet' returned 1\n", ExitCode: 1})
+	b.On("(as agent) tmux run-shell", system.Result{Stdout: "'keelbox-restore save quiet' returned 1\n", ExitCode: 1})
 	if got := NoteAtShutdown(ctx, b.e, night); !strings.Contains(got, "saving the tmux sessions failed") {
 		t.Errorf("said %q", got)
 	}

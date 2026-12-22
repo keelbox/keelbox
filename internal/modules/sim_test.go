@@ -563,7 +563,17 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 				return failed(c)
 			}
 			s.tmuxEnv[arg(2)] = arg(3)
-		case "has-session":
+		case "show-options":
+			if s.tmuxEnv == nil {
+				return failed(c)
+			}
+			return res(s.tmuxEnv[arg(2)])
+		case "set-option":
+			if s.tmuxEnv == nil {
+				return failed(c)
+			}
+			s.tmuxEnv[arg(2)] = arg(3)
+		case "has-session", "list-sessions":
 			if s.tmuxEnv == nil {
 				return failed(c) // no server running
 			}
@@ -680,6 +690,8 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 					return res("PATH=/usr/local/bin:/usr/bin:/bin\n")
 				}
 				return res(s.userEnv)
+			case "disable":
+				delete(s.Files, "/home/agent/.config/systemd/user/default.target.wants/"+unit)
 			case "enable":
 				s.Files["/home/agent/.config/systemd/user/default.target.wants/"+unit] = &system.FakeFile{Target: "../" + unit, Owner: "agent", Group: "agent"}
 				// The Remote Control unit is skipped by its ExecCondition

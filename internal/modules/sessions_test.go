@@ -19,12 +19,13 @@ func TestTmuxUnitChangeNeverRestartsTheServer(t *testing.T) {
 	}
 	path := "/home/agent/.config/systemd/user/" + tmuxService
 	unit := s.content(path)
-	if !strings.Contains(unit, "ExecStop=-/bin/sh -c '[ -e /run/keelbox-tmux-saved ] && exit 0; tmux has-session 2>/dev/null || exit 0; exec /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh'") {
-		t.Errorf("tmux unit saves without a server:\n%s", unit)
+	if !strings.Contains(unit, "tmux new-session -d -s main") ||
+		!strings.Contains(unit, `[ -e /run/keelbox-tmux-saved ] && exit 0; exec /home/agent/.config/tmux/keelbox-restore save quiet`) {
+		t.Errorf("tmux unit lacks the start or the stop guard:\n%s", unit)
 	}
 	// An older keelbox's unit text: the upgrade apply rewrites it and
 	// reloads, and never restarts the server the agent's sessions run in.
-	s.Files[path].Data = []byte(strings.Replace(unit, "has-session 2>/dev/null || exit 0; ", "", 1))
+	s.Files[path].Data = []byte("# old unit\n")
 	s.Calls = nil
 	res, err := engine.Apply(ctx, e, All())
 	if err != nil || len(res.Changes) != 1 || res.Changes[0].Step != "tmux-boot-unit" {
@@ -53,7 +54,7 @@ func TestAgentEnvironmentReachesARunningManagerAndTmux(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.userEnv = "PATH=/usr/local/bin:/usr/bin:/bin\n"
-	s.tmuxEnv = map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin"}
+	s.tmuxEnv = map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin", "@keelbox-decided": "1"}
 	s.Files["/home/agent/.config/environment.d/10-keelbox.conf"] = &system.FakeFile{Data: []byte("PATH=/old\n"), Mode: 0o644, Owner: "agent", Group: "agent"}
 	s.Calls = nil
 	res, err := engine.Apply(ctx, e, All())
@@ -244,9 +245,9 @@ func TestSessionWelcomeIsWiredAndTurnsOff(t *testing.T) {
 	conf, rc := s.content("/home/agent/.config/tmux/keelbox.conf"), s.content("/home/agent/.bashrc")
 	for _, want := range []string{
 		// The mark: the new session's first pane, and no other.
-		`set-hook -g session-created[90] 'set -F @keelbox-welcome "#{pane_id}"'`,
+		`set-hook -g session-created[90] 'set -F @keelbox-welcome "#{?@keelbox-restoring,,#{pane_id}}"'`,
 		// The second try, only for a shell that has done nothing.
-		"set-hook -g client-attached[90] {",
+		"set-hook -g client-attached[90] {", "#{?client_control_mode,0,",
 		`#{==:#{@keelbox-welcome},retry#{pane_id}}`, `#{==:#{pane_current_command},bash}`, `#{==:#{history_size},0}`, `#{==:#{cursor_y},0}`,
 		`set -F @keelbox-welcome "again#{pane_id}"`,
 		"respawn-pane -k",
@@ -357,7 +358,9 @@ func TestSessionWelcomeNeedsTmux(t *testing.T) {
 // in use; with no server there is nothing to reload, and nothing is run.
 func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 	const conf = "/home/agent/.config/tmux/keelbox.conf"
-	reloaded := func(s *sim) bool { return s.Ran("(as agent) tmux source-file " + conf) }
+	reloaded := func(s *sim) bool {
+		return s.Ran("(as agent) tmux source-file " + conf)
+	}
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
 	ctx := context.Background()
@@ -381,5 +384,136 @@ func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 	s.Calls = nil
 	if _, err := engine.Apply(ctx, e, All()); err != nil || reloaded(s) {
 		t.Errorf("an apply that changed nothing reloaded tmux: %v", err)
+	}
+}
+
+func TestTmuxReloadFailure(t *testing.T) {
+	const conf = "/home/agent/.config/tmux/keelbox.conf"
+	const mark = "(as agent) tmux set-option -g @keelbox-decided"
+	const reload = "(as agent) tmux source-file " + conf
+	ctx := context.Background()
+	for step, command := range map[string]string{"tmux-mark": mark, "tmux-config": reload} {
+		t.Run(step, func(t *testing.T) {
+			s := newSim(t)
+			s.tmuxEnv = map[string]string{"@keelbox-ready": "0"}
+			s.Fail(command)
+			e := simEnv(t, s, testConfig(t, ""))
+			if res, _ := engine.Apply(ctx, e, All()); len(res.Failed) == 0 || res.Failed[0].Step != step || s.has(conf) {
+				t.Fatalf("failed %s left a converged config: %v", step, res.Failed)
+			}
+			s.OnFunc(command, s.run)
+			s.Calls = nil
+			if _, err := engine.Apply(ctx, e, All()); err != nil || !s.Ran(reload) || s.tmuxEnv["@keelbox-decided"] != "1" || s.tmuxEnv["@keelbox-ready"] != "0" {
+				t.Fatalf("retry did not reload and preserve the hold: %v", err)
+			}
+			// A fresh server missed the config. The file already matches.
+			s.tmuxEnv = map[string]string{}
+			s.OK("(as agent) /home/agent/.config/tmux/keelbox-restore protect", "")
+			s.Calls = nil
+			if _, err := engine.Apply(ctx, e, All()); err != nil || !s.Ran(mark) || !s.Ran(reload) {
+				t.Fatalf("did not repair an unmarked server: %v", err)
+			}
+		})
+	}
+}
+
+func TestTmuxRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		unit, helper bool
+	}{
+		{"unit", "", true, true},
+		{"manual start", "sessions:\n  start_on_boot: false\n", false, true},
+		{"off", "sessions:\n  recovery: false\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSim(t)
+			e := simEnv(t, s, testConfig(t, tc.config))
+			if _, err := engine.Apply(context.Background(), e, All()); err != nil {
+				t.Fatal(err)
+			}
+			const dir = "/home/agent/.config/"
+			unit := s.content(dir + "systemd/user/" + tmuxService)
+			conf := s.content(dir + "tmux/keelbox.conf")
+			helper := s.Files[dir+"tmux/keelbox-restore"]
+			if (unit != "") != tc.unit || (helper != nil) != tc.helper || strings.Contains(conf, "continuum.tmux") ||
+				strings.Contains(conf, "/resurrect.tmux") || strings.Contains(unit, "keelbox-restore save quiet") != (tc.unit && tc.helper) {
+				t.Fatalf("wrong recovery settings for %s:\n%s\n%s", tc.name, unit, conf)
+			}
+			if tc.helper && (helper.Owner != "agent" || helper.Mode != 0o755 || !strings.Contains(string(helper.Data), "timeout -k 1 15") ||
+				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{socket_path},/tmp/tmux-#{uid}/default") || !strings.Contains(conf, "keelbox-restore save") || !strings.Contains(conf, "keelbox-restore manual")) {
+				t.Error("missing restore helper, save guard or manual retry")
+			}
+		})
+	}
+}
+
+func TestTurningOffTmuxBootLeavesTheServerRunning(t *testing.T) {
+	s := newSim(t)
+	ctx := context.Background()
+	if _, err := engine.Apply(ctx, simEnv(t, s, testConfig(t, "")), All()); err != nil {
+		t.Fatal(err)
+	}
+	e := simEnv(t, s, testConfig(t, "sessions:\n  start_on_boot: false\n"))
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Ran("systemctl --user -M agent@ disable "+tmuxService) || !s.units["user:"+tmuxService] {
+		t.Error("turning off boot should disable the unit and leave the server up")
+	}
+	if res, err := engine.Apply(ctx, e, All()); err != nil || len(res.Changes) != 0 {
+		t.Errorf("second apply: %v %v", res.Changes, err)
+	}
+}
+
+func TestDoctorNamesKeptLayout(t *testing.T) {
+	for _, config := range []string{"", "sessions:\n  start_on_boot: false\n"} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, config))
+		for _, kept := range []bool{false, true} {
+			const check = "(as agent) /home/agent/.config/tmux/keelbox-restore kept"
+			if kept {
+				s.OK(check, "2")
+			} else {
+				s.Fail(check)
+			}
+			warned := false
+			for _, f := range (Sessions{}).Verify(context.Background(), e) {
+				if f.Check == "tmux-restore" {
+					warned = strings.Contains(f.Detail, "2") && strings.Contains(f.Detail, "keelbox attach "+e.Cfg.Box) && strings.Contains(f.Detail, "Ctrl-b Ctrl-r") && strings.Contains(f.Detail, "keelbox-restore drop")
+				}
+			}
+			if warned != kept {
+				t.Errorf("kept %v, warned %v", kept, warned)
+			}
+		}
+	}
+}
+
+func TestDoctorReportsMissingConfigAndBlockedCopy(t *testing.T) {
+	s := newSim(t)
+	s.AddUser("agent", 1001)
+	e := simEnv(t, s, testConfig(t, ""))
+	const path = "/home/agent/.config/tmux/keelbox.conf"
+	s.Files[path] = &system.FakeFile{Data: []byte("set -g @continuum-restore on\n"), Owner: "agent", Mode: 0o644}
+	s.OK("(as agent) tmux display-message -p #{@keelbox-decided}", ":")
+	for _, f := range (Sessions{}).Verify(context.Background(), e) {
+		if f.Check == "tmux-loaded" {
+			t.Fatal("the pre-upgrade config never set @keelbox-decided")
+		}
+	}
+	s.Files[path].Data = []byte(TmuxConfig(TmuxOptions{Recovery: true}))
+	s.OK("(as agent) tmux display-message -p #{@keelbox-decided}", ":1")
+	var missing, blocked bool
+	for _, f := range (Sessions{}).Verify(context.Background(), e) {
+		switch f.Check {
+		case "tmux-loaded":
+			missing = f.Level == engine.LevelWarn && strings.Contains(f.Detail, "~/.tmux.conf")
+		case "tmux-copy":
+			blocked = f.Level == engine.LevelFail && strings.Contains(f.Detail, "write access")
+		}
+	}
+	if !missing || !blocked {
+		t.Fatalf("missing config warning %v, failed copy finding %v", missing, blocked)
 	}
 }
