@@ -91,6 +91,27 @@ die() { printf '%s%s keelbox installer:%s %s\n' "$c_err" "$m_err" "$c_errx" "$*"
 # the update check off: its notice waits for the user's first command.
 kb() { KEELBOX_NO_UPDATE_CHECK=1 "$target" "$@"; }
 
+# flush writes one file or directory to the disk: sync -d, an fdatasync of
+# that path alone, where sync takes a path (GNU coreutils 8.24 and later,
+# uutils, BusyBox); otherwise plain sync, which flushes every file system
+# (macOS, the BSDs, older coreutils). It runs in the background and each
+# call waits for it at most about 10 seconds, saying so once past 3: a
+# flush still going then carries on while the install does. Nothing here
+# fails the install.
+flush() {
+  flush_n=$((${flush_n:-0} + 1))
+  flush_mark=$tmp/flushed.$flush_n
+  { sync -d -- "$1" || sync || :; : >"$flush_mark"; } </dev/null >/dev/null 2>&1 &
+  flush_t=0
+  while [ ! -e "$flush_mark" ] && [ "$flush_t" -lt 100 ]; do
+    if sleep 0.1 2>/dev/null; then flush_t=$((flush_t + 1)); else sleep 1; flush_t=$((flush_t + 10)); fi
+    if [ "$flush_t" -ge 30 ] && [ -z "${flush_said:-}" ]; then
+      flush_said=1
+      say "Waiting for the disk to confirm the new keelbox..."
+    fi
+  done
+}
+
 # tilde shows a path under $HOME as ~/..., for reading.
 tilde() {
   case $1 in
@@ -359,9 +380,15 @@ install_binary() {
 
   chmod 0755 "$tmp/keelbox"
   mkdir -p "$dir"
-  # Copy beside the target, then rename: a running keelbox is never half-written.
+  # Copy beside the target, flush it to the disk, then rename and flush the
+  # directory: a running keelbox is never half-written, and once both
+  # flushes have finished a power cut leaves the new keelbox. One that comes
+  # earlier, or while a flush the installer stopped waiting for is still
+  # going, can leave the old keelbox, or none on a first install.
   cp "$tmp/keelbox" "$dir/.keelbox.new"
+  flush "$dir/.keelbox.new"
   mv -f "$dir/.keelbox.new" "$target"
+  flush "$dir"
   kb version >/dev/null || die "the installed $target does not run"
   ok "Installed to $(tilde "$target")"
 }
