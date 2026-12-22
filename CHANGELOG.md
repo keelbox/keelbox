@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.1](https://github.com/keelbox/keelbox/compare/v0.5.0...v0.5.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cli:** keep $ and newlines in commands on a local box, and fix its API key sign-ins ([#51](https://github.com/keelbox/keelbox/issues/51)) ([c9d07c5](https://github.com/keelbox/keelbox/commit/c9d07c5d1087eecdbdf0681fd094775596cfd8b7))
+* flush keelbox's binaries and root's files to the disk before relying on them ([#53](https://github.com/keelbox/keelbox/issues/53)) ([220dd25](https://github.com/keelbox/keelbox/commit/220dd25286c10a063dc97bc76d7e96750da010f0))
+* **sessions:** restore the agent's tmux sessions whoever starts tmux ([#55](https://github.com/keelbox/keelbox/issues/55)) ([bbee7f1](https://github.com/keelbox/keelbox/commit/bbee7f1a17e359083cb73b5c9cd39787289a772c))
+
 ## [0.5.0](https://github.com/keelbox/keelbox/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 
