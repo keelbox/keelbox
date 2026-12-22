@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/release"
 )
 
@@ -58,7 +59,7 @@ func Update(ctx context.Context, f *release.Fetcher, exe, current, platform stri
 	if err != nil || !strings.Contains(string(out), idx.Version) {
 		return "", fmt.Errorf("downloaded keelbox %s does not run here: %v %s", idx.Version, err, out)
 	}
-	if err := os.Rename(staged, exe); err != nil {
+	if err := durable.Rename(staged, exe); err != nil {
 		return "", err
 	}
 	return idx.Version, nil

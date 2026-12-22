@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -141,11 +142,7 @@ func keepTail(path string) error {
 	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
 		tail = tail[i+1:]
 	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, tail, 0o600); err != nil { //nolint:gosec // G703: the agent's own file, written as the agent
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durable.WriteFile(path, tail, 0o600)
 }
 
 // Cursor is how far root has read the agent's file. Head is a hash of the

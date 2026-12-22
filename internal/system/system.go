@@ -138,6 +138,10 @@ type Executor interface {
 	// whole lines never interleave, so concurrent records need no lock and
 	// no rewrite of what is already there. A final symlink is refused.
 	AppendFile(path string, data []byte, mode fs.FileMode, owner, group string) error
+	// CopyFile replaces dst with the regular file src, streamed rather than
+	// read into memory, as WriteFile replaces a file: on the disk before
+	// the rename. Both are root's paths; a symlink at src is refused.
+	CopyFile(src, dst string, mode fs.FileMode, owner, group string) error
 	// ReadDir returns the sorted names in a directory that root's file
 	// access may use; fs.ErrNotExist when it is missing.
 	ReadDir(path string) ([]string, error)

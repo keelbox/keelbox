@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/durable"
 )
 
 // Real executes on the local machine. It is used by `keelbox apply` on the
@@ -301,6 +303,36 @@ func ids(owner, group string) (int, int, error) {
 }
 
 func (r *Real) WriteFile(path string, data []byte, mode fs.FileMode, owner, group string) error {
+	return r.replace(path, mode, owner, group, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+func (r *Real) CopyFile(src, dst string, mode fs.FileMode, owner, group string) error {
+	if err := r.guard(src); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return err
+	} else if !fi.Mode().IsRegular() {
+		return fmt.Errorf("copy %s: not a regular file", src)
+	}
+	return r.replace(dst, mode, owner, group, func(w io.Writer) error {
+		_, err := io.Copy(w, f)
+		return err
+	})
+}
+
+// replace puts what fill writes at path, with mode and ownership. On the
+// disk before it replaces path, and the rename too: a unit started after a
+// power cut finds the old file or the new one, whole.
+func (r *Real) replace(path string, mode fs.FileMode, owner, group string, fill func(io.Writer) error) error {
 	if err := r.guard(path); err != nil {
 		return err
 	}
@@ -308,38 +340,18 @@ func (r *Real) WriteFile(path string, data []byte, mode fs.FileMode, owner, grou
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".keelbox-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after a successful rename
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chown(uid, gid); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	if r.Log != nil {
 		fmt.Fprintf(r.Log, "    write %s (%o %s:%s)\n", path, mode, owner, group)
 	}
-	return os.Rename(tmp.Name(), path)
+	return durable.Write(path, mode, func(tmp *os.File) error {
+		if err := tmp.Chown(uid, gid); err != nil {
+			return err
+		}
+		return fill(tmp)
+	})
 }
 
 func (r *Real) AppendFile(path string, data []byte, mode fs.FileMode, owner, group string) error {

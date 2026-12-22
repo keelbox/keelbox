@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/testbuild"
 )
 
@@ -376,25 +377,11 @@ func checksumFor(sums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("SHA256SUMS lists no %s", asset)
 }
 
+// writeAtomic puts a checked binary at dest, on the disk before it is
+// renamed into place, so a power cut never leaves an empty keelbox.
 func writeAtomic(dest string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dest)
+	return durable.WriteFile(dest, data, 0o755)
 }

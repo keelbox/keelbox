@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/durable"
 )
 
 // keelbox agent-skill install puts keelbox's skill where Claude Code and
@@ -109,11 +111,7 @@ func writeManaged(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".keelbox-tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durable.WriteFile(path, data, durable.Umasked(0o644))
 }
 
 // cmdAgentSkill is keelbox agent-skill install|remove.
@@ -368,9 +366,5 @@ func editClaudeSettings(path string, edit func(have []string, list string) []str
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".keelbox-tmp"
-	if err := os.WriteFile(tmp, out, mode); err != nil { //nolint:gosec // G703: ~/.claude/settings.json, a fixed path
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durable.WriteFile(path, out, durable.Umasked(mode))
 }

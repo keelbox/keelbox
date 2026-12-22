@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/keelbox/keelbox/internal/durable"
 )
 
 // The agent's side: keelbox install, run as the agent, with only its own
@@ -23,19 +25,7 @@ func WriteRequest(path string, r Request) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".install-request-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return durable.WriteFile(path, append(data, '\n'), 0o600)
 }
 
 // LockRequests takes the agent's own lock beside its request file, so two
