@@ -8,7 +8,7 @@ keelbox version
 keelbox v0.1.0 6ba3787cc462 2026-11-21 (release 2026.11.4, go1.27.3, linux/amd64)
 ```
 
-The line has two versions. `v0.1.0` is the keelbox binary. `2026.11.4` is the release manifest: the tested set of tools that binary installs on a box.
+The keelbox binary `v0.1.0` installs the tools tested together in release manifest `2026.11.4`.
 
 ## The stable channel
 
@@ -170,9 +170,11 @@ A development build, whose `version` shows a git description or `dev`, never dow
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
 | `tmux.resurrect`, `tmux.continuum` | exact | Only Resurrect is installed. |
 
-An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
+A `# pin-waiver:` comment records a pin, deferred version, reason and expiry. Only the release check reads it.
 
-Checksums and key fingerprints come from the vendors. The source of the Caddy, mise and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
+Apply upgrades or downgrades to each exact pin. Claude Code and Codex install the current release in the agent's home and [update themselves](../guides/upgrades.md#the-agent-clis).
+
+Vendors publish the key fingerprints and [signed checksums](../security-model.md#tampered-downloads) for mise, Caddy and restic.
 
 ## Updates between applies
 

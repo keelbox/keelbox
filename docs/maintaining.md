@@ -6,6 +6,20 @@ Runbooks for releases, triage and repository settings. They are written so an ag
 
 ## Release
 
+**Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Fix any unreadable source or failed signature check and rerun.
+
+The tool proposes the newest eligible stable release or first-parent plugin commit after 72 hours. Node gives only a date, so the wait starts at midnight UTC. The report shows when a held update qualifies. An ordinary update blocks once the oldest missed update in that line is over 30 UTC calendar days old.
+
+A missed Node security release or an advisory affecting the pin blocks immediately. The first stable release meeting the patch threshold starts the security clock. That release and later ones in the line qualify immediately. If a fix requires a new major or the tool cannot identify a published fix, review the pin by hand. Merge the update and rerun the check.
+
+To defer a proposed update, put one comment per pin in `internal/manifest/stable.yaml`. Use the reported name, target version and a real reason. For a plugin, use `tmux.resurrect` or `tmux.continuum` and the full commit.
+
+```yaml
+# pin-waiver: {pin: node, version: 24.24.0, advisory: node, reason: "The integration test fails on arm64.", expires: 2026-12-31}
+```
+
+Omit `advisory` for an ordinary delay. A security waiver must name the reported advisory, for example `advisory: GHSA-w8f5-6m3h-r453`, or use `advisory: node` for Node. A different advisory or target invalidates coverage. If several distinct advisories apply to one pin, update it. A waiver cannot override a check error. Expiry is inclusive in UTC and at most 30 days ahead. Remove expired or unused waivers. Checks, alerts and proposals continue during a waiver.
+
 Pipeline (ADR 0013, verification ADR 0016): Conventional Commits on `main` -> release-please keeps a release PR open -> merging it tags `vX.Y.Z` and creates the GitHub release -> `release.yml` builds with goreleaser, signs `SHA256SUMS` with the release key (`KEELBOX_RELEASE_SIGNING_KEY`) and with cosign (keyless), attaches binaries, SBOMs, signatures and `stable.json` -> `scripts/publish.sh` promotes to `keelbox/releases` and `get.keelbox.dev`.
 
 1. `main` is green: `gh run list --branch main --limit 5`.
@@ -18,7 +32,7 @@ Pipeline (ADR 0013, verification ADR 0016): Conventional Commits on `main` -> re
 
 Versions: pre-1.0, `feat` bumps the minor and `fix` the patch. After an `-rc.N`, release-please proposes the final version (`X.Y.Z`); for another candidate use the manual path below with `X.Y.Z-rc.N+1`. To enter a prerelease or force a version, set `"release-as": "0.1.1"` (or `"0.1.1-rc.1"`) under `packages["."]` in `release-please-config.json`, merge the release PR, then remove it.
 
-Without the release PR (release candidates, or when a maintainer-signed release commit and tag are wanted): commit the new version to `.release-please-manifest.json` and its `CHANGELOG.md` section as `chore(main): release X.Y.Z`, then `git tag -a vX.Y.Z -m "keelbox vX.Y.Z" && git push origin main vX.Y.Z`, `gh release create vX.Y.Z --verify-tag --notes-file <section>` (add `--prerelease` for `-rc`), `gh workflow run release.yml -f tag=vX.Y.Z`, and continue at step 4 through to the end, the site included. Pushing the release commit also makes release-please open a release PR for the final version; close it if the final release is not next.
+Without the release PR, run `make pins` first and stop if it fails. For a candidate or a maintainer-signed release, commit the new version to `.release-please-manifest.json` and its `CHANGELOG.md` section as `chore(main): release X.Y.Z`, then `git tag -a vX.Y.Z -m "keelbox vX.Y.Z" && git push origin main vX.Y.Z`, `gh release create vX.Y.Z --verify-tag --notes-file <section>` (add `--prerelease` for `-rc`), `gh workflow run release.yml -f tag=vX.Y.Z`, and continue at step 4 through to the end, the site included. Pushing the release commit also makes release-please open a release PR for the final version; close it if the final release is not next.
 
 Security notices: a fixed security problem goes in `get/security.json` with the fix, as `{"since": "vA.B.C", "fixed": "vX.Y.Z", "summary": "one line", "url": "https://keelbox.dev/security/..."}` (`since` optional; format in `docs/reference/release.md`). `scripts/channel-index.sh` puts the file in `stable.json`, so the notice reaches users with the next publish, normally the fixed release's; `TestPublishedNotices` fails on a notice clients would not show. Keep the notice while affected releases are in use. Publish the advisory page before the notice links to it.
 
@@ -43,8 +57,11 @@ Labels are defined in `scripts/labels.sh`; rerun it after changing them.
 
 ## Automation
 
-- The `check` job in `ci.yml` and the build in `release.yml` install the mise version in main's manifest, checked against its checksum there, rather than the newest one. The release build uses no cache, so mise downloads and checks every tool.
-- `e2e.yml`, on demand (`gh workflow run e2e.yml`): runs `make e2e` in an LXD VM, with the vendors' current Claude Code and Codex. The manifest's pins (mise, Node, pnpm, Docker series, tmux plugins, Caddy, restic) are bumped by hand with vendor-verified checksums.
+- The `check` job in `ci.yml`, the first job in `pins.yml` and the build in `release.yml` install the mise version in main's manifest, checked against its checksum there, rather than the newest one. The last two use no cache, so mise downloads and checks every tool.
+- `e2e.yml`, on demand (`gh workflow run e2e.yml`): runs `make e2e` in an LXD VM, with the vendors' current Claude Code and Codex.
+- `pins.yml` runs daily and on demand with `gh workflow run pins.yml` on `main`. A read-only job runs the tool and `make check` on proposed changes. The publisher takes only the report and manifest from the artefact. It checks allowed scalar changes against its own checkout and validates the fields used in Markdown.
+- Keep edits off `automation/pins`. The publisher maintains one pull request and closes it with a comment when no changes qualify or the latest proposal fails `make check`. Closing a proposal by hand suppresses the same manifest while its marker remains in the pull request body. Review the diff and check CI before merging. Approve pending workflows or close and reopen the pull request if needed.
+- One issue tracks reported failures, newer majors, fixes needing manual review and fixes waiting over seven days. Review newer majors by hand, including Node LTS. The tool follows stable mise releases across years. Docker's series remains a manual decision. For a local update run `make pins-write`, inspect the diff and rerun `make pins` and `make check`.
 - Dependabot: Go modules and actions, weekly.
 
 ## Repository settings

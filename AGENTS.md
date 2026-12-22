@@ -65,4 +65,6 @@ Before an agent-written pull request is merged (Dependabot and release-please PR
 A contributor without an agent leaves Review empty; the maintainer's review covers it.
 
 ## Releases
+Run `make pins` first, including for release candidates. Stop if it fails. The release runbook covers dated waivers for individual updates. Keep this live check separate from `make check`.
+
 `docs/maintaining.md` has the release and triage runbooks; `.agents/skills/` the matching skills (Claude links in `.claude/skills/`). `make test-install` smoke-tests the installer against a snapshot build. Distribution design: ADR 0013, superseded for integrity by ADR 0016 (release key, allowlisted hosts, index checksums).

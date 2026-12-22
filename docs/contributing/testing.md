@@ -4,7 +4,7 @@ The layers run from free and fast to slow and billed. Every change needs the fir
 
 | Layer | Command | Needs | Time | Cost |
 |---|---|---|---|---|
-| Unit and sim | `make check` | `mise install` | 1 to 2 min | none |
+| Unit and sim | `make check` | `mise install`, Git and Python 3 | 1 to 2 min | none |
 | Installer smoke | `make test-install` | goreleaser (via mise), python3 | 1 to 2 min | none |
 | LXD e2e | `make e2e` | LXD with KVM | about 2 h 45 min; about 40 min with `KEELBOX_E2E_JOBS=6` | none |
 | Hetzner e2e | `make e2e-hetzner` | a Hetzner API token | about 30 min for the box check (`TestBox`), 11 to 14 min for `TestResizeParkResume`, more for the whole run | about EUR 0.01 a server |
@@ -17,7 +17,7 @@ Never run `keelbox apply` against your own workstation. It hardens sshd, enables
 
 ## make check
 
-`scripts/check.sh`, also what CI runs: `gofmt`, `go vet` (also for darwin and linux/arm64, so the laptop CLI builds everywhere, and for the e2e harness), `golangci-lint`, `shellcheck`, `actionlint`, then `go test -race ./...`. It must pass before every push.
+`scripts/check.sh`, also what CI runs: `gofmt`, `go vet` (also for darwin and linux/arm64, so the laptop CLI builds everywhere, and for the e2e harness), `golangci-lint`, `shellcheck`, `actionlint`, the offline publisher tests, then `go test -race ./...`. It must pass before every push.
 
 What the unit tests cover, by package:
 
@@ -30,6 +30,12 @@ What the unit tests cover, by package:
 - `prompt`: numbered choices, defaults, retries and end of input; the hidden prompt turns echo off on a real pty.
 - `credstore`: the Keychain and Secret Service stores against a fake `security` and `secret-tool` (the token must reach them on stdin, never in arguments), and the mode 600 file fallback.
 - `release`, `selfupdate`: signatures, the host allowlist, index agreement and the self-update downgrade floor, against a local server with throwaway keys.
+- `internal/tools/pinrefresh` checks pagination, advisory ranges, release selection, first-parent history, signatures, manifest edits and waivers with trimmed vendor replies, a fixed clock and a fake command runner.
+- `python3 -I scripts/test_pins.py` checks workflow permissions, rejects altered manifests and Markdown injection, and exercises publication and closure with a fake `gh` and a local bare Git repository. It uses only the Python standard library and Git.
+
+Run `make pins` separately for the live [release check](../maintaining.md#release). It requires network access, GPG and the cosign from mise for signed updates. The maintainer runs it before release. `release.yml` does not enforce it.
+
+After building with `make pinrefresh`, run `mise exec -- dist/pinrefresh --json` for the report. The tool exits 2 on a check error and 1 for a proposal, a newer major or a blocked pin. Otherwise it exits 0. A held update alone gives 0. `make pins` uses `--gate`, which limits exit 1 to blocked pins. `make pins-write` accepts exit 1 and fails on a check error. Other pins may have changed even when one check fails. The report describes the pins before any edits.
 
 Run one package or test while working:
 

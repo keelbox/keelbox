@@ -1,0 +1,100 @@
+name: pins
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pins
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      check: ${{ steps.check.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The mise the manifest pins, not the newest: it installs the tools
+      # that check the proposal. The manifest has the archive's checksum,
+      # the action wants the program's.
+      - id: mise
+        run: |
+          read -r version sha < <(git show "${GITHUB_SHA}:internal/manifest/stable.yaml" |
+            awk '/^[^ ]/ { m = /^mise:/ }
+              m && $1 == "version:" { v = $2 }
+              m && $1 == "amd64:" { print v, $2 }')
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --retry 3 -o mise.tar.gz "https://github.com/jdx/mise/releases/download/v${version:?}/mise-v${version}-linux-x64.tar.gz"
+          echo "${sha:?}  mise.tar.gz" | sha256sum -c -
+          sha=$(tar -xzOf mise.tar.gz mise/bin/mise | sha256sum | cut -d' ' -f1)
+          printf 'version=%s\nsha256=%s\n' "${version}" "${sha}" >>"${GITHUB_OUTPUT}"
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: ${{ steps.mise.outputs.version }}
+          sha256: ${{ steps.mise.outputs.sha256 }}
+          cache: false
+      - name: Check and update independent pins
+        id: pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/proposal"
+          mise exec -- go build -o "$RUNNER_TEMP/pinrefresh" ./internal/tools/pinrefresh
+          status=0
+          mise exec -- "$RUNNER_TEMP/pinrefresh" --write --json > "$RUNNER_TEMP/proposal/pins.json" || status=$?
+          test "$status" -le 2
+          jq -e '.pins or .error' "$RUNNER_TEMP/proposal/pins.json" >/dev/null
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          cp internal/manifest/stable.yaml "$RUNNER_TEMP/proposal/"
+          if ! git diff --quiet -- internal/manifest/stable.yaml; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the proposed manifest
+        id: check
+        if: steps.pins.outputs.changed == 'true'
+        continue-on-error: true
+        run: make check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proposal
+          path: |
+            ${{ runner.temp }}/proposal/pins.json
+            ${{ runner.temp }}/proposal/stable.yaml
+          if-no-files-found: error
+          retention-days: 1
+      - name: Flag incomplete or failed checks
+        if: steps.pins.outputs.status == '2' || steps.check.outcome == 'failure'
+        run: exit 2
+
+  publish:
+    needs: refresh
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.refresh.outputs.check != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proposal
+          path: ${{ runner.temp }}/proposal
+      - name: Validate the proposal and maintain the issue and pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK: ${{ needs.refresh.outputs.check }}
+        run: python3 -I scripts/pins.py "$RUNNER_TEMP/proposal/pins.json"
