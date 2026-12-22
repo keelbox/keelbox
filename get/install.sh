@@ -254,7 +254,12 @@ main() {
   fi
 
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  # A signal exits, so an interrupt during a flush's wait stops the install;
+  # the EXIT trap then removes the download and a half-placed copy.
+  trap 'rm -rf "$tmp"; rm -f "$dir/.keelbox.new"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   target=$dir/keelbox
   install_binary
   install_completion
@@ -267,7 +272,7 @@ main() {
     # Piped from curl, stdin is this script: keelbox up asks on the terminal.
     # exec replaces this shell, so its EXIT trap would not run.
     rm -rf "$tmp"
-    trap - EXIT INT TERM
+    trap - EXIT HUP INT TERM
     if (: </dev/tty) 2>/dev/null; then
       exec "$target" up "$@" </dev/tty
     fi
