@@ -189,7 +189,7 @@ func cmdSSHConfig(o options, p *prompt.Prompter, stdout, stderr io.Writer) int {
 	if len(old) > 0 {
 		text += "\n" + string(old)
 	}
-	if err := durable.WriteFile(user, []byte(text), durable.Umasked(mode)); err != nil {
+	if err := durable.WriteFile(user, []byte(text), mode); err != nil {
 		fail(stderr, err)
 		return 1
 	}

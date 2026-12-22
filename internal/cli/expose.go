@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/procnet"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -185,7 +184,19 @@ func writePreviews(file string, f previews.File) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return nil, err
 	}
-	return data, durable.WriteFile(file, data, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".previews-*.json")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	return data, os.Rename(tmp.Name(), file)
 }
 
 // liveTailnet asks tailscaled directly, which any account may.

@@ -366,5 +366,5 @@ func editClaudeSettings(path string, edit func(have []string, list string) []str
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return durable.WriteFile(path, out, durable.Umasked(mode))
+	return durable.WriteFile(path, out, mode)
 }
