@@ -169,7 +169,7 @@ def pull_request(report, proposed, check):
     security = any(p["security"] == "yes" for p in changed)
     title = "fix(manifest): refresh pinned versions"
     if security:
-        title += " with outstanding advisories"
+        title += " for security advisories"
     body = ["| Pin | Old | New | Age | Old pin affected | Source |",
             "|---|---|---|---|---|---|"]
     for p in changed:

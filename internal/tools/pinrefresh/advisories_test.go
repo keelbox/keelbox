@@ -42,7 +42,9 @@ func TestVulnerableRanges(t *testing.T) {
 		{"(confirmed on main @ e0f8d9b2047af417d8faf354b675941f3dac9891)", "v2.11.0", "no"},
 		{"unreadable", "v2.11.4 || v3.0.0", "yes"},
 		{"unreadable", "v2.11.3, unknown, v2.11.5", "yes"},
-		{"unreadable", "v2.11.3, unknown", "no"},
+		{"unreadable", "v2.11.3, unknown", "yes"},
+		{"unreadable", ">=2.11.3 <3.0.0, unknown", "yes"},
+		{"unreadable", ">=1.1.0 <2.0.0", "yes"},
 		{"<=v2.11.4", "v1.11.0, v2.11.5", "yes"},
 		{"unreadable", "v2.11.3; v2.11.4", "no"},
 		{"unreadable", "n/a", "yes"},
@@ -64,6 +66,27 @@ func TestVulnerableRanges(t *testing.T) {
 				t.Fatal(p)
 			}
 		})
+	}
+}
+
+func TestPatchLines(t *testing.T) {
+	const split = "<7.33.4 || >=8.0.0 <8.6.8"
+	for _, tt := range []struct {
+		pin, vulnerable, patched string
+		want                     bool
+	}{
+		{"8.5.0", split, ">=7.33.4 <8.0.0", true},
+		{"8.5.0", split, ">=7.33.4 <9.0.0", true},
+		{"7.33.4", split, ">=7.33.4 <8.0.0 || >=8.6.8", false},
+		{"8.6.8", split, ">=7.33.4 <8.0.0 || >=8.6.8", false},
+		{"11.28.7", "<10.34.8 || >=11.0.0 <11.28.8", "10.34.8", true},
+		{"11.28.7", "<=11.28.7", "10.34.8, 11.x", true},
+		{"12.30.1", ">=11.0.0 <11.28.8", ">=11.28.8 <12.0.0", false},
+		{"2.11.9", "v2.4.0 and later", "v2.11.3", false},
+	} {
+		if got := affected(tt.pin, tt.vulnerable, tt.patched); got != tt.want {
+			t.Errorf("%+v: affected = %t", tt, got)
+		}
 	}
 }
 
@@ -135,6 +158,27 @@ func TestProposalIntroducesAdvisory(t *testing.T) {
 		p := pin{Name: "pnpm", Current: "12.25.0"}
 		c.check(&p)
 		if p.Error != "" || p.Security != tt.security || p.Newest != tt.want || p.Held != "12.30.2" {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestProposalWithoutFix(t *testing.T) {
+	const history = `[{"tag_name":"v2.11.12","published_at":"2026-12-18T12:00:00Z"},
+		{"tag_name":"v2.11.11","published_at":"2026-12-19T12:00:01Z"},
+		{"tag_name":"v2.11.10","published_at":"2026-12-19T12:00:00Z"},{"tag_name":"v2.11.9"}]`
+	for _, tt := range []struct{ lower, want string }{
+		{">=2.11.10", "2.11.9"},
+		{">=2.11.12", "2.11.10"},
+	} {
+		c := withAdvisory(history, "github.com/caddyserver/caddy/v2", tt.lower, "")
+		p := pin{Name: "caddy", Current: "2.11.9", repo: "caddyserver/caddy"}
+		if err := c.discover(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Newest != tt.want || (p.Age == nil) != (tt.want == p.Current) || p.Age != nil && *p.Age != 3 ||
+			p.Security != "no" || p.Held != "" || len(p.Review) != 1 ||
+			!strings.Contains(p.Review[0], "2.11.12") || !strings.Contains(p.Review[0], "GHSA-8qx7-j2v2-x6q5") {
 			t.Fatal(p)
 		}
 	}

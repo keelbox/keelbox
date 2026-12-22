@@ -250,7 +250,7 @@ func (c checker) discover(p *pin) error {
 	if err := c.advisories(api, p, missed); err != nil {
 		return err
 	}
-	if newest.Tag != "" && newest.Tag != p.Newest {
+	if newest.Tag != "" && newest.Tag != p.Newest && c.now.Sub(newest.Published) < coolingOff {
 		p.hold(newest.Tag, newest.Published)
 	}
 	return nil

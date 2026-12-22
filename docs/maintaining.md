@@ -14,8 +14,10 @@ A missed Node security release or an advisory affecting the current pin blocks i
 
 To defer a proposal, put one comment per pin in `internal/manifest/stable.yaml`. Use the proposed version, or the full commit for `tmux.resurrect` or `tmux.continuum`. To waive advisories, name the current or proposed version and list all applicable IDs. Use `advisories: [node]` for Node.
 
+This example uses fictional advisory IDs.
+
 ```yaml
-# pin-waiver: {pin: caddy, version: 2.11.2, advisories: [GHSA-m675-2p33-xv9g, GHSA-wwhq-w58m-w29c], reason: "The integration test fails on arm64.", expires: 2026-12-31}
+# pin-waiver: {pin: caddy, version: 2.11.2, advisories: [GHSA-fake-fake-0001, GHSA-fake-fake-0002], reason: "The integration test fails on arm64.", expires: 2026-12-31}
 ```
 
 Omit `advisories` for an ordinary delay. A waiver for the current version covers only the listed advisories. To defer an overdue update as well, name the proposal. Expiry is inclusive in UTC and at most 30 days ahead. Remove expired or unused waivers. Checks, alerts and proposals continue during a waiver. No waiver covers a check error.

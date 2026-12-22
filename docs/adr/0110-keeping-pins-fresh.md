@@ -20,3 +20,7 @@ An apply converges to each exact pin, even on a box with a newer version. Two No
 - A vendor outage or unknown result can delay a release. A negative result covers only the evidence in the queried data. New advisory formats or signing keys may require a tool change.
 - The publisher restricts which values can change and which strings reach Markdown. It does not independently verify the proposed downloads. Run `make pins` on the proposed branch and review the versions, checksums and plugin history before merging.
 - The release check needs the network and a clock. Contributor tests use recorded responses, fixed dates and a local Git remote. No box needs a new service or credential.
+
+## Clarification
+- Within a vulnerable range, a patch must start at or above any explicit lower bound and cover the pin. If any patch entry is unreadable, the others alone cannot rule out the advisory.
+- If the final candidate introduces an advisory that does not affect the current pin, report it and fall back to the newest suitable release at least 72 hours old that introduces none. Keep the pin if none qualifies.

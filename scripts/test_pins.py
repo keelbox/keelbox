@@ -126,6 +126,7 @@ class Publisher(unittest.TestCase):
         self.propose()
         self.pins["node"]["security"] = "yes"
         state = self.publish()
+        self.assertEqual(state["prs"][0]["title"], "fix(manifest): refresh pinned versions for security advisories")
         self.assertIn("Run `make pins` on this branch", state["prs"][0]["body"])
         self.assertEqual(state["prs"][0]["labels"], [{"name": "security"}])
         self.assertEqual(self.git("--git-dir=remote.git", "show", branch+":"+str(manifest)), self.data.strip())
@@ -144,7 +145,7 @@ class Publisher(unittest.TestCase):
 
     def test_stale_proposal(self):
         self.propose()
-        self.publish()
+        self.assertEqual(self.publish()["prs"][0]["title"], "fix(manifest): refresh pinned versions")
         self.propose(2)
         state = self.publish("failure")
         self.assertEqual(state["prs"][0]["state"], "closed")

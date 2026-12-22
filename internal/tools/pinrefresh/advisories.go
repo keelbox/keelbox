@@ -49,35 +49,52 @@ func above(v string, m []string) bool {
 	return n > 0 || n == 0 && m[4] == "<"
 }
 
-// A bounded patch line can identify an earlier fix. Otherwise require
-// every readable threshold. A bare vulnerable tag gives no lower bound.
+// A bare vulnerable tag gives no lower bound. A named patch takes
+// precedence over a conflicting upper bound.
 func affected(v, vulnerable, patched string) bool {
 	patched = upperComma.ReplaceAllString(strings.TrimSpace(patched), " <")
-	found, past := false, true
-	for _, part := range alternatives.Split(strings.ReplaceAll(patched, ",", ";"), -1) {
-		m := interval.FindStringSubmatch(strings.TrimSpace(part))
-		if m == nil || m[2] == "" {
-			continue
-		}
-		found = true
-		if below(v, m) {
-			past = false
-		} else if m[4] != "" && !above(v, m) {
-			return false
-		}
-	}
-	if found && past {
-		return false
-	}
+	patches := alternatives.Split(strings.ReplaceAll(patched, ",", ";"), -1)
 	for _, part := range alternatives.Split(upperComma.ReplaceAllString(vulnerable, " <"), -1) {
-		m := interval.FindStringSubmatch(strings.TrimSpace(part))
-		if m != nil && (strings.HasPrefix(m[1], ">") && below(v, m) ||
-			patched == "" && m[4] != "" && above(v, m)) {
+		line := interval.FindStringSubmatch(strings.TrimSpace(part))
+		lower := ""
+		if line != nil && strings.HasPrefix(line[1], ">") {
+			if below(v, line) {
+				continue
+			}
+			lower = line[2]
+		}
+		past := line != nil && line[4] != "" && above(v, line)
+		if patched == "" && past {
 			continue
 		}
-		return true
+		if !patchClears(v, lower, past, patches) {
+			return true
+		}
 	}
 	return false
+}
+
+// A bounded patch can identify the fix for one line. Otherwise the pin
+// must have reached every threshold. An expired patch line only helps
+// when the pin has also passed the vulnerable range.
+func patchClears(v, lower string, pastRange bool, patches []string) bool {
+	allReached, bounded, matched := true, false, false
+	for _, part := range patches {
+		m := interval.FindStringSubmatch(strings.TrimSpace(part))
+		if m == nil || m[2] == "" {
+			return false
+		}
+		if below(v, m) {
+			allReached = false
+			continue
+		}
+		if m[4] != "" && above(v, m) || lower != "" && manifest.CompareReleases(m[2], lower) < 0 {
+			continue
+		}
+		matched = true
+		bounded = bounded || m[4] != ""
+	}
+	return bounded || allReached && (matched || pastRange)
 }
 
 func relevant(name, pkg string) bool {
@@ -144,11 +161,13 @@ func (c checker) advisories(api string, p *pin, missed []release) error {
 			return err
 		}
 	}
+	var clear []advisory
 	for _, a := range entries {
 		if !advisoryID.MatchString(a.ID) || len(a.Vulnerabilities) == 0 || (a.State != "" && a.State != "published") {
 			return errors.New("unrecognised advisory for " + p.Name)
 		}
 		if !a.affects(p.Name, p.Current) {
+			clear = append(clear, a)
 			continue
 		}
 		fix := a.fix(p.Name, missed)
@@ -177,6 +196,27 @@ func (c checker) advisories(api string, p *pin, missed []release) error {
 		}
 		for _, a := range entries {
 			if a.affects(p.Name, p.Newest) && !a.affects(p.Name, r.Tag) {
+				age := days(c.now, r.Published)
+				p.Newest, p.Age = r.Tag, &age
+				break
+			}
+		}
+	}
+	// If the final candidate introduces an advisory, fall back to the
+	// newest ordinary update that introduces none.
+	introduces := func(version string) string {
+		for _, a := range clear {
+			if a.affects(p.Name, version) {
+				return a.ID
+			}
+		}
+		return ""
+	}
+	if id := introduces(p.Newest); id != "" {
+		p.Review = append(p.Review, fmt.Sprintf("Skipped %s because %s affects it. https://github.com/%s/security/advisories/%s", p.Newest, id, p.repo, id))
+		p.Newest, p.Age = p.Current, nil
+		for _, r := range slices.Backward(missed) {
+			if p.suitable(r.Tag) && c.now.Sub(r.Published) >= coolingOff && introduces(r.Tag) == "" {
 				age := days(c.now, r.Published)
 				p.Newest, p.Age = r.Tag, &age
 				break
