@@ -23,6 +23,10 @@ import (
 // fsync flushes a file or a directory; tests record the calls.
 var fsync = func(f *os.File) error { return f.Sync() }
 
+// TempPrefix starts the name of Write's temporary file for path, in path's
+// directory. One is left there only when the process is stopped mid-write.
+func TempPrefix(path string) string { return "." + filepath.Base(path) + ".new-" }
+
 // WriteFile replaces path with data, with mode perm. The directory must
 // exist.
 func WriteFile(path string, data []byte, perm fs.FileMode) error {
@@ -35,7 +39,7 @@ func WriteFile(path string, data []byte, perm fs.FileMode) error {
 // Write is WriteFile for content that fill writes to the temporary file,
 // which fill may also give an owner. The mode is set before fill runs.
 func Write(path string, perm fs.FileMode, fill func(*os.File) error) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".new-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), TempPrefix(path)+"*")
 	if err != nil {
 		return err
 	}
