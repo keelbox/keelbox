@@ -247,7 +247,7 @@ func TestSessionWelcomeIsWiredAndTurnsOff(t *testing.T) {
 		// The mark: the new session's first pane, and no other.
 		`set-hook -g session-created[90] 'set -F @keelbox-welcome "#{?@keelbox-restoring,,#{pane_id}}"'`,
 		// The second try, only for a shell that has done nothing.
-		"set-hook -g client-attached[90] {",
+		"set-hook -g client-attached[90] {", "#{?client_control_mode,0,",
 		`#{==:#{@keelbox-welcome},retry#{pane_id}}`, `#{==:#{pane_current_command},bash}`, `#{==:#{history_size},0}`, `#{==:#{cursor_y},0}`,
 		`set -F @keelbox-welcome "again#{pane_id}"`,
 		"respawn-pane -k",
@@ -441,7 +441,7 @@ func TestTmuxRecovery(t *testing.T) {
 				t.Fatalf("wrong recovery settings for %s:\n%s\n%s", tc.name, unit, conf)
 			}
 			if tc.helper && (helper.Owner != "agent" || helper.Mode != 0o755 || !strings.Contains(string(helper.Data), "timeout -k 1 15") ||
-				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{socket_path}") || !strings.Contains(conf, "keelbox-restore save") || !strings.Contains(conf, "keelbox-restore manual")) {
+				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{socket_path},/tmp/tmux-#{uid}/default") || !strings.Contains(conf, "keelbox-restore save") || !strings.Contains(conf, "keelbox-restore manual")) {
 				t.Error("missing restore helper, save guard or manual retry")
 			}
 		})
@@ -492,7 +492,17 @@ func TestDoctorNamesKeptLayout(t *testing.T) {
 
 func TestDoctorReportsMissingConfigAndBlockedCopy(t *testing.T) {
 	s := newSim(t)
+	s.AddUser("agent", 1001)
 	e := simEnv(t, s, testConfig(t, ""))
+	const path = "/home/agent/.config/tmux/keelbox.conf"
+	s.Files[path] = &system.FakeFile{Data: []byte("set -g @continuum-restore on\n"), Owner: "agent", Mode: 0o644}
+	s.OK("(as agent) tmux display-message -p #{@keelbox-decided}", ":")
+	for _, f := range (Sessions{}).Verify(context.Background(), e) {
+		if f.Check == "tmux-loaded" {
+			t.Fatal("the pre-upgrade config never set @keelbox-decided")
+		}
+	}
+	s.Files[path].Data = []byte(TmuxConfig(TmuxOptions{Recovery: true}))
 	s.OK("(as agent) tmux display-message -p #{@keelbox-decided}", ":1")
 	var missing, blocked bool
 	for _, f := range (Sessions{}).Verify(context.Background(), e) {

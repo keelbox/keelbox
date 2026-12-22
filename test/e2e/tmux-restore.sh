@@ -3,9 +3,14 @@
 set -eE
 mode=${1:?Choose a restore test.}
 agent=$HOME
+private=$2
+unset TMUX TMUX_PANE TMUX_TMPDIR XDG_DATA_HOME XDG_CONFIG_HOME
+if [[ $mode != tmpdir ]]; then
+    [[ $private == "$HOME"/kb-restore.* && /tmp -ef $private ]] || exit 1
+fi
 d=$(mktemp -d)
-unset TMUX TMUX_PANE XDG_DATA_HOME XDG_CONFIG_HOME
-export HOME=$d TMUX_TMPDIR=$d
+export HOME=$d
+if [[ $mode == tmpdir ]]; then export TMUX_TMPDIR=$d; fi
 helper=$d/.config/tmux/keelbox-restore
 plugin=$d/.tmux/plugins/tmux-resurrect
 unit=kb-restore-${d##*/}.service
@@ -96,6 +101,8 @@ other() {
     done
     test "$("${client[@]}" list-sessions -F '#S')" = main
     test "$("${client[@]}" display -p '#{pane_start_command}')" = '"sleep 301"'
+    test "$("${client[@]}" display -p '#{pane_current_command}')" = sleep
+    test "$(readlink "$d/last")" = original
     cmp "$d/original" "$d/last"
 }
 
@@ -119,13 +126,13 @@ run() {
         echo "set -g @resurrect-dir $d"
         echo "set -g @resurrect-hook-pre-restore-all 'echo restore >> $d/attempts'"
         case $mode in
-            replaced|held|sessionless)
+            replaced|held|sessionless|busy-expire)
                 echo "set-hook -g session-created 'set -g @mine 1'"
                 echo "set -s exit-empty off" ;;
             restart|busy) echo "set -g @resurrect-hook-pre-restore-all 'echo restore >> $d/attempts; sleep 2'" ;;
             inaccessible) echo "set -g @resurrect-dir $d/store" ;;
             invalid|stop) echo '}' ;;
-            partial|blocked) echo "set -g @resurrect-hook-post-restore-all 'tmux kill-session -t kb-restore'" ;;
+            partial|blocked|busy-manual) echo "set -g @resurrect-hook-post-restore-all 'tmux kill-session -t kb-restore'" ;;
             timeout) echo "set -g @resurrect-hook-pre-restore-all 'echo restore >> $d/attempts; sleep 60'" ;;
             small) echo 'set -g default-size 80x3' ;;
         esac
@@ -188,6 +195,64 @@ run() {
             return ;;
     esac
     case $order in
+        tmpdir)
+            tmux new-session -d -s main 'sleep 301'
+            other
+            if "$helper" save quiet; then return 1; fi
+            test ! -s "$d/attempts"
+            test "$(readlink "$d/last")" = original
+            return ;;
+        busy-start|busy-manual|busy-expire)
+            local pane
+            case $mode in
+                busy-start) tmux new-session -d -s main 'sleep 301' ;;
+                busy-manual)
+                    start
+                    ready
+                    count 1
+                    tmux set -gu @resurrect-hook-post-restore-all
+                    attach
+                    for _ in {1..100}; do grep -q 'Ctrl-b Ctrl-r' "$d/out" && break; sleep .05; done
+                    grep -q '1 layout kept. Retry Ctrl-b Ctrl-r' "$d/out"
+                    tmux send-keys -t main 'sleep 301' Enter ;;
+                busy-expire)
+                    start
+                    # A cleared screen can fool the welcome hook too.
+                    # shellcheck disable=SC2016
+                    tmux send-keys -t main 'sleep 301 & echo $! > "$HOME/job"; clear' Enter
+                    for _ in {1..100}; do
+                        [[ -s $d/job && $(tmux display -p '#{pane_current_command}:#{cursor_y}') == bash:0 ]] && break
+                        sleep .02
+                    done
+                    test -s "$d/job"
+                    test "$(tmux display -p '#{pane_current_command}:#{cursor_y}')" = bash:0
+                    tmux set -F -t main @keelbox-welcome 'retry#{pane_id}' ;;
+            esac
+            if [[ $mode != busy-expire ]]; then
+                for _ in {1..100}; do
+                    [[ $(tmux display -p -t main '#{pane_current_command}') == sleep ]] && break
+                    sleep .02
+                done
+                test "$(tmux display -p -t main '#{pane_current_command}')" = sleep
+            fi
+            pane=$(tmux display -p -t main '#{pane_id}:#{pane_pid}')
+            case $mode in
+                busy-manual) retry ;;
+                busy-expire) expire ;;
+            esac
+            ready
+            restored
+            test "$(tmux display -p -t main '#{pane_id}:#{pane_pid}')" = "$pane"
+            if [[ $mode == busy-expire ]]; then
+                test "$(ps -p "$(cat "$d/job")" -o comm=)" = sleep
+            else
+                test "$(tmux display -p -t main '#{pane_current_command}')" = sleep
+            fi
+            count 1
+            retry
+            count 1
+            cmp "$d/original" "$d/keelbox-kept-original"
+            return ;;
         other)
             tmux -S "$d/default" new-session -d -s main 'sleep 301'
             start ;;
@@ -240,7 +305,8 @@ run() {
             fi ;;
         unit)
             systemd-run --user --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes \
-                --setenv=HOME="$d" --setenv=TMUX_TMPDIR="$d" tmux new-session -d -s main
+                --setenv=HOME="$d" bwrap --dev-bind / / --bind "$private" /tmp -- \
+                env -u TMUX -u TMUX_TMPDIR tmux new-session -d -s main
             ready
             tmux kill-server
             systemctl --user is-active --quiet "$unit"
@@ -300,7 +366,7 @@ run() {
                     grep -q fresh "$newer"
                     attach
                     for _ in {1..100}; do grep -q 'Ctrl-b Ctrl-r' "$d/out" && break; sleep .05; done
-                    grep -q '2 kept. Retry with Ctrl-b Ctrl-r' "$d/out"
+                    grep -q '2 layouts kept. Retry Ctrl-b Ctrl-r' "$d/out"
                     retry
                     count 2
                     tmux set -gu @resurrect-hook-post-restore-all

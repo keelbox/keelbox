@@ -1,7 +1,7 @@
 #!/bin/bash
 # Managed by keelbox. Only the default server owns the saved layouts.
 set -e
-socket=${TMUX_TMPDIR:-/tmp}/tmux-$UID/default
+socket=/tmp/tmux-$UID/default
 [[ -z $TMUX || ${TMUX%%,*} == "$socket" ]] || exit 1
 server() { tmux display -p '#{socket_path},#{pid},0' 2>/dev/null; }
 TMUX=$(server) || [[ $1 == kept || $1 == drop ]]
@@ -41,7 +41,9 @@ copies
 notice() {
     copies
     if (( ${#kept[@]} )); then
-        tmux display-message -d 8000 "${#kept[@]} kept. Retry with Ctrl-b Ctrl-r."
+        local noun=layouts
+        if (( ${#kept[@]} == 1 )); then noun=layout; fi
+        tmux display-message -d 8000 "${#kept[@]} $noun kept. Retry Ctrl-b Ctrl-r."
     fi
 }
 
@@ -91,8 +93,12 @@ recover() {
     fi
     if [[ -e $last || -L $last ]]; then
         tmux set -g @keelbox-restoring 1
-        if [[ $action != keep ]] && timeout -k 1 15 "$0" restore "$last" >/dev/null 2>&1; then
-            [[ $(server) == "$TMUX" ]]
+        local restored=0
+        if [[ $action != keep ]] && timeout -k 1 15 "$0" restore "$last" "$action" >/dev/null 2>&1; then
+            restored=1
+        fi
+        [[ $(server) == "$TMUX" ]]
+        if (( restored )); then
             if [[ $last == "$dir"/keelbox-kept* ]]; then rm -f "$last"; fi
         elif [[ $last != "$dir"/keelbox-kept* ]] && ! keep; then
             blocked
@@ -137,12 +143,10 @@ case $1 in
 esac
 
 [[ -f $last && -r $last && -s $last ]]
-# Resurrect replaces a lone pane. Its original id is no proof of success.
-filter=1
-panes=$(tmux list-panes -a -F '#{pane_id}')
-if [[ $panes != *$'\n'* && -z $(tmux show -gqv @resurrect-never-overwrite) ]]; then
-    filter="#{!=:#{pane_id},$panes}"
-fi
+# Only the original lone login shell is a candidate. Remember its id
+# and pid even if a hook later changes which panes exist.
+initial=$(tmux list-panes -a -F '#{pid}:#{pane_id}:#{pane_pid}')
+action=$3
 # Resurrect selects windows with switch-client, even on a detached server.
 coproc { exec tmux -C attach -E -f no-output; }
 while read -r event _ <&"${COPROC[0]}"; do
@@ -150,13 +154,56 @@ while read -r event _ <&"${COPROC[0]}"; do
 done
 [[ $event == %session-changed ]]
 
-# The pinned plugin has no file argument. Override its lookup in this
-# process alone, so a retry or fallback never repoints last.
+# A foreground shell can still have stopped or background jobs. Require
+# a sleeping login shell alone in its terminal session, with no children.
+idle() {
+    local pid=${initial##*:} shell tty state children
+    read -r shell tty state < <(tmux display -p -t "$1" \
+        '#{b:default-shell} #{pane_tty} #{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{pane_start_command}') || return 1
+    [[ -n $shell && $state == "$initial:$shell:" ]] || return 1
+    # A shell blocked in a plain read can look like a prompt to ps.
+    [[ $(LC_ALL=C stty -a < "$tty") =~ [[:space:]]-icanon[[:space:]] ]] || return 1
+    state=$(ps -ww -s "$pid" -o stat=,args=) || return 1
+    [[ $state =~ ^Ss[+][[:space:]]+"-$shell"$ ]] || return 1
+    children=$(cat "/proc/$pid/task/$pid/children") && [[ -z $children ]]
+}
+
+# Check after the pre-restore hook and again after the split. A new
+# shell may still be running its profile when the start hook fires.
+replace_idle() {
+    local pane tries=1 check option
+    [[ $initial != *$'\n'* ]] || return 1
+    pane=$(tmux display -p -t "$1:$2.$4" '#{pane_id}') || return 1
+    [[ -n $pane && $initial == *":$pane:"* ]] || return 1
+    # A retry may now see several sessions. This pane still does not
+    # prove the saved address came back.
+    tmux set -p -t "$pane" @keelbox-skipped "${initial##*:}" || return 1
+    option=$(tmux show -gqv @resurrect-never-overwrite) || return 1
+    [[ -z $option ]] || return 1
+    if [[ $action == start ]]; then tries=100; fi
+    until idle "$pane"; do
+        (( --tries )) || return 1
+        sleep .05
+    done
+    new_pane "$@"
+    idle "$pane" || return 1
+    # Check the identity and foreground command in tmux's command queue.
+    check="#{==:#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{pane_start_command}:#{window_panes},$initial:#{b:default-shell}::2}"
+    [[ $(tmux if -F -t "$pane" "$check" "kill-pane -t $pane ; display -p replaced") == replaced ]]
+}
+
+# Override the pinned script in this process alone. Its scratch restore
+# also kills session 0 when absent from the save, so skip that clean-up.
 cd "$scripts"
-# shellcheck disable=SC2016
-sed '/^main$/i last_resurrect_file() { echo "$layout"; }' restore.sh | layout="$last" bash
+{
+    declare -p initial action
+    declare -f idle replace_idle
+    # shellcheck disable=SC2016
+    sed '/^main$/i last_resurrect_file() { echo "$layout"; }\nnever_ever_overwrite() { true; }
+        s/^[[:space:]]*register_existing_pane "/replace_idle "$session_name" "$window_number" "$dir" "$pane_index" || register_existing_pane "/' restore.sh
+} | layout="$last" bash
 # Resurrect can return success even when a pane failed to open.
-tmux list-panes -a -f "$filter" -F '#{session_name}:#{window_index}.#{pane_index}' |
+tmux list-panes -a -f '#{!=:#{pane_pid},#{@keelbox-skipped}}' -F '#{session_name}:#{window_index}.#{pane_index}' |
     awk -F '\t' 'FILENAME == "-" { live[$0] = 1; sub(/:.*/, ""); sessions[$0] = 1; next }
         $1 == "grouped_session" && !($2 in sessions) { missing++ }
         $1 == "pane" { panes++; if (!(($2 ":" $3 "." $6) in live)) missing++ }

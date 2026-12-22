@@ -206,7 +206,7 @@ Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker
 | `~/.config/tmux/keelbox.conf`, a `source-file` line in `~/.tmux.conf` | The tmux config: the status line (the box name, the windows as tabs, `Ctrl-b d` to leave, the keys after `Ctrl-b`), pane titles in a split window and `Ctrl-b g` for the box's status. Your overrides go in `~/.tmux.conf` after that line. |
 | `~/.tmux/plugins/tmux-resurrect` | keelbox uses the pinned scripts directly. It no longer loads Continuum. |
 | `~/.config/systemd/user/keelbox-tmux.service` | The unit starts tmux at boot or on a watchdog restart. With recovery on, it saves at stop unless saves are held or shutdown already saved. |
-| `~/.config/tmux/keelbox-restore` | This helper saves and restores the default server and checks restored panes. |
+| `~/.config/tmux/keelbox-restore` | This helper saves and restores the server at `/tmp/tmux-UID/default`. It checks for work before replacing a lone pane. |
 | `~/.local/share/tmux/resurrect/keelbox-kept-*` | The five newest failed layouts stay beside Resurrect's `last` until restored on retry or discarded. Resurrect also honours `@resurrect-dir`, `~/.tmux/resurrect` and `XDG_DATA_HOME`. |
 | `~/.config/systemd/user/keelbox-claude-remote-control.service` | With `sessions.remote_control.enabled`: Claude Code Remote Control in server mode, in `~/projects` or the configured directory. Skipped until Claude Code is signed in. |
 | `~/.claude/CLAUDE.md` | An `@/etc/keelbox/AGENTS.md` line, appended if missing. |

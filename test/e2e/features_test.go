@@ -591,10 +591,16 @@ var restoreScript string
 func restoreChecks(t *testing.T, host string) {
 	t.Helper()
 	for _, mode := range []string{
+		"busy-manual", "busy-expire", "busy-start", "tmpdir",
 		"normal", "other", "together", "slow", "race", "unit", "crash", "manual", "partial", "small", "timeout", "manual-timeout",
 		"killed", "empty", "unreadable", "only-empty", "only-unreadable", "invalid", "stop", "mark", "limit", "replaced", "sessionless", "held", "busy", "restart", "blocked", "inaccessible",
 	} {
-		out, err := sshRun(t, host, "agent", nil, "bash -s -- "+mode+" <<'CHECK'\n"+restoreScript+"CHECK")
+		// The unit runs under the user manager, so give its bwrap the
+		// same private directory to mount over /tmp.
+		out, err := sshRun(t, host, "agent", nil, `private=$(mktemp -d "$HOME/kb-restore.XXXXXXXX") || exit 1
+trap 'rm -rf "$private"' EXIT
+bwrap --dev-bind / / --bind "$private" /tmp -- bash -s -- `+mode+` "$private" <<'CHECK'
+`+restoreScript+"CHECK")
 		if err != nil {
 			j, _ := sshRun(t, host, "agent", nil, "journalctl --user -b --no-pager -u keelbox-tmux.service -n 30")
 			t.Errorf("tmux restore (%s): %v\n%s\n%s", mode, err, out, j)

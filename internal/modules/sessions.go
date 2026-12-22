@@ -75,7 +75,8 @@ const tmuxWelcome = `
 # replaces these.
 set-hook -g session-created[90] 'set -F ` + welcomeMark + ` "#{?@keelbox-restoring,,#{pane_id}}"'
 set-hook -g client-attached[90] {
-    if -F "#{&&:#{==:#{` + welcomeMark + `},retry#{pane_id}},#{&&:#{==:#{pane_current_command},bash},#{&&:#{==:#{history_size},0},#{==:#{cursor_y},0}}}}" {
+    # A restore attaches a control client to select windows.
+    if -F "#{?client_control_mode,0,#{&&:#{==:#{` + welcomeMark + `},retry#{pane_id}},#{&&:#{==:#{pane_current_command},bash},#{&&:#{==:#{history_size},0},#{==:#{cursor_y},0}}}}}" {
         set -F ` + welcomeMark + ` "again#{pane_id}"
         respawn-pane -k
     }
@@ -197,7 +198,7 @@ bind r source-file "%[2]s/.tmux.conf" \; display-message "tmux config reloaded"
 	if o.Recovery {
 		fmt.Fprintf(&b, `
 # A named socket may belong to another program with its own main.
-%%if #{==:#{socket_path},#{?TMUX_TMPDIR,#{TMUX_TMPDIR},/tmp}/tmux-#{uid}/default}
+%%if #{==:#{socket_path},/tmp/tmux-#{uid}/default}
 # tmux queues session-created behind the entire config, even for a
 # session created by a second client during startup. Arm the hook once.
 if -F "#{==:#{@keelbox-decided},}" {
@@ -559,7 +560,8 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	} else {
 		out = append(out, ok("sessions", "tmux", v))
 	}
-	if st, _ := e.FS(u.Name).Stat(u.Home + "/.config/tmux/keelbox.conf"); st.Exists {
+	conf := u.Home + "/.config/tmux/keelbox.conf"
+	if st, _ := e.FS(u.Name).Stat(conf); st.Exists {
 		out = append(out, ok("sessions", "tmux-config", "managed config present"))
 	} else {
 		out = append(out, fail("sessions", "tmux-config", "managed tmux config missing"))
@@ -574,7 +576,10 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if e.Cfg.TmuxRecovery() {
 		state, err := system.Output(ctx, e.X, system.As(u.Name, "tmux", "display-message", "-p", "#{@keelbox-decided}:#{@keelbox-copy-failed}"))
 		if err == nil && strings.HasPrefix(state, ":") {
-			out = append(out, warn("sessions", "tmux-loaded", "The running server has not loaded keelbox's tmux config. Fix ~/.tmux.conf as "+u.Name+" and run keelbox apply "+e.Cfg.Box+"."))
+			installed, _ := e.FS(u.Name).ReadFile(conf)
+			if strings.Contains(string(installed), "set -g @keelbox-decided 1") {
+				out = append(out, warn("sessions", "tmux-loaded", "The running server has not loaded keelbox's tmux config. Fix ~/.tmux.conf as "+u.Name+" and run keelbox apply "+e.Cfg.Box+"."))
+			}
 		}
 		if err == nil && strings.HasSuffix(state, ":1") {
 			out = append(out, fail("sessions", "tmux-copy", "Saves are paused because keelbox could not copy the layout. Free space and give "+u.Name+" read, search and write access to the Resurrect directory. The next watch run retries. Check with keelbox doctor "+e.Cfg.Box+"."))

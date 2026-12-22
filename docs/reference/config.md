@@ -189,7 +189,7 @@ Setting a toggle to `false` leaves what is installed; keelbox stops managing it.
 | Key | Type | Default | Rules |
 |---|---|---|---|
 | `sessions.tmux` | bool | `true` | The managed tmux config and the sessions module. `false` also turns off `recovery`, `start_on_boot` and `welcome`. |
-| `sessions.recovery` | bool | `true` | Only the default server [restores sessions](../guides/sessions.md#after-a-reboot) at startup. Saves run every 15 minutes and pause if a failed layout cannot be copied. Recovery requires `tmux`. |
+| `sessions.recovery` | bool | `true` | Only the server at `/tmp/tmux-UID/default` [restores sessions](../guides/sessions.md#after-a-reboot) at startup. Saves run every 15 minutes and pause if a failed layout cannot be copied. Recovery requires `tmux`. |
 | `sessions.start_on_boot` | bool | `true` | `keelbox-tmux.service` starts tmux at boot. With `false`, apply disables the unit without stopping tmux. Manual starts still honour `recovery`. |
 | `sessions.watchdog` | bool | `true` | Every two minutes, restarts the agent's tmux server if it is gone and a stopped Remote Control. At most 3 restarts an hour per unit, then one alert and hourly tries. Needs `start_on_boot`. More in [after a reboot](../guides/sessions.md#after-a-reboot). |
 | `sessions.welcome` | bool | `true` | A new tmux session opens with [the welcome](../guides/sessions.md#the-welcome), once. `false` removes it; the status line stays. |
