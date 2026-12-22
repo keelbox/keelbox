@@ -32,7 +32,7 @@ A second measurement, on a 4 GB VM with an unthrottled writer beside it, put the
 - **Modes.** `durable.WriteFile` sets the mode it is given, whatever the umask. The callers whose files were created subject to the umask with a mode other than 0600 pass `durable.Umasked(perm)` to keep the mode they had.
 
 ## Consequences
-- Once keelbox says a flushed file is in place, a power cut leaves the new file; one during the write leaves the old. In `TestDurableInstall`, with this change, 0 of 10 apply rounds and 0 of 5 installer rounds lost the binary.
+- Once keelbox says a flushed file is in place, a power cut leaves the new file; one during the write leaves the old. In `TestDurableInstall`, with this change, 0 of 15 apply rounds and 0 of 10 installer rounds lost the binary.
 - After a power cut, a file apply wrote in the agent's or admin's home can be missing or empty until the next apply. Doctor names each one as drift, and a plain apply puts it back: `TestAccountFilesLostToAPowerCutAreRepaired` checks every such file the sim writes (13 with both agents and Remote Control), each emptied and each removed, and the e2e test does so for four on a VM. In a file the account shares with keelbox (`authorized_keys`, `.bashrc`, `.tmux.conf`), only keelbox's block or line comes back; the account's own lines are lost.
 - The admin's `~/.ssh/authorized_keys` is one of them. Lost or empty, it stops the admin's SSH login, and so the apply that would put it back, until the admin gets in another way, such as the provider's console.
 - A binary is streamed to its path, not read into memory (mise is about 217 MB).
