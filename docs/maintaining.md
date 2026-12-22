@@ -43,6 +43,7 @@ Labels are defined in `scripts/labels.sh`; rerun it after changing them.
 
 ## Automation
 
+- `ci.yml` (the checks) and `release.yml` install the mise version in the manifest, checked against its checksum there, rather than the newest one.
 - `e2e.yml`, on demand (`gh workflow run e2e.yml`): runs `make e2e` in an LXD VM, with the vendors' current Claude Code and Codex. The manifest's pins (mise, Node, pnpm, Docker series, tmux plugins, Caddy, restic) are bumped by hand with vendor-verified checksums.
 - Dependabot: Go modules and actions, weekly.
 

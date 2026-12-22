@@ -20,7 +20,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The mise the manifest pins, not the newest: it installs the tools
+      # that build and check keelbox. The manifest has the archive's checksum,
+      # the action wants the program's.
+      - id: mise
+        run: |
+          read -r version sha < <(awk '/^[^ ]/ { m = /^mise:/ }
+            m && $1 == "version:" { v = $2 }
+            m && $1 == "amd64:" { print v, $2 }' internal/manifest/stable.yaml)
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --retry 3 -o mise.tar.gz "https://github.com/jdx/mise/releases/download/v${version:?}/mise-v${version}-linux-x64.tar.gz"
+          echo "${sha:?}  mise.tar.gz" | sha256sum -c -
+          sha=$(tar -xzOf mise.tar.gz mise/bin/mise | sha256sum | cut -d' ' -f1)
+          printf 'version=%s\nsha256=%s\n' "${version}" "${sha}" >>"${GITHUB_OUTPUT}"
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: ${{ steps.mise.outputs.version }}
+          sha256: ${{ steps.mise.outputs.sha256 }}
       - run: make check
 
   install-linux:
