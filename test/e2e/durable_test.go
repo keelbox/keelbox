@@ -131,6 +131,11 @@ func TestDurableInstall(t *testing.T) {
 		} else {
 			logf(t, "PASS /home/admin/.ssh/authorized_keys holds the new key after a power cut")
 		}
+		// The cut killed the laptop's apply, which may have finished on the
+		// box first; the next apply would then only report that run.
+		if out, err := kb(t, "apply", cfg); err != nil {
+			t.Fatalf("apply after the cut: %v\n%s", err, out)
+		}
 	})
 
 	t.Run("apply", func(t *testing.T) {
