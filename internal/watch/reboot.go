@@ -293,14 +293,14 @@ func saveSessionsNow(ctx context.Context, e *engine.Env, atShutdown bool) error 
 	if !sessionsReady(ctx, e, atShutdown) {
 		return errors.New("cannot confirm the tmux restore has finished. Check with keelbox doctor " + e.Cfg.Box)
 	}
-	script := agent.Home + "/.tmux/plugins/tmux-resurrect/scripts/save.sh"
+	script := agent.Home + "/.config/tmux/keelbox-restore"
 	if !atShutdown {
-		_, err := bounded(ctx, e.X, system.As(agent.Name, script, "quiet"))
+		_, err := bounded(ctx, e.X, system.As(agent.Name, script, "save", "quiet"))
 		return err
 	}
 	// run-shell without -b waits and exits with the command's status
 	// (tmux 3.4 and later); on 3.4 it prints nothing of its output.
-	save := system.As(agent.Name, "tmux", "run-shell", "'"+script+"' quiet")
+	save := system.As(agent.Name, "tmux", "run-shell", "'"+script+"' save quiet")
 	save.NoScope = true
 	if _, err := bounded(ctx, e.X, save); err != nil {
 		return err

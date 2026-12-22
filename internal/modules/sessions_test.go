@@ -20,7 +20,7 @@ func TestTmuxUnitChangeNeverRestartsTheServer(t *testing.T) {
 	path := "/home/agent/.config/systemd/user/" + tmuxService
 	unit := s.content(path)
 	if !strings.Contains(unit, "tmux new-session -d -s main") ||
-		!strings.Contains(unit, `[ -e /run/keelbox-tmux-saved ] && exit 0; tmux has-session 2>/dev/null && ready=$$(tmux show -gqv @keelbox-ready) && [ "$$ready" != 0 ] || exit 0; exec /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet`) {
+		!strings.Contains(unit, `[ -e /run/keelbox-tmux-saved ] && exit 0; exec /home/agent/.config/tmux/keelbox-restore save quiet`) {
 		t.Errorf("tmux unit lacks the start or the stop guard:\n%s", unit)
 	}
 	// An older keelbox's unit text: the upgrade apply rewrites it and
@@ -54,7 +54,7 @@ func TestAgentEnvironmentReachesARunningManagerAndTmux(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.userEnv = "PATH=/usr/local/bin:/usr/bin:/bin\n"
-	s.tmuxEnv = map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin"}
+	s.tmuxEnv = map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin", "@keelbox-decided": "1"}
 	s.Files["/home/agent/.config/environment.d/10-keelbox.conf"] = &system.FakeFile{Data: []byte("PATH=/old\n"), Mode: 0o644, Owner: "agent", Group: "agent"}
 	s.Calls = nil
 	res, err := engine.Apply(ctx, e, All())
@@ -359,7 +359,7 @@ func TestSessionWelcomeNeedsTmux(t *testing.T) {
 func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 	const conf = "/home/agent/.config/tmux/keelbox.conf"
 	reloaded := func(s *sim) bool {
-		return s.Ran("(as agent) tmux set-option -g @keelbox-decided 1 ; source-file " + conf)
+		return s.Ran("(as agent) tmux source-file " + conf)
 	}
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
@@ -388,12 +388,32 @@ func TestTmuxConfigChangeReachesARunningServer(t *testing.T) {
 }
 
 func TestTmuxReloadFailure(t *testing.T) {
-	s := newSim(t)
-	s.tmuxEnv = map[string]string{}
-	s.Fail("(as agent) tmux set-option -g @keelbox-decided")
-	e := simEnv(t, s, testConfig(t, ""))
-	if res, _ := engine.Apply(context.Background(), e, All()); len(res.Failed) == 0 || res.Failed[0].Step != "tmux-config" {
-		t.Fatal("failed to mark the live server but apply succeeded")
+	const conf = "/home/agent/.config/tmux/keelbox.conf"
+	const mark = "(as agent) tmux set-option -g @keelbox-decided"
+	const reload = "(as agent) tmux source-file " + conf
+	ctx := context.Background()
+	for step, command := range map[string]string{"tmux-mark": mark, "tmux-config": reload} {
+		t.Run(step, func(t *testing.T) {
+			s := newSim(t)
+			s.tmuxEnv = map[string]string{"@keelbox-ready": "0"}
+			s.Fail(command)
+			e := simEnv(t, s, testConfig(t, ""))
+			if res, _ := engine.Apply(ctx, e, All()); len(res.Failed) == 0 || res.Failed[0].Step != step || s.has(conf) {
+				t.Fatalf("failed %s left a converged config: %v", step, res.Failed)
+			}
+			s.OnFunc(command, s.run)
+			s.Calls = nil
+			if _, err := engine.Apply(ctx, e, All()); err != nil || !s.Ran(reload) || s.tmuxEnv["@keelbox-decided"] != "1" || s.tmuxEnv["@keelbox-ready"] != "0" {
+				t.Fatalf("retry did not reload and preserve the hold: %v", err)
+			}
+			// A fresh server missed the config. The file already matches.
+			s.tmuxEnv = map[string]string{}
+			s.OK("(as agent) /home/agent/.config/tmux/keelbox-restore protect", "")
+			s.Calls = nil
+			if _, err := engine.Apply(ctx, e, All()); err != nil || !s.Ran(mark) || !s.Ran(reload) {
+				t.Fatalf("did not repair an unmarked server: %v", err)
+			}
+		})
 	}
 }
 
@@ -417,11 +437,11 @@ func TestTmuxRecovery(t *testing.T) {
 			conf := s.content(dir + "tmux/keelbox.conf")
 			helper := s.Files[dir+"tmux/keelbox-restore"]
 			if (unit != "") != tc.unit || (helper != nil) != tc.helper || strings.Contains(conf, "continuum.tmux") ||
-				strings.Contains(conf, "/resurrect.tmux") || strings.Contains(unit, "save.sh") != (tc.unit && tc.helper) {
+				strings.Contains(conf, "/resurrect.tmux") || strings.Contains(unit, "keelbox-restore save quiet") != (tc.unit && tc.helper) {
 				t.Fatalf("wrong recovery settings for %s:\n%s\n%s", tc.name, unit, conf)
 			}
 			if tc.helper && (helper.Owner != "agent" || helper.Mode != 0o755 || !strings.Contains(string(helper.Data), "timeout -k 1 15") ||
-				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{!=:#{@keelbox-ready},0}") || !strings.Contains(conf, "keelbox-restore manual")) {
+				!strings.Contains(conf, "set-hook -gu session-created[89]") || !strings.Contains(conf, "#{socket_path}") || !strings.Contains(conf, "keelbox-restore save") || !strings.Contains(conf, "keelbox-restore manual")) {
 				t.Error("missing restore helper, save guard or manual retry")
 			}
 		})
@@ -453,19 +473,37 @@ func TestDoctorNamesKeptLayout(t *testing.T) {
 		for _, kept := range []bool{false, true} {
 			const check = "(as agent) /home/agent/.config/tmux/keelbox-restore kept"
 			if kept {
-				s.OK(check, "")
+				s.OK(check, "2")
 			} else {
 				s.Fail(check)
 			}
 			warned := false
 			for _, f := range (Sessions{}).Verify(context.Background(), e) {
 				if f.Check == "tmux-restore" {
-					warned = strings.Contains(f.Detail, "keelbox attach "+e.Cfg.Box) && strings.Contains(f.Detail, "Ctrl-b Ctrl-r") && strings.Contains(f.Detail, "keelbox-restore drop")
+					warned = strings.Contains(f.Detail, "2") && strings.Contains(f.Detail, "keelbox attach "+e.Cfg.Box) && strings.Contains(f.Detail, "Ctrl-b Ctrl-r") && strings.Contains(f.Detail, "keelbox-restore drop")
 				}
 			}
 			if warned != kept {
 				t.Errorf("kept %v, warned %v", kept, warned)
 			}
 		}
+	}
+}
+
+func TestDoctorReportsMissingConfigAndBlockedCopy(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	s.OK("(as agent) tmux display-message -p #{@keelbox-decided}", ":1")
+	var missing, blocked bool
+	for _, f := range (Sessions{}).Verify(context.Background(), e) {
+		switch f.Check {
+		case "tmux-loaded":
+			missing = f.Level == engine.LevelWarn && strings.Contains(f.Detail, "~/.tmux.conf")
+		case "tmux-copy":
+			blocked = f.Level == engine.LevelFail && strings.Contains(f.Detail, "write access")
+		}
+	}
+	if !missing || !blocked {
+		t.Fatalf("missing config warning %v, failed copy finding %v", missing, blocked)
 	}
 }

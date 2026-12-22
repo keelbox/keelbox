@@ -205,7 +205,7 @@ func TestRestart(t *testing.T) {
 	if err := Restart(context.Background(), b.e, "the update installed 2026-11-07 18:40 needs it", night); err != nil {
 		t.Fatal(err)
 	}
-	if !b.Ran("(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet") {
+	if !b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet") {
 		t.Error("sessions not saved")
 	}
 	if !b.Ran("systemd-run --quiet --on-active=5 --timer-property=AccuracySec=1s systemctl reboot") {
@@ -228,7 +228,7 @@ func TestRestartWithoutATmuxServer(t *testing.T) {
 	if err := Restart(context.Background(), b.e, "asked", night); err != nil {
 		t.Fatal(err)
 	}
-	if b.Ran("(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh") {
+	if b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save") {
 		t.Error("saved with no tmux server")
 	}
 	if !b.Ran("systemd-run ") {

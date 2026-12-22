@@ -1,22 +1,20 @@
-# 0111: Each tmux server restores its own sessions
+# 0111: The default tmux server restores its own sessions
 
 Date: 2026-12-22. Status: accepted. Amends ADR 0039, 0075 and 0096.
 
 ## Context
 The boot unit can stay active after its server dies. Someone attaching can start the next server before the watchdog runs. They can also create a session while the first client's config is loading. A session count tells us neither when the config has finished nor whether to restore. Skipping the restore lets the next save replace a layout with an empty `main`.
 
-We tried `run-shell -b -C` with an attached client. On both tmux 3.4 and 3.6 its command ran before the setting after a slow line in `~/.tmux.conf`.
+We tried `run-shell -b -C` with an attached client. On both tmux 3.4 and 3.6 its command ran before the setting after a slow line in `~/.tmux.conf`. Other sockets read that file too. Resurrect can replace their only pane, killing a command another program started there.
 
 ## Decision
-With recovery enabled, the managed config holds saves and conversation replay and installs a one-off `session-created` hook. On tmux 3.4 and 3.6 the server queues that notification behind the whole config, even when a second client creates the session before our `source-file`. The hook removes itself before starting the helper in the background. Apply marks a live server as decided before reloading, preserving a hold already in force. The unit only starts tmux and handles its stop.
+Only the default socket gets recovery hooks, keys and a hold. The config compares `socket_path` with the full default path for this UID under `TMUX_TMPDIR` or `/tmp`. The helper checks again before locking or reading layouts. It supplies Resurrect with `TMUX` and a control client for window selection. We call the pinned scripts directly. Continuum depends on startup timing and other servers, so only its manifest pin remains.
 
-Every start uses the same helper, including with `start_on_boot: false`. The watch run saves even detached sessions. We no longer load Continuum, whose restore depends on startup time and other servers. Its manifest pin remains. We call the pinned Resurrect scripts directly so its key options cannot install a second set of bindings.
+The config sets `@keelbox-decided` and holds saves and conversation replay with `@keelbox-ready 0`. On both versions tmux queues `session-created` behind the whole config, even when a second client creates the session before our `source-file`. The hook removes itself and starts the helper in the background. This also works with `start_on_boot: false`. Apply marks a live server before writing the config, preserving any hold. It checks the mark independently of the file and rolls back a changed file if reload fails.
 
-The helper sets `TMUX` to the server's socket and supplies a control client for window selection. It allows 15 seconds for Resurrect and checks every saved pane address and grouped session, since the script can succeed after a split fails. Sessions created during the restore skip the welcome.
+The helper serialises restores, saves and expiry. A new start waits up to 18 seconds for an old restore. Expiry leaves a busy lock for the next watch run. Resurrect gets 15 seconds. We check every saved pane address and grouped session because the script can succeed after a split fails. Restored sessions skip the welcome. If `last` is missing, empty or unreadable, we look for the newest readable, non-empty timestamped save. Resurrect has no file argument, so we override its lookup in the restore process alone.
 
 ## Consequences
-Only an explicit zero in `@keelbox-ready` holds saves, including at shutdown. On failure, timeout or an unreadable layout, the helper keeps a copy beside `last` before releasing the hold. If the helper dies, the first watch run that finds the hold on a server over two minutes old does the same and saves straight away.
+After two minutes the watch run can start a missed restore, creating `main` if the server has no sessions. If the helper died after marking its attempt, we keep the layout instead of starting twice. If neither option was set, the first save protects the layout and doctor warns about the missing config. The unit's stop, the watch run, shutdown and the save key use the same helper.
 
-The first failure wins. Resurrect's clean-up ignores `keelbox-kept`. Later starts still read `last`. Only a successful retry from the copy or an explicit drop removes it. A later failure may concern a different layout, but replacing the copy could lose the only record of a missing pane. Doctor and tmux on attach explain both choices.
-
-`Ctrl-b Ctrl-r` tries the copy if present, otherwise `last`. The pinned script has no file argument, so the helper overrides its file lookup in the retry process alone. A retry leaves saves running and never repoints `last`.
+On failure the helper keeps a copy beside `last` before releasing the hold. If copying fails, doctor reports the problem and each watch run retries. We keep the five newest failed layouts by save name, outside Resurrect's clean-up. The sixth displaces the oldest. A retry with `Ctrl-b Ctrl-r` takes the newest copy and removes it only after verification. With no copies it tries the current save. Later starts still use `last`. The notice and doctor count remaining copies. The agent can discard them all with `~/.config/tmux/keelbox-restore drop`.

@@ -395,11 +395,11 @@ func TestStatusRows(t *testing.T) {
 
 func TestWatchRunSavesSessionsEvery15Minutes(t *testing.T) {
 	b := newBox(t, "")
-	b.OK("(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet", "")
+	b.OK("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet", "")
 	saves := func() int {
 		n := 0
 		for _, c := range b.Commands() {
-			if strings.HasSuffix(c, "save.sh quiet") {
+			if strings.HasSuffix(c, "keelbox-restore save quiet") {
 				n++
 			}
 		}
@@ -460,7 +460,7 @@ func TestIncompleteTmuxRestore(t *testing.T) {
 			t.Error("save succeeded during restore")
 		}
 	}
-	if !st.TmuxSaved.IsZero() || b.Ran("(as agent) tmux run-shell") || b.Ran("(as agent) /home/agent/.tmux/") || b.Ran("(as agent) tmux send-keys") {
+	if !st.TmuxSaved.IsZero() || b.Ran("(as agent) tmux run-shell") || b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save") || b.Ran("(as agent) tmux send-keys") {
 		t.Fatalf("saved or resumed during restore: %v", b.Commands())
 	}
 	b.OK(check, "1\n")
@@ -474,7 +474,7 @@ func TestStaleTmuxHold(t *testing.T) {
 	ctx := context.Background()
 	b := newBox(t, "sessions:\n  start_on_boot: false\n")
 	const check = "(as agent) tmux show-options -gqv @keelbox-ready"
-	const save = "(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet"
+	const save = "(as agent) /home/agent/.config/tmux/keelbox-restore save quiet"
 	start := fmt.Sprint(t0.Unix())
 	expire := "(as agent) /home/agent/.config/tmux/keelbox-restore expire " + start
 	b.OK(check, "0")
@@ -488,6 +488,12 @@ func TestStaleTmuxHold(t *testing.T) {
 	if b.Ran(expire) || b.Ran(save) {
 		t.Fatal("released a young server")
 	}
+	b.OK("(as agent) tmux show-options -gqv @keelbox-copy-failed", "1")
+	run(2 * time.Minute)
+	if !b.Ran(expire) || b.Ran(save) {
+		t.Fatal("the watch run must retry a blocked copy even on a young server")
+	}
+	b.Calls = nil
 	run(3 * time.Minute)
 	if !b.Ran(expire) || b.Ran(save) {
 		t.Fatal("a failed expiry must leave last alone")
@@ -502,10 +508,15 @@ func TestStaleTmuxHold(t *testing.T) {
 	}
 }
 
-func TestUnsetTmuxHold(t *testing.T) {
+func TestUnmarkedTmuxSavesThroughHelper(t *testing.T) {
 	b := newBox(t, "")
 	b.OK("(as agent) tmux show-options -gqv @keelbox-ready", "")
-	b.OK("(as agent) /home/agent/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet", "")
+	b.OK("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet", "")
+	var st State
+	saveSessions(context.Background(), b.e, &st, Observed{TmuxUp: true}, t0)
+	if !st.TmuxSaved.Equal(t0) || !b.Ran("(as agent) /home/agent/.config/tmux/keelbox-restore save quiet") {
+		t.Fatalf("unmarked server bypassed protection: %v", b.Commands())
+	}
 	for _, shutdown := range []bool{false, true} {
 		if err := saveSessionsNow(context.Background(), b.e, shutdown); err != nil {
 			t.Fatal(err)

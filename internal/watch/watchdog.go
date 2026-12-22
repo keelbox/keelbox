@@ -482,18 +482,25 @@ func oneLine(s string) string {
 // SaveEvery is how often the watch run saves the agent's tmux sessions.
 const SaveEvery = 15 * time.Minute
 
-// Check the hold on every run, even when a save is not due. A killed
-// helper leaves it set. Keep the layout before saving the partial one.
+// Allow a slow config to finish. After that the helper starts a missed
+// restore or keeps the layout from an interrupted one. Retry a blocked
+// copy on every run, even if the server is young or a save is not due.
 func saveSessions(ctx context.Context, e *engine.Env, st *State, obs Observed, now time.Time) {
 	if !e.Cfg.TmuxRecovery() || !obs.TmuxUp {
 		return
 	}
 	if !sessionsReady(ctx, e, false) {
 		start, ok := tmuxStarted(ctx, e)
-		if !ok || now.Sub(start) <= 2*time.Minute {
+		if !ok {
 			return
 		}
 		agent := e.AgentUser()
+		if now.Sub(start) <= 2*time.Minute {
+			blocked, err := bounded(ctx, e.X, system.As(agent.Name, "tmux", "show-options", "-gqv", "@keelbox-copy-failed"))
+			if err != nil || blocked != "1" {
+				return
+			}
+		}
 		if _, err := bounded(ctx, e.X, system.As(agent.Name, agent.Home+"/.config/tmux/keelbox-restore", "expire", fmt.Sprint(start.Unix()))); err != nil {
 			return
 		}

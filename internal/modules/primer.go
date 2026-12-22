@@ -194,10 +194,10 @@ Run heavy jobs a few at a time.
   Signing in is the human's.
 {{- end}}
 {{- if .Tmux}}
-- Sessions: tmux. Attach with ` + "`tmux new -A -s main`" + `.{{if .Recovery}} Sessions are saved every
-  15 minutes and restored when tmux starts.
-  After a failed restore, saves resume. Press Ctrl-b Ctrl-r to retry the first failed layout
-  or run ~/.config/tmux/keelbox-restore drop to discard it. After an orderly reboot,
+- Sessions: tmux. Attach with ` + "`tmux new -A -s main`" + `.{{if .Recovery}} The default server restores
+  sessions at startup. Saves run every 15 minutes and pause if keelbox cannot copy a
+  failed layout. It keeps up to five. Press Ctrl-b Ctrl-r to retry the newest.
+  Run ~/.config/tmux/keelbox-restore drop to discard all copies. After an orderly reboot,
   Claude Code and Codex can reopen conversations for 20 minutes after tmux starts.{{end}}
 {{- end}}
 {{- if .Backup}}

@@ -590,7 +590,10 @@ var restoreScript string
 
 func restoreChecks(t *testing.T, host string) {
 	t.Helper()
-	for _, mode := range []string{"normal", "other", "slow", "race", "unit", "manual", "partial", "small", "timeout", "manual-timeout", "killed", "empty", "unreadable"} {
+	for _, mode := range []string{
+		"normal", "other", "together", "slow", "race", "unit", "crash", "manual", "partial", "small", "timeout", "manual-timeout",
+		"killed", "empty", "unreadable", "only-empty", "only-unreadable", "invalid", "stop", "mark", "limit", "replaced", "sessionless", "held", "busy", "restart", "blocked", "inaccessible",
+	} {
 		out, err := sshRun(t, host, "agent", nil, "bash -s -- "+mode+" <<'CHECK'\n"+restoreScript+"CHECK")
 		if err != nil {
 			j, _ := sshRun(t, host, "agent", nil, "journalctl --user -b --no-pager -u keelbox-tmux.service -n 30")
