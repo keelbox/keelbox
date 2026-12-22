@@ -55,6 +55,7 @@ func TestVersionsAndSecurity(t *testing.T) {
 		{"node", "24.22.2", add(node, `{"version":"v26.1.0","lts":"Other"},{"version":"v24.25.0","lts":false},{"version":"v24.26.0-rc.1","lts":"Krypton"}`), "", "24.24.0", "26.1.0", "yes", 42, 42},
 		{"node", "24.22.3", strings.Replace(node, "true", "false", 1), "", "24.24.0", "", "no", 22, 0},
 		{"node", "24.23.0", strings.Replace(node, "security", "absent", 1), "", "24.24.0", "", "unknown", 15, 0},
+		{"pnpm", "12.25.0", add(pnpm, `{"tag_name":"v12.30.2","published_at":"2026-12-22T11:00:00Z"}`), adv, "12.30.1", "", "yes", 23, 20},
 		{"pnpm", "12.25.0", add(pnpm, `{"tag_name":"v13.0.0"},{"tag_name":"v12.40.0","draft":true},{"tag_name":"v12.39.0","prerelease":true}`), adv, "12.30.1", "13.0.0", "yes", 23, 20},
 		{"pnpm", "12.26.0", pnpm, adv, "12.30.1", "", "no", 6, 0},
 		{"pnpm", "12.25.0", pnpm, strings.Replace(adv, "null", "`DATE`", 1), "12.30.1", "", "unknown", 23, 0},
@@ -76,6 +77,9 @@ func TestVersionsAndSecurity(t *testing.T) {
 			err := c.discover(&p)
 			if (err != nil) != (tt.security == "unknown") || p.Newest != tt.newest || p.Major != tt.major || p.Security != tt.security || p.Wait != tt.wait || p.SecurityWait != tt.securityWait {
 				t.Fatalf("got %+v, %v", p, err)
+			}
+			if strings.Contains(tt.releases, "12.30.2") && p.Held != "12.30.2" {
+				t.Fatal(p)
 			}
 			if tt.name == "pnpm" && tt.security == "yes" && (!strings.HasSuffix(p.Source, "/GHSA-pr7v-3fmr-r8wp") || *p.Age != 5) {
 				t.Fatal(p)
@@ -151,9 +155,9 @@ func TestCoolingOffAndDeadlines(t *testing.T) {
 		blocked                   bool
 	}{
 		{"24.24.0", "24.24.0", "no", 1, 0, false},
-		{"24.23.0", "24.25.0", "yes", 2, 2, true},
-		{"24.22.3", "24.25.0", "yes", 22, 2, true},
-		{"24.22.2", "24.25.0", "yes", 42, 42, true},
+		{"24.23.0", "24.24.0", "yes", 2, 2, true},
+		{"24.22.3", "24.24.0", "yes", 22, 2, true},
+		{"24.22.2", "24.24.0", "yes", 42, 42, true},
 	} {
 		c := fake(func(string) string {
 			node := strings.Replace(read(t, "testdata/node.json"), "2026-12-07", "2026-12-20", 1)
@@ -163,14 +167,14 @@ func TestCoolingOffAndDeadlines(t *testing.T) {
 		c.check(&p)
 		p.gate(waiver{}, c.now)
 		if p.Error != "" || p.Newest != tt.newest || (p.Age == nil) != (tt.current == tt.newest) ||
-			(tt.blocked && p.Held != "") || (!tt.blocked && (p.Held != "24.25.0" || p.HeldUntil != "2026-12-24T00:00:00Z")) ||
+			p.Held != "24.25.0" || p.HeldUntil != "2026-12-24T00:00:00Z" ||
 			p.Security != tt.security || p.Wait != tt.wait || p.SecurityWait != tt.securityWait || p.Blocked != tt.blocked {
 			t.Fatal(p)
 		}
 	}
 }
 
-func TestAdvisoryExemptsLaterReleases(t *testing.T) {
+func TestOnlyExemptTheFix(t *testing.T) {
 	c := fake(func(url string) string {
 		if strings.Contains(url, "security-advisories") {
 			return read(t, "testdata/advisories.json")
@@ -182,7 +186,7 @@ func TestAdvisoryExemptsLaterReleases(t *testing.T) {
 	p := pin{Name: "pnpm", Current: "12.25.0"}
 	c.check(&p)
 	p.gate(waiver{}, c.now)
-	if p.Error != "" || p.Newest != "12.26.1" || p.Held != "" || p.Security != "yes" || p.SecurityWait != 1 || !p.Blocked {
+	if p.Error != "" || p.Newest != "12.26.0" || p.Held != "12.26.1" || p.Security != "yes" || p.SecurityWait != 1 || !p.Blocked {
 		t.Fatal(p)
 	}
 }

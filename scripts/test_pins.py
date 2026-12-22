@@ -102,12 +102,16 @@ class Publisher(unittest.TestCase):
 
     def publish(self, check="success", reject=False):
         self.git("checkout", "-q", "--force", "--detach", "main")
-        (self.proposal / "pins.json").write_text(json.dumps(self.report))
-        (self.proposal / "stable.yaml").write_text(self.data)
+        if check != "missing":
+            (self.proposal / "pins.json").write_text(json.dumps(self.report))
+            (self.proposal / "stable.yaml").write_text(self.data)
         result = subprocess.run([sys.executable, "-I", root / "scripts/pins.py", self.proposal / "pins.json"],
                                 cwd=self.dir, env=dict(self.env, CHECK=check), capture_output=True)
         state = json.loads(self.state.read_text())
-        if reject:
+        if check == "missing":
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(state["prs"])
+        elif reject:
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(state["calls"])
             self.assertFalse(self.git("ls-remote", "origin"))
@@ -115,10 +119,14 @@ class Publisher(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return state
 
+    def test_missing_report(self):
+        self.assertIn("pin check failed", self.publish("missing")["issue"])
+
     def test_closed_proposal(self):
         self.propose()
         self.pins["node"]["security"] = "yes"
         state = self.publish()
+        self.assertIn("Run `make pins` on this branch", state["prs"][0]["body"])
         self.assertEqual(state["prs"][0]["labels"], [{"name": "security"}])
         self.assertEqual(self.git("--git-dir=remote.git", "show", branch+":"+str(manifest)), self.data.strip())
         first = self.git("ls-remote", "origin")
@@ -128,6 +136,7 @@ class Publisher(unittest.TestCase):
         state["prs"][0]["state"] = "closed"
         self.state.write_text(json.dumps(state))
         self.git("--git-dir=remote.git", "branch", "-D", branch)
+        self.data = re.sub(r'(?m)^release: ".*"$', 'release: "9999.1.0"', self.data)
         self.assertEqual(len(self.publish()["prs"]), 1)
         self.assertFalse(self.git("ls-remote", "origin"))
         self.propose(2)
@@ -173,8 +182,12 @@ class Publisher(unittest.TestCase):
         self.data = self.data.replace("a"*128, "a"*64, 1)
         self.publish(reject=True)
         self.data = valid
-        self.publish()
+        state = self.publish()
         self.assertEqual(self.git("--git-dir=remote.git", "show", branch+":"+str(manifest)), valid.strip())
+        state["prs"][0]["state"] = "closed"
+        self.state.write_text(json.dumps(state))
+        self.data = valid.replace("a"*128, "b"*128, 1)
+        self.assertEqual(len(self.publish()["prs"]), 2)
 
     def test_untrusted_data(self):
         self.propose()
@@ -211,6 +224,9 @@ class Publisher(unittest.TestCase):
         self.assertIn("contents: write", write)
         self.assertIn("actions/checkout@", write)
         self.assertIn("actions/download-artifact@", write)
+        self.assertNotIn("needs.refresh.outputs.check !=", write)
+        self.assertIn("!cancelled() && steps.download.outcome != 'skipped'", write)
+        self.assertIn("steps.download.outcome == 'success' && needs.refresh.outputs.check || 'missing'", write)
         self.assertEqual(re.findall(r"run: (.*)", write), ['python3 -I scripts/pins.py "$RUNNER_TEMP/proposal/pins.json"'])
         self.assertNotIn("mise", write)
         for action in re.findall(r"uses: (\S+)", workflow):

@@ -106,7 +106,7 @@ def api(endpoint, *args):
 def issue(report):
     notes = []
     if report.get("error"):
-        notes.append("The manifest check failed. See the workflow report.")
+        notes.append("The pin check failed. See the workflow run.")
     for p in report["pins"] or []:
         name = p["pin"]
         if p.get("error"):
@@ -114,7 +114,7 @@ def issue(report):
         if p.get("newer_major"):
             notes.append(f"{name} has a newer major, {p['newer_major']}.")
         if p.get("fix_note"):
-            notes.append(f"The {name} security fix needs manual review.")
+            notes.append(f"The {name} pin needs manual review.")
         if p.get("security_days", 0) > 7:
             notes.append(f"{name} has waited {p['security_days']} days for a "
                          f"[security update]({p['source']}).")
@@ -157,7 +157,10 @@ def pull_request(report, proposed, check):
 
     # A closed proposal remains recognisable after branch deletion or a
     # change elsewhere on main. A failed check can pass on a later run.
-    digest = "<!-- pins:" + hashlib.sha256(proposed).hexdigest() + " -->"
+    fields, _ = values(proposed)
+    del fields["release"]
+    data = json.dumps(fields, sort_keys=True).encode()
+    digest = "<!-- pins:" + hashlib.sha256(data).hexdigest() + " -->"
     if not current and any(not pr["merged_at"] and digest in (pr["body"] or "")
                            and "<!-- superseded -->" not in pr["body"] for pr in prs):
         return
@@ -166,13 +169,15 @@ def pull_request(report, proposed, check):
     security = any(p["security"] == "yes" for p in changed)
     title = "fix(manifest): refresh pinned versions"
     if security:
-        title += " for security updates"
-    body = ["| Pin | Old | New | Age | Security | Source |",
+        title += " with outstanding advisories"
+    body = ["| Pin | Old | New | Age | Old pin affected | Source |",
             "|---|---|---|---|---|---|"]
     for p in changed:
         body.append("| {pin} | `{current}` | `{newest}` | {age_days} days | "
                     "{security} | [Vendor]({source}) |".format(**p))
     body += ["", "The pins job ran `make check` on this manifest. It passed.",
+             "Run `make pins` on this branch before merging. The job that pushes the branch "
+             "checks only the shape of the changes. It does not verify the signed checksums.",
              "With `GITHUB_TOKEN`, CI needs a maintainer to select **Approve workflows to run** "
              "on the pull request. If no runs appear, close and reopen it as a maintainer.", "", digest]
 
@@ -206,13 +211,16 @@ def pull_request(report, proposed, check):
 
 
 if __name__ == "__main__":
+    check = os.environ["CHECK"]
+    if check == "missing":
+        issue({"error": "missing report", "pins": []})
+        sys.exit(1)
     source = Path(sys.argv[1])
     candidate = source.with_name("stable.yaml")
     for file in (source, candidate):
         require(file.is_file() and not file.is_symlink() and file.stat().st_size <= 1024 * 1024)
     report = json.loads(source.read_bytes())
     proposed = candidate.read_bytes()
-    check = os.environ["CHECK"]
     validate(report, proposed, check)
     issue(report)
     pull_request(report, proposed, check)

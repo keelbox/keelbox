@@ -92,7 +92,7 @@ func TestVerification(t *testing.T) {
 					}
 					return []byte(status), nil
 				}
-				sums, err := c.checksums(pin{Name: vendor.name, Newest: vendor.version, repo: "vendor/tool"})
+				sums, err := c.checksums(pin{Name: vendor.name, repo: "vendor/tool"}, vendor.version)
 				if failure == "ok" {
 					if err != nil || !verified || len(sums) != 2 || !strings.Contains(text, sums["amd64"]) || !strings.Contains(text, sums["arm64"]) {
 						t.Fatalf("%v %v", sums, err)

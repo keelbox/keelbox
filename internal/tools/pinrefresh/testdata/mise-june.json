@@ -1,0 +1,14 @@
+[
+  {
+    "ghsa_id": "GHSA-77g9-363w-rccq",
+    "vulnerabilities": [
+      {
+        "package": {
+          "name": "jdx/mise"
+        },
+        "patched_versions": "2026.6.4",
+        "vulnerable_version_range": "<= 2026.6.4"
+      }
+    ]
+  }
+]

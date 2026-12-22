@@ -12,7 +12,7 @@ enhancement|a2eeef|New behaviour or a better way to do something
 provider|5319e7|A new or changed provider
 docs|0075ca|Documentation only
 dependencies|0366d6|Go modules, actions or manifest pins
-security|b60205|A pinned release includes a security fix
+security|b60205|An advisory affects a current pin
 ci|ededed|Workflows, checks and the e2e harness
 needs-triage|fbca04|Not yet reviewed by a maintainer
 needs-info|d4c5f9|Waiting on the reporter

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,9 +188,8 @@ func (c checker) discover(p *pin) error {
 	if p.Name == "node" {
 		url = nodeIndex
 	}
-	missed := map[string]release{}
+	var missed []release
 	found := false
-	newest := p.Current
 	err := pages(c, url, func(r release) bool {
 		if p.Name == "node" {
 			codename, _ := r.LTS.(string)
@@ -210,14 +210,8 @@ func (c checker) discover(p *pin) error {
 		if manifest.CompareReleases(v, p.Current) <= 0 {
 			return false
 		}
-		missed[v] = r
-		if !p.suitable(v) {
-			if manifest.CompareReleases(v, p.Major) > 0 {
-				p.Major = v
-			}
-		} else if manifest.CompareReleases(v, newest) > 0 {
-			newest = v
-		}
+		r.Tag = v
+		missed = append(missed, r)
 		return false
 	})
 	if err != nil {
@@ -226,45 +220,38 @@ func (c checker) discover(p *pin) error {
 	if !found {
 		return errors.New("current pin missing from vendor history at " + url)
 	}
-	p.Newest = newest
-	target := p.Current
-	for v, r := range missed {
-		if !p.suitable(v) {
+	p.Newest = p.Current
+	slices.SortFunc(missed, func(a, b release) int { return manifest.CompareReleases(a.Tag, b.Tag) })
+	var newest release
+	for _, r := range missed {
+		if !p.suitable(r.Tag) {
+			p.Major = r.Tag
 			continue
 		}
+		newest = r
 		if r.Published.IsZero() || r.Published.After(c.now) {
 			return errors.New("invalid publication date at " + url)
 		}
 		age := days(c.now, r.Published)
 		p.Wait = max(p.Wait, age)
-		if c.now.Sub(r.Published) >= coolingOff && manifest.CompareReleases(v, target) > 0 {
-			target = v
+		if c.now.Sub(r.Published) >= coolingOff {
+			p.Newest, p.Age = r.Tag, &age
 		}
 		if p.Name == "node" {
 			if r.Security == nil {
 				return errors.New("missing Node security flag")
 			}
 			if *r.Security {
-				p.record("node", v, age)
+				p.record("node", r.Tag, age)
+				p.Newest, p.Age = r.Tag, &age
 			}
 		}
 	}
 	if err := c.advisories(api, p, missed); err != nil {
 		return err
 	}
-	if p.FixNote != "" {
-		p.Newest = p.Current
-		return nil
-	}
-	if p.Security != "yes" {
-		p.Newest = target
-	}
-	if p.Newest != newest {
-		p.hold(newest, missed[newest].Published)
-	}
-	if p.Newest != p.Current {
-		age := days(c.now, missed[p.Newest].Published)
-		p.Age = &age
+	if newest.Tag != "" && newest.Tag != p.Newest {
+		p.hold(newest.Tag, newest.Published)
 	}
 	return nil
 }

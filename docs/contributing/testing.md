@@ -30,10 +30,10 @@ What the unit tests cover, by package:
 - `prompt`: numbered choices, defaults, retries and end of input; the hidden prompt turns echo off on a real pty.
 - `credstore`: the Keychain and Secret Service stores against a fake `security` and `secret-tool` (the token must reach them on stdin, never in arguments), and the mode 600 file fallback.
 - `release`, `selfupdate`: signatures, the host allowlist, index agreement and the self-update downgrade floor, against a local server with throwaway keys.
-- `internal/tools/pinrefresh` checks pagination, advisory ranges, release selection, first-parent history, signatures, manifest edits and waivers with trimmed vendor replies, a fixed clock and a fake command runner.
+- `internal/tools/pinrefresh` checks pagination, conflicting advisory data, release selection, first-parent history, signatures, manifest checksums, edits and waivers with trimmed vendor replies, a fixed clock and a fake command runner.
 - `python3 -I scripts/test_pins.py` checks workflow permissions, rejects altered manifests and Markdown injection, and exercises publication and closure with a fake `gh` and a local bare Git repository. It uses only the Python standard library and Git.
 
-Run `make pins` separately for the live [release check](../maintaining.md#release). It requires network access, GPG and the cosign from mise for signed updates. The maintainer runs it before release. `release.yml` does not enforce it.
+Run `make pins` separately for the live [release check](../maintaining.md#release). It requires network access, GPG and the cosign from mise to verify both current and proposed checksums. The maintainer runs it before release. `release.yml` does not enforce it.
 
 After building with `make pinrefresh`, run `mise exec -- dist/pinrefresh --json` for the report. The tool exits 2 on a check error and 1 for a proposal, a newer major or a blocked pin. Otherwise it exits 0. A held update alone gives 0. `make pins` uses `--gate`, which limits exit 1 to blocked pins. `make pins-write` accepts exit 1 and fails on a check error. Other pins may have changed even when one check fails. The report describes the pins before any edits.
 

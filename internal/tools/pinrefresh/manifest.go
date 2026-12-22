@@ -16,7 +16,8 @@ import (
 // The v1 reader uses KnownFields. A one-line YAML mapping in a comment
 // keeps release policy out of the installer's schema, including older builds.
 type waiver struct {
-	Pin, Version, Reason, Expires, Advisory string
+	Pin, Version, Reason, Expires string
+	Advisories                    []string
 }
 
 func parseWaivers(data []byte, pins []pin, now time.Time) (map[string]waiver, error) {
@@ -36,11 +37,11 @@ func parseWaivers(data []byte, pins []pin, now time.Time) (map[string]waiver, er
 		if strings.HasPrefix(w.Pin, "tmux.") {
 			valid = commit.MatchString(w.Version)
 		}
-		if w.Advisory != "" {
-			valid = valid && ((w.Pin == "node" && w.Advisory == "node") || (w.Pin != "node" && advisoryID.MatchString(w.Advisory)))
+		for _, id := range w.Advisories {
+			valid = valid && ((w.Pin == "node" && id == "node") || (w.Pin != "node" && advisoryID.MatchString(id)))
 		}
 		if err != nil || !known || !valid || strings.TrimSpace(w.Reason) == "" || dateErr != nil || days(expiry, now) > 30 || ws[w.Pin].Pin != "" {
-			return nil, fmt.Errorf("invalid or duplicate pin waiver on line %d: check pin, version, advisory, reason and expiry within 30 days", i+1)
+			return nil, fmt.Errorf("invalid or duplicate pin waiver on line %d: check pin, version, advisories, reason and expiry within 30 days", i+1)
 		}
 		ws[w.Pin] = w
 	}
@@ -48,22 +49,29 @@ func parseWaivers(data []byte, pins []pin, now time.Time) (map[string]waiver, er
 }
 
 func (p *pin) gate(w waiver, now time.Time) {
-	p.Blocked = p.Security == "yes" || p.Wait > 30
-	if w.Pin != "" {
-		switch {
-		case w.Expires < now.UTC().Format(time.DateOnly):
-			p.Waiver = "expired waiver for " + w.Version + " on " + w.Expires
-		case p.Security == "yes" && (len(p.Advisories) != 1 || w.Advisory != p.Advisories[0]):
-			p.Waiver = "waiver does not cover " + strings.Join(p.Advisories, ", ")
-		case w.Version != p.Newest || p.Age == nil:
-			p.Waiver = "unused waiver for " + w.Version
-		default:
-			p.Waiver = "waived " + w.Version + " through " + w.Expires + ": " + w.Reason
-			p.Blocked = false
-		}
+	p.Blocked = p.Error != "" || p.Security == "yes" || p.Wait > 30
+	if w.Pin == "" || p.Error != "" {
+		return
 	}
-	if p.Error != "" {
-		p.Blocked = true
+	proposed := p.Age != nil && w.Version == p.Newest
+	switch {
+	case w.Expires < now.UTC().Format(time.DateOnly):
+		p.Waiver = "expired waiver for " + w.Version + " on " + w.Expires
+	case !proposed && (w.Version != p.Current || len(p.Advisories) == 0):
+		p.Waiver = "unused waiver for " + w.Version
+	default:
+		var missing []string
+		for _, id := range p.Advisories {
+			if !slices.Contains(w.Advisories, id) {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) != 0 {
+			p.Waiver = "waiver does not cover " + strings.Join(missing, ", ")
+			return
+		}
+		p.Waiver = "waived " + w.Version + " through " + w.Expires + ": " + w.Reason
+		p.Blocked = p.Wait > 30 && !proposed
 	}
 }
 

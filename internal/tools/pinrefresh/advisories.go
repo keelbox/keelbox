@@ -21,114 +21,63 @@ type advisory struct {
 	}
 }
 
+// Pins are stable. A prerelease sorts below the corresponding stable tag.
+const tag = `\s*(?:v\.?)?([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?`
+
 var (
 	advisoryID   = regexp.MustCompile(`^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$`)
 	alternatives = regexp.MustCompile(`\|\||;`)
-	term         = regexp.MustCompile(`^(<=?|>=?|=)?\s*(?:v\.?)?([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?($|\s*,\s*|\s+)`)
+	upperComma   = regexp.MustCompile(`,\s*<`)
+	interval     = regexp.MustCompile(`^(?:(>=?|=)?` + tag + `)?\s*(?:(<=?)` + tag + `)?$`)
 )
 
-// Only stable pins and releases are compared. A prerelease sorts below
-// the stable version with the same three numbers.
-type bound struct {
-	op, version string
-	pre         bool
+func compare(v, other, pre string) int {
+	n := manifest.CompareReleases(v, other)
+	if n == 0 && pre != "" {
+		return 1
+	}
+	return n
 }
 
-func (b bound) matches(v string) bool {
-	n := manifest.CompareReleases(v, b.version)
-	if n == 0 && b.pre {
-		n = 1
-	}
-	switch b.op {
-	case ">":
-		return n > 0
-	case ">=":
-		return n >= 0
-	case "<":
-		return n < 0
-	case "<=":
-		return n <= 0
-	default:
-		return n == 0
-	}
+func below(v string, m []string) bool {
+	n := compare(v, m[2], m[3])
+	return n < 0 || n == 0 && m[1] == ">"
 }
 
-func bounds(s string) ([]bound, bool) {
-	s = strings.TrimSpace(s)
-	if before, ok := strings.CutSuffix(s, " and later"); ok {
-		s = ">=" + before
-	}
-	var out []bound
-	for s != "" {
-		m := term.FindStringSubmatch(s)
-		if m == nil {
-			return out, false
+func above(v string, m []string) bool {
+	n := compare(v, m[5], m[6])
+	return n > 0 || n == 0 && m[4] == "<"
+}
+
+// A bounded patch line can identify an earlier fix. Otherwise require
+// every readable threshold. A bare vulnerable tag gives no lower bound.
+func affected(v, vulnerable, patched string) bool {
+	patched = upperComma.ReplaceAllString(strings.TrimSpace(patched), " <")
+	found, past := false, true
+	for _, part := range alternatives.Split(strings.ReplaceAll(patched, ",", ";"), -1) {
+		m := interval.FindStringSubmatch(strings.TrimSpace(part))
+		if m == nil || m[2] == "" {
+			continue
 		}
-		out = append(out, bound{m[1], m[2], m[3] != ""})
-		s = s[len(m[0]):]
-		if s == "" && strings.Contains(m[4], ",") {
-			return out, false
-		}
-	}
-	return out, len(out) > 0
-}
-
-// Patched versions are lower bounds even when given as bare tags.
-// Some entries list separate fixes for several supported lines.
-func patches(s string) [][]bound {
-	var out [][]bound
-	for _, part := range alternatives.Split(s, -1) {
-		start := len(out)
-		for field := range strings.SplitSeq(part, ",") {
-			terms, ok := bounds(field)
-			if !ok {
-				continue
-			}
-			for _, b := range terms {
-				if strings.HasPrefix(b.op, "<") {
-					if len(out) > start {
-						out[len(out)-1] = append(out[len(out)-1], b)
-					}
-					continue
-				}
-				if b.op != ">" {
-					b.op = ">="
-				}
-				out = append(out, []bound{b})
-			}
-		}
-	}
-	return out
-}
-
-func matches(v string, terms []bound) bool {
-	for _, b := range terms {
-		if !b.matches(v) {
+		found = true
+		if below(v, m) {
+			past = false
+		} else if m[4] != "" && !above(v, m) {
 			return false
 		}
 	}
-	return true
-}
-
-func affected(v, raw string, fixes [][]bound) (bool, bool) {
-	past := len(fixes) > 0
-	for _, line := range fixes {
-		past = past && line[0].matches(v)
+	if found && past {
+		return false
 	}
-	known, hit := true, false
-	for _, part := range alternatives.Split(raw, -1) {
-		terms, ok := bounds(part)
-		known = known && ok
-		if ok && matches(v, terms) {
-			// Some ranges give only the version that introduced the issue.
-			open := len(terms) == 1 && strings.HasPrefix(terms[0].op, ">")
-			hit = hit || !open || !past
+	for _, part := range alternatives.Split(upperComma.ReplaceAllString(vulnerable, " <"), -1) {
+		m := interval.FindStringSubmatch(strings.TrimSpace(part))
+		if m != nil && (strings.HasPrefix(m[1], ">") && below(v, m) ||
+			patched == "" && m[4] != "" && above(v, m)) {
+			continue
 		}
+		return true
 	}
-	if !known {
-		return false, past
-	}
-	return hit, true
+	return false
 }
 
 func relevant(name, pkg string) bool {
@@ -146,83 +95,93 @@ func relevant(name, pkg string) bool {
 }
 
 func (p *pin) record(id, fix string, age int) {
+	source := nodeIndex
+	if id != "node" {
+		source = "https://github.com/" + p.repo + "/security/advisories/" + id
+		p.Review = append(p.Review, id+" needs a look. "+source)
+	}
 	if !slices.Contains(p.Advisories, id) {
 		p.Advisories = append(p.Advisories, id)
 	}
 	if p.Fix == "" || age > p.SecurityWait {
-		p.Fix, p.SecurityWait = fix, age
-		if id != "node" {
-			p.Source = "https://github.com/" + p.repo + "/security/advisories/" + id
-		}
+		p.Fix, p.SecurityWait, p.Source = fix, age, source
 	}
 }
 
-func (c checker) checkAdvisory(p *pin, a advisory, missed map[string]release) error {
-	if a.Withdrawn != nil {
-		return nil
+func (a advisory) affects(name, version string) bool {
+	if strings.HasPrefix(name, "tmux.") {
+		return true
 	}
-	if !advisoryID.MatchString(a.ID) || len(a.Vulnerabilities) == 0 || (a.State != "" && a.State != "published") {
-		return errors.New("unrecognised advisory for " + p.Name)
+	for _, entry := range a.Vulnerabilities {
+		if relevant(name, entry.Package.Name) && affected(version, entry.Range, entry.Patched) {
+			return true
+		}
 	}
-	if missed == nil {
-		return errors.New("cannot map a plugin advisory to a commit")
-	}
-	for _, v := range a.Vulnerabilities {
-		if !relevant(p.Name, v.Package.Name) {
-			continue
-		}
-		lines := patches(v.Patched)
-		hit, known := affected(p.Current, v.Range, lines)
-		if !known {
-			return fmt.Errorf("unrecognised vulnerable range in %s", a.ID)
-		}
-		if !hit {
-			continue
-		}
-		fix := ""
-		for _, line := range lines {
-			if line[0].matches(p.Current) {
-				continue // A threshold already passed cannot fix this pin.
-			}
-			for tag := range missed {
-				if matches(tag, line) && (fix == "" || manifest.CompareReleases(tag, fix) < 0) {
-					fix = tag
-				}
-			}
-		}
-		if fix == "" {
-			p.FixNote = "No published fix was identified."
-			p.record(a.ID, "", 0)
-			continue
-		}
-		date := missed[fix].Published
-		if date.IsZero() || date.After(c.now) {
-			return fmt.Errorf("invalid publication date for %s", fix)
-		}
-		if !p.suitable(fix) {
-			p.FixNote = "The fix needs a new major."
-		}
-		p.record(a.ID, fix, days(c.now, date))
-	}
-	return nil
+	return false
 }
 
-func (c checker) advisories(api string, p *pin, missed map[string]release) error {
+// Releases are in increasing version order. All entries for the advisory
+// must clear, including those for the standalone executable.
+func (a advisory) fix(name string, releases []release) release {
+	for _, r := range releases {
+		if !a.affects(name, r.Tag) {
+			return r
+		}
+	}
+	return release{}
+}
+
+func (c checker) advisories(api string, p *pin, missed []release) error {
+	var entries []advisory
 	if p.Name != "node" {
-		var invalid error
 		err := pages(c, api+"/security-advisories?state=published&per_page=100", func(a advisory) bool {
-			if invalid == nil {
-				invalid = c.checkAdvisory(p, a, missed)
+			if a.Withdrawn == nil {
+				entries = append(entries, a)
 			}
-			return invalid != nil
+			return false
 		})
-		if err != nil || invalid != nil {
-			return errors.Join(err, invalid)
+		if err != nil {
+			return err
 		}
+	}
+	for _, a := range entries {
+		if !advisoryID.MatchString(a.ID) || len(a.Vulnerabilities) == 0 || (a.State != "" && a.State != "published") {
+			return errors.New("unrecognised advisory for " + p.Name)
+		}
+		if !a.affects(p.Name, p.Current) {
+			continue
+		}
+		fix := a.fix(p.Name, missed)
+		age := 0
+		if fix.Tag == "" {
+			p.FixNote = "No published fix was identified for " + a.ID + "."
+		} else {
+			if fix.Published.IsZero() || fix.Published.After(c.now) {
+				return fmt.Errorf("invalid publication date for %s", fix.Tag)
+			}
+			if !p.suitable(fix.Tag) {
+				p.FixNote = "The fix for " + a.ID + " needs a new major."
+			}
+			age = days(c.now, fix.Published)
+		}
+		p.record(a.ID, fix.Tag, age)
 	}
 	p.Security = "no"
 	if len(p.Advisories) != 0 {
 		p.Security = "yes"
+	}
+	// Recheck each candidate. An update may itself introduce an issue.
+	for _, r := range missed {
+		if !p.suitable(r.Tag) || manifest.CompareReleases(r.Tag, p.Newest) <= 0 {
+			continue
+		}
+		for _, a := range entries {
+			if a.affects(p.Name, p.Newest) && !a.affects(p.Name, r.Tag) {
+				age := days(c.now, r.Published)
+				p.Newest, p.Age = r.Tag, &age
+				break
+			}
+		}
 	}
 	return nil
 }

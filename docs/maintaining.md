@@ -6,19 +6,19 @@ Runbooks for releases, triage and repository settings. They are written so an ag
 
 ## Release
 
-**Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Fix any unreadable source or failed signature check and rerun.
+**Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Each run checks the current and proposed mise, Caddy and restic checksums for both architectures against signed vendor lists. Resolve any fetch, signature or checksum error and rerun.
 
-The tool proposes the newest eligible stable release or first-parent plugin commit after 72 hours. Node gives only a date, so the wait starts at midnight UTC. The report shows when a held update qualifies. An ordinary update blocks once the oldest missed update in that line is over 30 UTC calendar days old.
+The tool proposes the newest suitable stable release or first-parent plugin commit at least 72 hours old. Node gives only a date, so the wait starts at midnight UTC. The report shows when a held update qualifies. An ordinary update blocks once the oldest missed update in that line is over 30 UTC calendar days old.
 
-A missed Node security release or an advisory affecting the pin blocks immediately. The first stable release meeting the patch threshold starts the security clock. That release and later ones in the line qualify immediately. If a fix requires a new major or the tool cannot identify a published fix, review the pin by hand. Merge the update and rerun the check.
+A missed Node security release or an advisory affecting the current pin blocks immediately. Follow the links marked “needs a look”. This includes unreadable ranges and tmux plugin advisories. The tool advances a proposal early only to the first suitable release that clears an outstanding advisory or to include a Node security release. Other updates still qualify when a fix is missing or requires a new major. Review those cases by hand. Rerun the check after updating.
 
-To defer a proposed update, put one comment per pin in `internal/manifest/stable.yaml`. Use the reported name, target version and a real reason. For a plugin, use `tmux.resurrect` or `tmux.continuum` and the full commit.
+To defer a proposal, put one comment per pin in `internal/manifest/stable.yaml`. Use the proposed version, or the full commit for `tmux.resurrect` or `tmux.continuum`. To waive advisories, name the current or proposed version and list all applicable IDs. Use `advisories: [node]` for Node.
 
 ```yaml
-# pin-waiver: {pin: node, version: 24.24.0, advisory: node, reason: "The integration test fails on arm64.", expires: 2026-12-31}
+# pin-waiver: {pin: caddy, version: 2.11.2, advisories: [GHSA-m675-2p33-xv9g, GHSA-wwhq-w58m-w29c], reason: "The integration test fails on arm64.", expires: 2026-12-31}
 ```
 
-Omit `advisory` for an ordinary delay. A security waiver must name the reported advisory, for example `advisory: GHSA-w8f5-6m3h-r453`, or use `advisory: node` for Node. A different advisory or target invalidates coverage. If several distinct advisories apply to one pin, update it. A waiver cannot override a check error. Expiry is inclusive in UTC and at most 30 days ahead. Remove expired or unused waivers. Checks, alerts and proposals continue during a waiver.
+Omit `advisories` for an ordinary delay. A waiver for the current version covers only the listed advisories. To defer an overdue update as well, name the proposal. Expiry is inclusive in UTC and at most 30 days ahead. Remove expired or unused waivers. Checks, alerts and proposals continue during a waiver. No waiver covers a check error.
 
 Pipeline (ADR 0013, verification ADR 0016): Conventional Commits on `main` -> release-please keeps a release PR open -> merging it tags `vX.Y.Z` and creates the GitHub release -> `release.yml` builds with goreleaser, signs `SHA256SUMS` with the release key (`KEELBOX_RELEASE_SIGNING_KEY`) and with cosign (keyless), attaches binaries, SBOMs, signatures and `stable.json` -> `scripts/publish.sh` promotes to `keelbox/releases` and `get.keelbox.dev`.
 
@@ -60,8 +60,8 @@ Labels are defined in `scripts/labels.sh`; rerun it after changing them.
 - The `check` job in `ci.yml`, the first job in `pins.yml` and the build in `release.yml` install the mise version in main's manifest, checked against its checksum there, rather than the newest one. The last two use no cache, so mise downloads and checks every tool.
 - `e2e.yml`, on demand (`gh workflow run e2e.yml`): runs `make e2e` in an LXD VM, with the vendors' current Claude Code and Codex.
 - `pins.yml` runs daily and on demand with `gh workflow run pins.yml` on `main`. A read-only job runs the tool and `make check` on proposed changes. The publisher takes only the report and manifest from the artefact. It checks allowed scalar changes against its own checkout and validates the fields used in Markdown.
-- Keep edits off `automation/pins`. The publisher maintains one pull request and closes it with a comment when no changes qualify or the latest proposal fails `make check`. Closing a proposal by hand suppresses the same manifest while its marker remains in the pull request body. Review the diff and check CI before merging. Approve pending workflows or close and reopen the pull request if needed.
-- One issue tracks reported failures, newer majors, fixes needing manual review and fixes waiting over seven days. Review newer majors by hand, including Node LTS. The tool follows stable mise releases across years. Docker's series remains a manual decision. For a local update run `make pins-write`, inspect the diff and rerun `make pins` and `make check`.
+- Keep edits off `automation/pins`. The publisher maintains one pull request and closes it with a comment when no changes qualify or the latest proposal fails `make check`. Closing a proposal by hand suppresses the same pins and checksums while its marker remains in the pull request body, even if the manifest release number changes. Run `make pins` on the branch before merging because the publisher checks only the shape of the changes. Review the diff and check CI. Approve pending workflows or close and reopen the pull request if needed.
+- One issue tracks failures (including a missing report), newer majors, fixes needing manual review and fixes waiting over seven days. Review newer majors by hand, including Node LTS. The tool follows stable mise releases across years. Docker's series remains a manual decision. For a local update run `make pins-write`, inspect the diff and rerun `make pins` and `make check`.
 - Dependabot: Go modules and actions, weekly.
 
 ## Repository settings

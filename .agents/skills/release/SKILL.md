@@ -7,7 +7,7 @@ description: Cut, verify and promote a keelbox release (release-please PR, signe
 
 Follow the Release runbook in `docs/maintaining.md`; this is the checklist and the stop points.
 
-1. Run `make pins` first, including for candidates. Stop if it fails. A security fix or a wait over 30 days needs an update or an unexpired waiver for that pin and version. A waiver for a security fix must also name its advisory (`docs/maintaining.md`). Then check `main` with `gh run list --branch main --limit 5`. Stop and report any failure.
+1. Run `make pins` first, including for candidates. Stop if it fails. An advisory that affects a pin, or a wait over 30 days, needs an update or an unexpired waiver, which must name every advisory it covers (`docs/maintaining.md`). A checksum or signature failure can't be waived. Then check `main` with `gh run list --branch main --limit 5`. Stop and report any failure.
 2. `gh pr list --label "autorelease: pending"`. Read the version and the CHANGELOG diff. Report them and **stop for the maintainer's go-ahead** before merging.
 3. After approval: `gh pr merge <n> --squash`, then watch `release.yml` to completion.
 4. `gh release view vX.Y.Z` must list four `keelbox-<os>-<arch>` binaries, their `.spdx.json`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `stable.json`. Missing: `gh workflow run release.yml -f tag=vX.Y.Z` once; still missing, stop.

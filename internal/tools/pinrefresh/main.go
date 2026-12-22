@@ -4,8 +4,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -33,6 +35,7 @@ type pin struct {
 	Wait         int      `json:"waiting_days"`
 	Security     string   `json:"security"`
 	Advisories   []string `json:"advisories,omitempty"`
+	Review       []string `json:"review,omitempty"`
 	Fix          string   `json:"fix,omitempty"`
 	FixNote      string   `json:"fix_note,omitempty"`
 	SecurityWait int      `json:"security_days,omitempty"`
@@ -42,17 +45,17 @@ type pin struct {
 	Blocked      bool     `json:"blocked"`
 	Written      bool     `json:"written"`
 
-	repo string
-	sums map[string]string
+	repo              string
+	currentSums, sums map[string]string
 }
 
 func pins(m *manifest.Manifest) []pin {
 	return []pin{
-		{Name: "mise", Current: m.Mise.Version, repo: "jdx/mise"},
+		{Name: "mise", Current: m.Mise.Version, currentSums: m.Mise.SHA256, repo: "jdx/mise"},
 		{Name: "node", Current: m.Node},
 		{Name: "pnpm", Current: m.Pnpm, repo: "pnpm/pnpm"},
-		{Name: "caddy", Current: m.Caddy.Version, repo: "caddyserver/caddy"},
-		{Name: "restic", Current: m.Restic.Version, repo: "restic/restic"},
+		{Name: "caddy", Current: m.Caddy.Version, currentSums: m.Caddy.SHA512, repo: "caddyserver/caddy"},
+		{Name: "restic", Current: m.Restic.Version, currentSums: m.Restic.SHA256, repo: "restic/restic"},
 		{Name: "tmux.resurrect", Current: m.Tmux.Resurrect, repo: "tmux-plugins/tmux-resurrect"},
 		{Name: "tmux.continuum", Current: m.Tmux.Continuum, repo: "tmux-plugins/tmux-continuum"},
 	}
@@ -64,17 +67,20 @@ func (c checker) check(p *pin) {
 	if p.Name == "node" {
 		p.Source = nodeIndex
 	}
-	if err := c.discover(p); err != nil {
-		p.Error = err.Error()
-		return
-	}
-	if p.Age != nil {
-		sums, err := c.checksums(*p)
-		if err != nil {
-			p.Error = err.Error()
-			return
+	err := c.discover(p)
+	switch p.Name {
+	case "mise", "restic", "caddy":
+		sums, checkErr := c.checksums(*p, p.Current)
+		if checkErr == nil && !maps.Equal(sums, p.currentSums) {
+			checkErr = fmt.Errorf("manifest checksums for %s %s differ from the signed list", p.Name, p.Current)
 		}
-		p.sums = sums
+		err = errors.Join(err, checkErr)
+		if err == nil && p.Age != nil {
+			p.sums, err = c.checksums(*p, p.Newest)
+		}
+	}
+	if err != nil {
+		p.Error = err.Error()
 	}
 }
 
@@ -157,7 +163,7 @@ func (r report) print() {
 			fmt.Print("  BLOCKED")
 		}
 		fmt.Println()
-		for _, s := range []string{p.FixNote, p.Error, p.Waiver} {
+		for _, s := range append(p.Review, p.FixNote, p.Error, p.Waiver) {
 			if s != "" {
 				fmt.Println("  ", s)
 			}

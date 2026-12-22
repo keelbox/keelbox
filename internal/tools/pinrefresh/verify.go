@@ -28,10 +28,7 @@ func command(dir, name string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func (c checker) checksums(p pin) (map[string]string, error) {
-	if p.Name != "mise" && p.Name != "restic" && p.Name != "caddy" {
-		return nil, nil
-	}
+func (c checker) checksums(p pin, version string) (map[string]string, error) {
 	dir, err := os.MkdirTemp("", "pinrefresh-")
 	if err != nil {
 		return nil, err
@@ -44,16 +41,16 @@ func (c checker) checksums(p pin) (map[string]string, error) {
 		}
 		return os.WriteFile(filepath.Join(dir, name), b, 0600)
 	}
-	base := "https://github.com/" + p.repo + "/releases/download/v" + p.Newest + "/"
+	base := "https://github.com/" + p.repo + "/releases/download/v" + version + "/"
 	if p.Name == "caddy" {
-		url := base + "caddy_" + p.Newest + "_checksums.txt"
+		url := base + "caddy_" + version + "_checksums.txt"
 		for _, ext := range []string{"", ".pem", ".sig"} {
 			if err := download(url+ext, "sums"+ext); err != nil {
 				return nil, err
 			}
 		}
 		_, err = c.run(dir, "cosign", "verify-blob", "--certificate", "sums.pem", "--signature", "sums.sig",
-			"--certificate-identity", "https://github.com/caddyserver/caddy/.github/workflows/release.yml@refs/tags/v"+p.Newest,
+			"--certificate-identity", "https://github.com/caddyserver/caddy/.github/workflows/release.yml@refs/tags/v"+version,
 			"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "sums")
 		if err != nil {
 			return nil, fmt.Errorf("cosign verification failed: %w", err)
@@ -77,7 +74,7 @@ func (c checker) checksums(p pin) (map[string]string, error) {
 			return nil, err
 		}
 		gpg := func(args ...string) ([]byte, error) {
-			return c.run(dir, "gpg", append([]string{"--batch", "--no-auto-key-retrieve", "--status-fd", "1"}, args...)...)
+			return c.run(dir, "gpg", append([]string{"--batch", "--no-autostart", "--no-auto-key-retrieve", "--status-fd", "1"}, args...)...)
 		}
 		status, err := gpg("--import", "key")
 		if err != nil {
@@ -98,7 +95,7 @@ func (c checker) checksums(p pin) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return extract(p, string(b))
+	return extract(p.Name, version, string(b))
 }
 
 // The last field of IMPORT_OK and VALIDSIG is the primary fingerprint,
@@ -123,13 +120,13 @@ func primary(status []byte, record, key string) bool {
 	return count == 1
 }
 
-func extract(p pin, text string) (map[string]string, error) {
+func extract(tool, version, text string) (map[string]string, error) {
 	sums := map[string]string{}
 	// Use the installer's exact filenames, including mise's x64 spelling.
 	var m manifest.Manifest
-	m.Mise.Version, m.Caddy.Version, m.Restic.Version = p.Newest, p.Newest, p.Newest
+	m.Mise.Version, m.Caddy.Version, m.Restic.Version = version, version, version
 	asset, size := m.MiseURL, 32
-	switch p.Name {
+	switch tool {
 	case "caddy":
 		asset, size = m.CaddyURL, 64
 	case "restic":
