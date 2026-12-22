@@ -1,0 +1,14 @@
+[
+  {
+    "ghsa_id": "GHSA-6986-cq7v-7cj9",
+    "vulnerabilities": [
+      {
+        "package": {
+          "name": ""
+        },
+        "patched_versions": "v2026.9.7",
+        "vulnerable_version_range": "v2026.9.6"
+      }
+    ]
+  }
+]

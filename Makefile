@@ -29,3 +29,14 @@ e2e-digitalocean:
 
 e2e-gcp:
 	scripts/e2e.sh gcp
+
+.PHONY: pins pins-write
+pins: pinrefresh
+	mise exec -- dist/pinrefresh --gate
+
+pins-write: pinrefresh
+	mise exec -- dist/pinrefresh --write || test $$? -eq 1
+
+.PHONY: pinrefresh
+pinrefresh:
+	mise exec -- go build -o dist/pinrefresh ./internal/tools/pinrefresh

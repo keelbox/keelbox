@@ -8,7 +8,7 @@ keelbox version
 keelbox v0.1.0 6ba3787cc462 2026-11-21 (release 2026.11.4, go1.27.3, linux/amd64)
 ```
 
-The line has two versions. `v0.1.0` is the keelbox binary. `2026.11.4` is the release manifest: the tested set of tools that binary installs on a box.
+The keelbox binary `v0.1.0` installs the tools tested together in release manifest `2026.11.4`.
 
 ## The stable channel
 
@@ -61,7 +61,7 @@ Each release at `<releases>/<version>/` has:
 | `SHA256SUMS.sigstore.json` | A keyless cosign bundle for `SHA256SUMS`, signed by the GitHub Actions identity `https://github.com/keelbox/keelbox/.github/workflows/release.yml@refs/heads/main`. Optional for clients. |
 | `stable.json` | The channel index for this release. |
 
-The release public keys are built into keelbox and `install.sh`. A signature by any one of them is accepted.
+Both keelbox and `install.sh` accept any built-in release key.
 
 Stable is the only channel. A box never reads it: keelbox on a box changes only at an apply or `keelbox rollback`. keelbox on your computer reads it at `self-update`, `update`, when it downloads a box binary, and for the [update check](../guides/upgrades.md#the-update-check).
 
@@ -74,7 +74,7 @@ curl -fsSL https://get.keelbox.dev | sudo sh -s -- --version vX.Y.Z --prefix /us
 curl -fsSL https://get.keelbox.dev | sh -s -- up             # on the machine to set up
 ```
 
-The installer is a POSIX `sh` script, commented at the top. What it writes and how to remove keelbox: [install keelbox](../guides/installing.md).
+See [install keelbox](../guides/installing.md) for the files the POSIX installer writes and how to remove them.
 
 ### What the installer verifies
 
@@ -170,9 +170,11 @@ A development build, whose `version` shows a git description or `dev`, never dow
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
 | `tmux.resurrect`, `tmux.continuum` | exact | Only Resurrect is installed. |
 
-An exact pin converges up or down: apply installs that version whatever the box has. Claude Code and Codex are not pinned: their vendors' installers put the current release in the agent's home, and the CLIs [update themselves](../guides/upgrades.md#the-agent-clis).
+Only the [release check](../maintaining.md#release) reads `# pin-waiver:` comments. Each gives the `pin`, current or proposed `version` and `reason`. The `expires` date is inclusive in UTC and at most 30 days ahead. The optional `advisories` list holds the waived IDs or `[node]`.
 
-Checksums and key fingerprints come from the vendors. The source of the Caddy, mise and restic checksums: [tampered downloads](../security-model.md#tampered-downloads).
+Apply upgrades or downgrades to each exact pin. Claude Code and Codex install the current release in the agent's home and [update themselves](../guides/upgrades.md#the-agent-clis).
+
+Vendors publish the key fingerprints and [signed checksums](../security-model.md#tampered-downloads) for mise, Caddy and restic.
 
 ## Updates between applies
 

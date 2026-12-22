@@ -1,0 +1,26 @@
+[
+  {
+    "ghsa_id": "GHSA-m675-2p33-xv9g",
+    "vulnerabilities": [
+      {
+        "package": {
+          "name": "github.com/caddyserver/caddy/v2"
+        },
+        "patched_versions": "v2.11.3",
+        "vulnerable_version_range": ">= 2.7.0, <= 2.10.2"
+      }
+    ]
+  },
+  {
+    "ghsa_id": "GHSA-wwhq-w58m-w29c",
+    "vulnerabilities": [
+      {
+        "package": {
+          "name": "github.com/caddyserver/caddy/v2/modules/caddyhttp"
+        },
+        "patched_versions": "",
+        "vulnerable_version_range": "<=2.11.2"
+      }
+    ]
+  }
+]
