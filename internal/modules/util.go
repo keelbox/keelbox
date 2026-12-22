@@ -4,11 +4,14 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -41,6 +44,70 @@ func tempDir(ctx context.Context, e *engine.Env, user string) (string, func(), e
 	rm := system.C("rm", "-rf", "--", dir)
 	rm.User = user
 	return dir, func() { _, _ = e.X.Run(context.Background(), rm) }, nil
+}
+
+// rootTempDir is tempDir for root in /var/lib/keelbox, whose directories
+// only root can change, so root's file calls may read what is downloaded
+// there: CheckRootPath refuses /tmp, which every account can write.
+func rootTempDir(ctx context.Context, e *engine.Env) (string, func(), error) {
+	if err := e.X.MkdirAll(logbook.Dir, 0o755, "root", "root"); err != nil {
+		return "", func() {}, err
+	}
+	dir, err := system.Output(ctx, e.X, system.C("mktemp", "-d", logbook.Dir+"/"+installPrefix+"XXXXXXXX"))
+	if err != nil {
+		return "", func() {}, err
+	}
+	return dir, func() { _, _ = e.X.Run(context.Background(), system.C("rm", "-rf", "--", dir)) }, nil
+}
+
+// installPrefix names rootTempDir's directories in logbook.Dir.
+const installPrefix = "install."
+
+// staleDownloadsStep removes rootTempDir's directories that an apply which
+// was killed left behind. It comes first in apply, which holds the apply
+// lock for its whole run, and only apply's steps make such a directory, so
+// none it finds belongs to a run still going.
+func staleDownloadsStep() engine.Step {
+	stale := func(e *engine.Env) ([]string, error) {
+		names, err := e.X.ReadDir(logbook.Dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		var out []string
+		for _, n := range names {
+			if strings.HasPrefix(n, installPrefix) {
+				out = append(out, logbook.Dir+"/"+n)
+			}
+		}
+		return out, err
+	}
+	return engine.Step{
+		Name: "stale-downloads",
+		Check: func(_ context.Context, e *engine.Env) (engine.Status, error) {
+			dirs, err := stale(e)
+			if err != nil || len(dirs) == 0 {
+				return engine.Converged(), err
+			}
+			return engine.Pending("remove %s, left by an apply that was stopped", strings.Join(dirs, ", ")), nil
+		},
+		Apply: func(ctx context.Context, e *engine.Env) error {
+			dirs, err := stale(e)
+			if err != nil || len(dirs) == 0 {
+				return err
+			}
+			_, err = e.X.Run(ctx, system.C("rm", append([]string{"-rf", "--"}, dirs...)...))
+			return err
+		},
+	}
+}
+
+// installBinary puts the binary at src at dst, 0755 root:root, streamed
+// through root's CopyFile: a temporary file beside dst, flushed to the
+// disk, renamed into place and the directory flushed, so a power cut
+// leaves the old binary or the new one. install(1) wrote dst in place,
+// which could leave it empty.
+func installBinary(e *engine.Env, src, dst string) error {
+	return e.X.CopyFile(src, dst, 0o755, "root", "root")
 }
 
 // keyFingerprint returns the primary key fingerprint of an OpenPGP key file.

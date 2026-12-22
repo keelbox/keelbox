@@ -452,7 +452,7 @@ func miseBinaryStep() engine.Step {
 			if want == "" {
 				return fmt.Errorf("release %s has no mise checksum for %s", e.M.Release, e.Facts.Arch)
 			}
-			dir, cleanup, err := tempDir(ctx, e, "")
+			dir, cleanup, err := rootTempDir(ctx, e)
 			if err != nil {
 				return err
 			}
@@ -468,15 +468,10 @@ func miseBinaryStep() engine.Step {
 			if got := firstField(sum); got != want {
 				return fmt.Errorf("mise tarball checksum %s does not match the release manifest (%s); refusing to install", got, want)
 			}
-			for _, c := range []system.Cmd{
-				system.C("tar", "-xzf", tarball, "-C", dir),
-				system.C("install", "-m", "0755", "-o", "root", "-g", "root", dir+"/mise/bin/mise", miseBin),
-			} {
-				if _, err := e.X.Run(ctx, c); err != nil {
-					return err
-				}
+			if _, err := e.X.Run(ctx, system.C("tar", "--no-same-owner", "-xzf", tarball, "-C", dir)); err != nil {
+				return err
 			}
-			return nil
+			return installBinary(e, dir+"/mise/bin/mise", miseBin)
 		},
 	}
 }

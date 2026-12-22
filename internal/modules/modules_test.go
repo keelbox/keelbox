@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -271,8 +273,71 @@ func TestMiseChecksumMismatchRefused(t *testing.T) {
 	if err := miseBinaryStep().Apply(context.Background(), e); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("want checksum refusal, got %v", err)
 	}
-	if s.Ran("install -m 0755") {
+	if st, _ := s.Stat(miseBin); st.Exists {
 		t.Error("installed an unverified mise")
+	}
+}
+
+// mise, restic and Caddy are unpacked in a directory only root can change
+// and written to their paths by root's WriteFile, which flushes them to the
+// disk before the rename; install(1) wrote them in place. The download
+// directory is removed after.
+func TestDownloadedBinariesGoThroughWriteFile(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		step engine.Step
+		path string
+		want string
+	}{
+		{"mise", miseBinaryStep(), miseBin, "mise"},
+		{"restic", resticBinaryStep(), backup.ResticBin, "restic"},
+		{"caddy", caddyBinaryStep(), previews.CaddyBin, "caddy"},
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		if err := c.step.Apply(context.Background(), e); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		st, _ := s.Stat(c.path)
+		data, _ := s.ReadFile(c.path)
+		if !st.Exists || st.Mode != 0o755 || st.Owner != "root" || string(data) != c.want {
+			t.Errorf("%s at %s: %+v %q", c.name, c.path, st, data)
+		}
+		if s.Ran("install ") {
+			t.Errorf("%s: install(1) ran", c.name)
+		}
+		if !s.Ran("mktemp -d /var/lib/keelbox/install.XXXXXXXX") || !s.Ran("rm -rf -- /var/lib/keelbox/install.") {
+			t.Errorf("%s: not downloaded in /var/lib/keelbox, or not removed after", c.name)
+		}
+	}
+}
+
+// An apply that was killed leaves its download directory; the next one
+// removes it first, and leaves the rest of /var/lib/keelbox alone.
+func TestStaleDownloadsRemoved(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	step := staleDownloadsStep()
+	if st, err := step.Check(context.Background(), e); err != nil || !st.OK {
+		t.Fatalf("nothing left: %+v %v", st, err)
+	}
+	for _, p := range []string{"/var/lib/keelbox/install.a1b2c3d4/mise.tar.gz", "/var/lib/keelbox/install.e5f6a7b8/restic", "/var/lib/keelbox/logbook.jsonl"} {
+		if err := s.WriteFile(p, []byte("x"), 0o600, "root", "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := step.Check(context.Background(), e)
+	if err != nil || st.OK || !strings.Contains(st.Detail, "install.a1b2c3d4") || !strings.Contains(st.Detail, "install.e5f6a7b8") {
+		t.Fatalf("leftovers not found: %+v %v", st, err)
+	}
+	if err := step.Apply(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := step.Check(context.Background(), e); !st.OK {
+		t.Errorf("still there: %s", st.Detail)
+	}
+	if st, _ := s.Stat("/var/lib/keelbox/logbook.jsonl"); !st.Exists {
+		t.Error("removed the logbook")
 	}
 }
 
