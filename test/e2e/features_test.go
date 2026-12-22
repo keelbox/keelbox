@@ -592,6 +592,7 @@ func restoreChecks(t *testing.T, host string) {
 	t.Helper()
 	for _, mode := range []string{
 		"busy-manual", "busy-expire", "busy-start", "tmpdir",
+		"default-command", "exec-shell", "helper", "default-shell",
 		"normal", "other", "together", "slow", "race", "unit", "crash", "manual", "partial", "small", "timeout", "manual-timeout",
 		"killed", "empty", "unreadable", "only-empty", "only-unreadable", "invalid", "stop", "mark", "limit", "replaced", "sessionless", "held", "busy", "restart", "blocked", "inaccessible",
 	} {

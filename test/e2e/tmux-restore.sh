@@ -14,13 +14,24 @@ if [[ $mode == tmpdir ]]; then export TMUX_TMPDIR=$d; fi
 helper=$d/.config/tmux/keelbox-restore
 plugin=$d/.tmux/plugins/tmux-resurrect
 unit=kb-restore-${d##*/}.service
+# A new client can still reach a dying server after kill-server returns.
+stop_server() {
+    local pid
+    pid=$(tmux "$@" display -p '#{pid}') || return 1
+    tmux "$@" kill-server
+    for _ in {1..250}; do
+        if ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+        sleep .02
+    done
+    return 1
+}
 cleanup() {
     if [[ $mode == unit ]]; then systemctl --user stop "$unit" || true; fi
     chmod 700 "$d"
     if [[ -d $d/store ]]; then chmod 700 "$d/store"; fi
-    tmux -L t2 kill-server 2>/dev/null || true
-    tmux kill-server 2>/dev/null || true
-    tmux -S "$d/default" kill-server 2>/dev/null || true
+    stop_server -L t2 2>/dev/null || true
+    stop_server 2>/dev/null || true
+    stop_server -S "$d/default" 2>/dev/null || true
     rm -rf "$d"
 }
 trap cleanup EXIT
@@ -44,7 +55,7 @@ if [[ $mode == small ]]; then
 fi
 "$plugin/scripts/save.sh" quiet
 mv "$(readlink -f "$d/last")" "$d/original"
-tmux kill-server
+stop_server
 
 start() {
     tmux has-session 2>/dev/null || tmux new-session -d -s main || tmux has-session
@@ -134,10 +145,21 @@ run() {
             invalid|stop) echo '}' ;;
             partial|blocked|busy-manual) echo "set -g @resurrect-hook-post-restore-all 'tmux kill-session -t kb-restore'" ;;
             timeout) echo "set -g @resurrect-hook-pre-restore-all 'echo restore >> $d/attempts; sleep 60'" ;;
+            default-command) echo "set -g default-command '$order'" ;;
+            default-shell) echo "set -g default-shell $order" ;;
             small) echo 'set -g default-size 80x3' ;;
         esac
     } > "$d/.tmux.conf"
     case $mode in
+        exec-shell|helper)
+            echo '. ~/.bashrc' > "$d/.bash_profile"
+            if [[ $mode == exec-shell ]]; then
+                echo 'exec sh' > "$d/.bashrc"
+            else
+                rm -f "$d/%0.job"
+                # shellcheck disable=SC2016
+                echo 'sleep 301 & echo $! > "$HOME/$TMUX_PANE.job"' > "$d/.bashrc"
+            fi ;;
         only-empty) : > "$d/original" ;;
         only-unreadable) chmod 000 "$d/original" ;;
         empty|unreadable)
@@ -282,7 +304,7 @@ run() {
         restart)
             start
             attempted
-            tmux kill-server
+            stop_server
             : > "$d/attempts"
             start ;;
         inaccessible|blocked)
@@ -308,14 +330,14 @@ run() {
                 --setenv=HOME="$d" bwrap --dev-bind / / --bind "$private" /tmp -- \
                 env -u TMUX -u TMUX_TMPDIR tmux new-session -d -s main
             ready
-            tmux kill-server
+            stop_server
             systemctl --user is-active --quiet "$unit"
             : > "$d/attempts"
             attach ;;
         crash)
             start
             ready
-            tmux kill-server
+            stop_server
             : > "$d/attempts"
             attach ;;
         first) attach; sleep "$offset"; start ;;
@@ -356,7 +378,7 @@ run() {
                     # The second failure must survive the next save too.
                     newer=$d/keelbox-kept-$(readlink "$d/last")
                     sed -i "s/kill-session -t kb-restore/kill-session -t fresh/" "$d/.tmux.conf"
-                    tmux kill-server
+                    stop_server
                     start
                     ready
                     cmp "$d/original" "$d/keelbox-kept-original"
@@ -395,19 +417,41 @@ run() {
             fi ;;
     esac
     restored
+    case $mode in
+        default-command|default-shell|exec-shell|helper)
+            test "$(tmux display -p -t main '#{window_panes}')" = 1
+            case $mode in
+                exec-shell) test "$(tmux display -p -t main '#{pane_current_command}')" = sh ;;
+                helper) test "$(ps -p "$(cat "$d/%0.job")" -o comm=)" = sleep ;;
+            esac ;;
+    esac
     if [[ $mode == race || $mode == crash || $mode == unit ]]; then
         tmux list-clients -F '#{client_tty}' | grep -q /dev/
     fi
     count 0
 }
+twice() {
+    run "$1" 0
+    stop_server
+    run "$1" 0
+    stop_server
+}
 if [[ $mode == race ]]; then
     for order in first second; do
         for offset in .03 .06 .1 .3; do
             run "$order" "$offset"
-            tmux kill-server
+            stop_server
             wait
         done
     done
+elif [[ $mode == default-command ]]; then
+    for command in "$SHELL" "exec bash" "bash -l"; do twice "$command"; done
+elif [[ $mode == default-shell ]]; then
+    for shell in bash fish zsh; do
+        if path=$(command -v "$shell"); then twice "$path"; fi
+    done
+elif [[ $mode == exec-shell || $mode == helper ]]; then
+    twice "$mode"
 else
     run "$mode" 0
 fi

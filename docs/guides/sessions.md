@@ -58,7 +58,7 @@ Only the default tmux server [saves sessions](../reference/config.md#sessions) e
 
 After an [orderly reboot](../reference/config.md#auto_reboot), Claude Code and Codex can reopen conversations for 20 minutes after startup. After that or a crash, run `claude --continue` or `codex resume`.
 
-If a restore fails or exceeds 15 seconds, keelbox keeps a copy before saving again. The five newest copies stay beside Resurrect's `last`. Press `Ctrl-b Ctrl-r` to retry the newest or run `~/.config/tmux/keelbox-restore drop` as the agent to discard all copies. A retry leaves a busy pane alone and restores the other sessions. The copy stays if that pane occupies a saved address. If saves pause, run `keelbox doctor acme`.
+If a restore fails or exceeds 15 seconds, keelbox keeps a copy before saving again. The five newest copies stay beside Resurrect's `last`. Press `Ctrl-b Ctrl-r` to retry the newest or run `~/.config/tmux/keelbox-restore drop` as the agent to discard all copies. A retry leaves busy panes alone and restores other sessions. A copy kept for a busy pane stays until a retry succeeds or you discard it. If saves pause, run `keelbox doctor acme`.
 
 ## Your own tmux settings
 

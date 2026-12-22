@@ -168,39 +168,70 @@ idle() {
     children=$(cat "/proc/$pid/task/$pid/children") && [[ -z $children ]]
 }
 
-# Check after the pre-restore hook and again after the split. A new
-# shell may still be running its profile when the start hook fires.
-replace_idle() {
-    local pane tries=1 check option
-    [[ $initial != *$'\n'* ]] || return 1
-    pane=$(tmux display -p -t "$1:$2.$4" '#{pane_id}') || return 1
-    [[ -n $pane && $initial == *":$pane:"* ]] || return 1
-    # A retry may now see several sessions. This pane still does not
-    # prove the saved address came back.
-    tmux set -p -t "$pane" @keelbox-skipped "${initial##*:}" || return 1
-    option=$(tmux show -gqv @resurrect-never-overwrite) || return 1
-    [[ -z $option ]] || return 1
-    if [[ $action == start ]]; then tries=100; fi
-    until idle "$pane"; do
+wait_idle() {
+    local tries=$2
+    until idle "$1"; do
         (( --tries )) || return 1
         sleep .05
     done
-    new_pane "$@"
-    idle "$pane" || return 1
-    # Check the identity and foreground command in tmux's command queue.
+}
+
+# Check after the pre-restore hook and again after the split. A new
+# shell may still be running its profile when the start hook fires.
+replace_idle() {
+    local pane tries=1 check option start default new
+    [[ $initial != *$'\n'* ]] || return 1
+    pane=$(tmux display -p -t "$1:$2.$4" '#{pane_id}') || return 1
+    [[ -n $pane && $initial == *":$pane:"* ]] || return 1
+    start=$(tmux display -p -t "$pane" '#{pane_start_command}') || return 1
+    default=$(tmux display -p -t "$pane" '#{default-command}') || return 1
+    # Keeping tmux's own startup pane costs only the saved directory.
+    # An explicit command or a busy pane on retry still blocks verification.
+    if [[ $action != start || ( -n $start && $start != "$default" && $start != \"$default\" ) ]]; then
+        tmux set -p -t "$pane" @keelbox-skipped "${initial##*:}" || return 1
+    fi
+    [[ -z $start ]] || return 1
+    option=$(tmux show -gqv @resurrect-never-overwrite) || return 1
+    [[ -z $option ]] || return 1
+    if [[ $action == start ]]; then tries=100; fi
+    wait_idle "$pane" "$tries" || return 1
+
+    # Split without starting a process. If the resize wakes the shell,
+    # we can discard the empty split without killing a new shell's jobs.
+    new=$(tmux split-window -dIP -F '#{pane_id}' -t "$pane" -c "${3/#\~/$HOME}" </dev/null) || return 1
     check="#{==:#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{pane_start_command}:#{window_panes},$initial:#{b:default-shell}::2}"
-    [[ $(tmux if -F -t "$pane" "$check" "kill-pane -t $pane ; display -p replaced") == replaced ]]
+    if ! wait_idle "$pane" 20 || [[ $(tmux if -F -t "$pane" "$check" "kill-pane -t $pane ; display -p replaced") != replaced ]]; then
+        tmux if -F -t "$new" '#{==:#{pane_pid},0}' "kill-pane -t $new"
+        return 1
+    fi
+    if is_restoring_pane_contents && pane_contents_file_exists "$1:$2.$4"; then
+        tmux respawn-pane -t "$new" "$(pane_creation_command "$1" "$2" "$4")"
+    else
+        tmux respawn-pane -t "$new"
+    fi
 }
 
 # Override the pinned script in this process alone. Its scratch restore
 # also kills session 0 when absent from the save, so skip that clean-up.
 cd "$scripts"
+# Check both insertion points before running any of the patched script.
+# shellcheck disable=SC2016
+patched=$(awk '
+    /^[[:space:]]*register_existing_pane "\$session_name" "\$window_number" "\$pane_index"$/ {
+        panes++
+        printf "replace_idle \"$session_name\" \"$window_number\" \"$dir\" \"$pane_index\" || "
+    }
+    /^main$/ {
+        mains++
+        print "last_resurrect_file() { echo \"$layout\"; }"
+        print "never_ever_overwrite() { true; }"
+    }
+    { print }
+    END { exit panes != 1 || mains != 1 || $0 != "main" }' restore.sh)
 {
     declare -p initial action
-    declare -f idle replace_idle
-    # shellcheck disable=SC2016
-    sed '/^main$/i last_resurrect_file() { echo "$layout"; }\nnever_ever_overwrite() { true; }
-        s/^[[:space:]]*register_existing_pane "/replace_idle "$session_name" "$window_number" "$dir" "$pane_index" || register_existing_pane "/' restore.sh
+    declare -f idle wait_idle replace_idle
+    echo "$patched"
 } | layout="$last" bash
 # Resurrect can return success even when a pane failed to open.
 tmux list-panes -a -f '#{!=:#{pane_pid},#{@keelbox-skipped}}' -F '#{session_name}:#{window_index}.#{pane_index}' |
