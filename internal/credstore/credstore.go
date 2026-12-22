@@ -20,6 +20,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/keelbox/keelbox/internal/durable"
 )
 
 // Service is the name every keelbox entry is stored under.
@@ -350,8 +352,8 @@ func (f *File) Get(_ context.Context, key string) (string, error) {
 	return s, nil
 }
 
-// Set implements Store: written to a temporary file created mode 600, then
-// renamed into place.
+// Set implements Store: written to a temporary file created mode 600,
+// flushed to the disk, then renamed into place.
 func (f *File) Set(_ context.Context, key, secret string) error {
 	if err := os.MkdirAll(f.Dir, 0o700); err != nil {
 		return err
@@ -359,19 +361,7 @@ func (f *File) Set(_ context.Context, key, secret string) error {
 	if err := os.Chmod(f.Dir, 0o700); err != nil { //nolint:gosec // G302: a directory, owner-only
 		return err
 	}
-	tmp, err := os.CreateTemp(f.Dir, "."+key+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(secret + "\n"); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), f.path(key))
+	return durable.WriteFile(f.path(key), []byte(secret+"\n"), 0o600)
 }
 
 // Delete implements Store.

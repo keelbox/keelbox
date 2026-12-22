@@ -6,7 +6,8 @@
 # get.keelbox.dev plus the GitHub release, then the installer runs with
 # /bin/sh --test (which honours the local URLs and test keys): fresh install
 # with completion, rerun, the PATH line per shell (and adding it, on a
-# terminal), --prefix, up after installing, pinned version, wget instead of curl, and each check refusing what
+# terminal), --prefix, up after installing, pinned version, INT and TERM
+# during a flush, wget instead of curl, and each check refusing what
 # it should: the test overrides without --test, tampered binary, SHA256SUMS
 # not signed by a trusted key, index and SHA256SUMS disagreeing, an unknown
 # release host, no tool to check the signature, a wget redirect off HTTPS. The snapshot is signed with a throwaway
@@ -130,6 +131,33 @@ grep -q "keelbox up \[box\]: set up a box" "${work}/out" || fail "up --help not 
 step "pinned version, custom dir"
 /bin/sh get/install.sh --test --version "${version#v}" --dir "${bin}"
 "${bin}/keelbox" version | grep -q "^keelbox ${version} " || fail "wrong version installed"
+
+step "a signal during the flush's wait stops the install and cleans up"
+# A sync that hangs keeps the installer waiting on its first flush.
+mkdir -p "${work}/slowsync"
+printf '#!/bin/sh\nsleep 30\n' >"${work}/slowsync/sync"
+chmod +x "${work}/slowsync/sync"
+for sig in INT TERM; do
+  d="${work}/stopped-${sig}" t="${work}/tmp-${sig}"
+  mkdir -p "${t}"
+  # Job control: a background job of a script otherwise starts with
+  # SIGINT ignored, and a shell cannot trap what it started ignoring.
+  set -m
+  PATH="${work}/slowsync:${PATH}" TMPDIR="${t}" /bin/sh get/install.sh --test --dir "${d}" >"${work}/out" 2>&1 &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do grep -q "Waiting for the disk" "${work}/out" && break; sleep 0.1; done
+  grep -q "Waiting for the disk" "${work}/out" || fail "${sig}: no wait line: $(cat "${work}/out")"
+  kill -"${sig}" "${pid}"
+  rc=0
+  wait "${pid}" || rc=$?
+  case "${sig}" in INT) want=130 ;; TERM) want=143 ;; esac
+  [[ "${rc}" == "${want}" ]] || fail "${sig}: exit ${rc}, want ${want}"
+  if grep -q "Installed to" "${work}/out"; then fail "${sig}: the install carried on"; fi
+  [[ ! -e "${d}/.keelbox.new" && ! -e "${d}/keelbox" ]] || fail "${sig}: left $(ls -A "${d}")"
+  [[ -z "$(ls -A "${t}")" ]] || fail "${sig}: left $(ls -A "${t}") in TMPDIR"
+  echo "${sig}: exit ${rc}, nothing left"
+done
 
 step "without --test the overrides are refused"
 # no_test WANT [ENV...]: the installer, run without --test, must fail with WANT.

@@ -2,12 +2,16 @@ package modules
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -271,8 +275,101 @@ func TestMiseChecksumMismatchRefused(t *testing.T) {
 	if err := miseBinaryStep().Apply(context.Background(), e); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("want checksum refusal, got %v", err)
 	}
-	if s.Ran("install -m 0755") {
+	if st, _ := s.Stat(miseBin); st.Exists {
 		t.Error("installed an unverified mise")
+	}
+}
+
+// mise, restic and Caddy are unpacked in a directory only root can change
+// and streamed to their paths by root's CopyFile, which flushes them to the
+// disk before the rename; install(1) wrote them in place. The download
+// directory is removed after.
+func TestDownloadedBinariesGoThroughCopyFile(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		step engine.Step
+		path string
+		want string
+	}{
+		{"mise", miseBinaryStep(), miseBin, "mise"},
+		{"restic", resticBinaryStep(), backup.ResticBin, "restic"},
+		{"caddy", caddyBinaryStep(), previews.CaddyBin, "caddy"},
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		if err := c.step.Apply(context.Background(), e); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		st, _ := s.Stat(c.path)
+		data, _ := s.ReadFile(c.path)
+		if !st.Exists || st.Mode != 0o755 || st.Owner != "root" || string(data) != c.want {
+			t.Errorf("%s at %s: %+v %q", c.name, c.path, st, data)
+		}
+		if s.Ran("install ") {
+			t.Errorf("%s: install(1) ran", c.name)
+		}
+		if !s.Ran("mktemp -d /var/lib/keelbox/install.XXXXXXXX") || !s.Ran("rm -rf -- /var/lib/keelbox/install.") {
+			t.Errorf("%s: not downloaded in /var/lib/keelbox, or not removed after", c.name)
+		}
+	}
+}
+
+// An apply that was killed leaves its download directory and CopyFile's
+// temporary files beside the tools; the next one removes them first, and
+// leaves everything else alone.
+func TestStaleDownloadsRemoved(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	step := staleDownloadsStep()
+	if !step.Soft {
+		t.Error("a failed removal would stop the steps after it")
+	}
+	if st, err := step.Check(context.Background(), e); err != nil || !st.OK {
+		t.Fatalf("nothing left: %+v %v", st, err)
+	}
+	stale := []string{"/var/lib/keelbox/install.a1b2c3d4", "/var/lib/keelbox/install.e5f6a7b8"}
+	for _, bin := range []string{miseBin, backup.ResticBin, previews.CaddyBin} {
+		stale = append(stale, path.Dir(bin)+"/"+durable.TempPrefix(bin)+"123")
+	}
+	kept := []string{"/var/lib/keelbox/logbook.jsonl", "/usr/local/bin/.other.new-123", miseBin}
+	for _, p := range append(append([]string{}, stale...), kept...) {
+		if strings.Contains(p, "/install.") {
+			p += "/download"
+		}
+		if err := s.WriteFile(p, []byte("x"), 0o600, "root", "root"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := step.Check(context.Background(), e)
+	for _, p := range stale {
+		if err != nil || st.OK || !strings.Contains(st.Detail, p) {
+			t.Fatalf("%s not found: %+v %v", p, st, err)
+		}
+	}
+	if err := step.Apply(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := step.Check(context.Background(), e); !st.OK {
+		t.Errorf("still there: %s", st.Detail)
+	}
+	for _, p := range kept {
+		if st, _ := s.Stat(p); !st.Exists {
+			t.Errorf("removed %s", p)
+		}
+	}
+}
+
+// The stale step runs before any step that downloads, so what it removes
+// was left by an earlier apply.
+func TestStaleDownloadsStepComesFirst(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	mods := All()
+	if mods[0].Name() != (Host{}).Name() {
+		t.Fatalf("first module is %s", mods[0].Name())
+	}
+	if steps := mods[0].Steps(e); steps[0].Name != "stale-downloads" {
+		t.Errorf("first step is %s", steps[0].Name)
 	}
 }
 

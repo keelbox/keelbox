@@ -4,11 +4,18 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/logbook"
+	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -41,6 +48,84 @@ func tempDir(ctx context.Context, e *engine.Env, user string) (string, func(), e
 	rm := system.C("rm", "-rf", "--", dir)
 	rm.User = user
 	return dir, func() { _, _ = e.X.Run(context.Background(), rm) }, nil
+}
+
+// rootTempDir is tempDir for root in /var/lib/keelbox, whose directories
+// only root can change, so root's file calls may read what is downloaded
+// there: CheckRootPath refuses /tmp, which every account can write.
+func rootTempDir(ctx context.Context, e *engine.Env) (string, func(), error) {
+	if err := e.X.MkdirAll(logbook.Dir, 0o755, "root", "root"); err != nil {
+		return "", func() {}, err
+	}
+	dir, err := system.Output(ctx, e.X, system.C("mktemp", "-d", logbook.Dir+"/"+installPrefix+"XXXXXXXX"))
+	if err != nil {
+		return "", func() {}, err
+	}
+	return dir, func() { _, _ = e.X.Run(context.Background(), system.C("rm", "-rf", "--", dir)) }, nil
+}
+
+// installPrefix names rootTempDir's directories in logbook.Dir.
+const installPrefix = "install."
+
+// staleDownloadsStep removes what an apply that was stopped leaves of the
+// downloaded tools: rootTempDir's directories, and CopyFile's temporary
+// file beside each tool (mise is about 217 MB). It comes first in apply,
+// which holds the apply lock for its whole run, and only apply's steps make
+// these, so none it removes belongs to a run still going. Soft: a failed
+// removal does not stop the steps after it.
+func staleDownloadsStep() engine.Step {
+	stale := func(e *engine.Env) ([]string, error) {
+		var out []string
+		add := func(dir, prefix string) error {
+			names, err := e.X.ReadDir(dir)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			for _, n := range names {
+				if strings.HasPrefix(n, prefix) {
+					out = append(out, dir+"/"+n)
+				}
+			}
+			return err
+		}
+		if err := add(logbook.Dir, installPrefix); err != nil {
+			return nil, err
+		}
+		for _, bin := range []string{miseBin, backup.ResticBin, previews.CaddyBin} {
+			if err := add(path.Dir(bin), durable.TempPrefix(bin)); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+	return engine.Step{
+		Name: "stale-downloads",
+		Soft: true,
+		Check: func(_ context.Context, e *engine.Env) (engine.Status, error) {
+			left, err := stale(e)
+			if err != nil || len(left) == 0 {
+				return engine.Converged(), err
+			}
+			return engine.Pending("remove %s: keelbox's downloads, left by an apply that stopped, or in use by one running now", strings.Join(left, ", ")), nil
+		},
+		Apply: func(ctx context.Context, e *engine.Env) error {
+			left, err := stale(e)
+			if err != nil || len(left) == 0 {
+				return err
+			}
+			_, err = e.X.Run(ctx, system.C("rm", append([]string{"-rf", "--"}, left...)...))
+			return err
+		},
+	}
+}
+
+// installBinary puts the binary at src at dst, 0755 root:root, streamed
+// through root's CopyFile: a temporary file beside dst, flushed to the
+// disk, renamed into place and the directory flushed, so a power cut
+// leaves the old binary or the new one. install(1) wrote dst in place,
+// which could leave it empty.
+func installBinary(e *engine.Env, src, dst string) error {
+	return e.X.CopyFile(src, dst, 0o755, "root", "root")
 }
 
 // keyFingerprint returns the primary key fingerprint of an OpenPGP key file.
@@ -77,7 +162,7 @@ func aptKeyStep(name, url, dest, fingerprint string) engine.Step {
 			return engine.Converged(), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			dir, cleanup, err := tempDir(ctx, e, "")
+			dir, cleanup, err := rootTempDir(ctx, e)
 			if err != nil {
 				return err
 			}
@@ -93,7 +178,12 @@ func aptKeyStep(name, url, dest, fingerprint string) engine.Step {
 			if fpr != fingerprint {
 				return fmt.Errorf("signing key from %s has fingerprint %s, expected %s; refusing to trust it", url, fpr, fingerprint)
 			}
-			if _, err := e.X.Run(ctx, system.C("install", "-D", "-m", "0644", tmp, dest)); err != nil {
+			// Through CopyFile, flushed before the rename: an empty key
+			// would fail every apt update, unattended upgrades included.
+			if err := e.X.MkdirAll(path.Dir(dest), 0o755, "root", "root"); err != nil {
+				return err
+			}
+			if err := e.X.CopyFile(tmp, dest, 0o644, "root", "root"); err != nil {
 				return err
 			}
 			e.AptStale = true

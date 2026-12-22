@@ -77,6 +77,7 @@ fs.inotify.max_user_instances = 1024
 func (h Host) Steps(e *engine.Env) []engine.Step {
 	c := e.Cfg
 	steps := []engine.Step{
+		staleDownloadsStep(),
 		engine.PackagesStep("packages", func(e *engine.Env) []string {
 			return append(append([]string(nil), BasePackages...), e.Cfg.Host.Packages...)
 		}),

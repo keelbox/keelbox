@@ -15,11 +15,14 @@ import (
 // unmatched commands fail with exit 1, which most checks read as "not yet
 // converged". Files and users live in maps.
 type Fake struct {
-	mu       sync.Mutex
-	Files    map[string]*FakeFile
-	Users    map[string]User
-	Calls    []Cmd
-	handlers []fakeHandler
+	mu    sync.Mutex
+	Files map[string]*FakeFile
+	Users map[string]User
+	Calls []Cmd
+	// UserWrites lists the paths written through UserFS, in order: the
+	// writes Real does not flush to the disk.
+	UserWrites []string
+	handlers   []fakeHandler
 }
 
 // FakeFile is one in-memory file, directory or symlink.
@@ -234,6 +237,23 @@ func (f *Fake) WriteFile(p string, data []byte, mode fs.FileMode, owner, group s
 	owner, group = defaults(owner, group)
 	f.Files[r] = &FakeFile{Data: append([]byte(nil), data...), Mode: mode, Owner: owner, Group: group}
 	return nil
+}
+
+func (f *Fake) CopyFile(src, dst string, mode fs.FileMode, owner, group string) error {
+	f.mu.Lock()
+	r, err := f.asRoot(src, false)
+	var ff *FakeFile
+	if err == nil {
+		ff = f.Files[r]
+	}
+	f.mu.Unlock()
+	switch {
+	case err != nil:
+		return err
+	case ff == nil || ff.Dir || ff.Target != "":
+		return fmt.Errorf("copy %s: not a regular file", src)
+	}
+	return f.WriteFile(dst, ff.Data, mode, owner, group)
 }
 
 func (f *Fake) AppendFile(p string, data []byte, mode fs.FileMode, owner, group string) error {
@@ -451,6 +471,7 @@ func (u *fakeUserFS) WriteFile(p string, data []byte, mode fs.FileMode, owner, g
 	}
 	u.mkdirParents(r)
 	u.f.Files[r] = &FakeFile{Data: append([]byte(nil), data...), Mode: mode, Owner: u.user, Group: group}
+	u.f.UserWrites = append(u.f.UserWrites, r)
 	return nil
 }
 

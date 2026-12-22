@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -571,10 +572,15 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "chown", "sync", "mkswap", "sysctl", "visudo":
 		return res("")
 	case "rm":
-		p := a[len(a)-1]
-		for k := range s.Files {
-			if k == p || strings.HasPrefix(k, p+"/") {
-				delete(s.Files, k)
+		paths := a[len(a)-1:]
+		if i := slices.Index(a, "--"); i >= 0 {
+			paths = a[i+1:]
+		}
+		for _, p := range paths {
+			for k := range s.Files {
+				if k == p || strings.HasPrefix(k, p+"/") {
+					delete(s.Files, k)
+				}
 			}
 		}
 		return res("")
@@ -833,6 +839,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "mktemp":
 		s.tmpN++
 		d := fmt.Sprintf("/tmp/keelbox.%d", s.tmpN)
+		if tmpl := a[len(a)-1]; strings.HasSuffix(tmpl, "XXXXXXXX") {
+			d = strings.TrimSuffix(tmpl, "XXXXXXXX") + strconv.Itoa(s.tmpN)
+		}
 		return res(d + "\n")
 	case "curl":
 		if strings.Contains(strings.Join(a, " "), "--unix-socket") {
@@ -882,11 +891,15 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "sha512sum":
 		return res(s.m.Caddy.SHA512["amd64"] + "  " + arg(0) + "\n")
 	case "tar":
-		if arg(4) == "caddy" {
-			s.AddFile(arg(3)+"/caddy", "caddy", 0o755)
+		// mise and Caddy: tar --no-same-owner -xzf TARBALL -C DIR [caddy]
+		if arg(0) != "--no-same-owner" {
+			return failed(c)
+		}
+		if arg(5) == "caddy" {
+			s.AddFile(arg(4)+"/caddy", "caddy", 0o755)
 			return res("")
 		}
-		s.AddFile(arg(3)+"/mise/bin/mise", "mise", 0o755)
+		s.AddFile(arg(4)+"/mise/bin/mise", "mise", 0o755)
 		return res("")
 	case "bunzip2":
 		s.AddFile(strings.TrimSuffix(arg(0), ".bz2"), "restic", 0o644)

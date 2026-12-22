@@ -27,6 +27,7 @@ internal/selfupdate    keelbox self-update
 internal/agentlimits   what the agent account uses, against its limits
 internal/backup        restic against S3-compatible storage
 internal/credstore     provider tokens in the OS credential store (Keychain, Secret Service)
+internal/durable       file replacement that survives a power cut: written, flushed, renamed, the directory flushed
 internal/doctorrun     scheduled doctor, what keelbox-doctor.timer starts
 internal/notify        notification channels and their senders
 internal/plain         text from outside keelbox, sanitised for printing
@@ -124,6 +125,8 @@ type FS interface {
 ```
 
 `system.Real` is the machine. `system.Fake` is in memory: commands are answered by handlers matched on their rendered string; files, symlinks, owners and permissions live in maps. `system.C("apt-get", ...)` runs as root; `system.As("agent", "mise", ...)` runs as a user with a login-like environment.
+
+`system.Real.WriteFile` and `CopyFile` replace a file through [`internal/durable`](../../internal/durable/durable.go): a temporary file beside it, flushed to the disk, renamed into place, then the directory flushed, so a power cut leaves the old file or the new one ([ADR 0109](../adr/0109-durable-writes.md)). `UserFS` writes are not flushed: a flush there waits on whatever the agent is writing, and a file lost from a home is drift that doctor names and the next apply puts back (`TestAccountFilesLostToAPowerCutAreRepaired`). A step that installs a downloaded binary unpacks it in `rootTempDir` and streams it into place with `installBinary`, never `install(1)`. Code outside the modules that replaces a file keelbox relies on and does not put back by itself (a binary, a credential, `~/.ssh/config`) calls `durable.WriteFile` or `durable.Rename`; caches such as the update check's need not. Do not flush with `sync(1)`: some versions flush the whole machine.
 
 ### Files are touched as their owner
 

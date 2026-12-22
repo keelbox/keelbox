@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -105,26 +106,11 @@ func addPackagesToConfig(path string, pkgs []string) error {
 // where this process may, the owner of fi, syncs it and renames it over
 // path, so a crash leaves the old file or the new one.
 func replaceFile(path string, data []byte, fi os.FileInfo) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	err = tmp.Chmod(fi.Mode().Perm())
-	if err == nil {
+	return durable.Write(path, fi.Mode().Perm(), func(tmp *os.File) error {
 		keepOwner(tmp, fi)
-		_, err = tmp.Write(data)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+		_, err := tmp.Write(data)
 		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	})
 }
 
 var (

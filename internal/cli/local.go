@@ -15,6 +15,7 @@ import (
 	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/doctorrun"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/logbook"
@@ -233,23 +234,12 @@ func rollback(ctx context.Context, box string, removeKeys bool, stdout, stderr i
 }
 
 // replaceExecutable puts data at path by writing a sibling file and renaming
-// it over path. Writing path in place fails with "text file busy" while it
-// is running, which it is when rollback is started from a laptop: the
-// uploaded keelbox runs from the stage it then replaces.
+// it over path, flushed to the disk first. Writing path in place fails with
+// "text file busy" while it is running, which it is when rollback is
+// started from a laptop: the uploaded keelbox runs from the stage it then
+// replaces.
 func replaceExecutable(path string, data []byte) error {
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil { //nolint:gosec // G306: an executable
-		return err
-	}
-	if err := os.Chmod(tmp, 0o755); err != nil { //nolint:gosec // G302: an executable
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return durable.WriteFile(path, data, 0o755)
 }
 
 // releaseGuard refuses to apply a release older than the box's last

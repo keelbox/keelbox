@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 )
@@ -112,11 +113,7 @@ func writeSSHConfig() (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return false, err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, text, 0o600); err != nil {
-		return false, err
-	}
-	return true, os.Rename(tmp, p)
+	return true, durable.WriteFile(p, text, 0o600)
 }
 
 // refreshSSHConfig writes the file again after cmd, when the user has one.
@@ -192,12 +189,7 @@ func cmdSSHConfig(o options, p *prompt.Prompter, stdout, stderr io.Writer) int {
 	if len(old) > 0 {
 		text += "\n" + string(old)
 	}
-	tmp := user + ".keelbox-tmp"
-	if err := os.WriteFile(tmp, []byte(text), mode); err != nil { //nolint:gosec // G703: ~/.ssh/config, a fixed path
-		fail(stderr, err)
-		return 1
-	}
-	if err := os.Rename(tmp, user); err != nil {
+	if err := durable.WriteFile(user, []byte(text), mode); err != nil {
 		fail(stderr, err)
 		return 1
 	}

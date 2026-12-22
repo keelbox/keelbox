@@ -18,6 +18,8 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/var/lib/keelbox/keelbox.previous` | 0755 root | The keelbox it replaced, for `keelbox rollback`. |
 | `/var/lib/keelbox/logbook.jsonl` | 0644 root | The [logbook](#logbook). |
 | `/var/lib/keelbox/stage/keelbox` | 0755 root, dir 0700 | The binary uploaded for the current or last remote command (`/run` is `noexec`). |
+| `/var/lib/keelbox/install.XXXXXXXX/` | dir 0700 root | While apply installs mise, restic, Caddy or an apt signing key: the download, checked against the release manifest, then removed. One left by an apply that was stopped is removed when the next starts. |
+| `/usr/local/bin/.mise.new-*`, `/usr/local/bin/.restic.new-*`, `/usr/local/bin/.caddy.new-*` | file 0755 root | While apply installs that tool: the copy being written, renamed over the tool once it is on the disk. One left by an apply that was stopped is removed when the next starts. |
 | `/var/lib/keelbox/stage/rollback.yaml` | 0600 root | The config a rollback applies when the SSH keys of the one applied before are not those on the box: that config with the box's keys. Kept until the next rollback. |
 | `/etc/keelbox/keelbox.yaml` | 0600 root | The applied config, keys inlined, provider `local`. Commands on the box read it when no config is named. |
 | `/etc/keelbox/ssh-keys.yaml` | 0600 root | The SSH keys applies put on the admin and the agent, and the sha256 of the config copy it saw. apply stops before taking one off unless given `--remove-keys`. |
