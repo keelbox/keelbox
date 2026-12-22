@@ -232,7 +232,11 @@ func (r *Real) Run(ctx context.Context, c Cmd) (Result, error) {
 }
 
 // guard refuses root file operations on paths another account could redirect.
-func (r *Real) guard(p string) error { return CheckRootPath(p, lstat) }
+func (r *Real) guard(p string) error { return CheckRootPath(p, guardStat) }
+
+// guardStat is the lstat guard walks the path with. Tests that write in a
+// temporary directory, which is not root's, replace it.
+var guardStat = lstat
 
 func (r *Real) ReadFile(path string) ([]byte, error) {
 	if err := r.guard(path); err != nil {

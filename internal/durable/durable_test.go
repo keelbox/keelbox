@@ -3,6 +3,7 @@ package durable
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,12 +102,16 @@ func TestWriteFailureKeepsTheOldFile(t *testing.T) {
 // WriteFile makes a file that was not there, with the mode asked for
 // whatever the umask.
 func TestWriteFileNewFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "secret")
-	if err := WriteFile(path, []byte("s\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("%v %v", fi, err)
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	for name, mode := range map[string]fs.FileMode{"secret": 0o600, "binary": 0o755} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := WriteFile(path, []byte("s\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("%s under umask 077: %v %v", name, fi, err)
+		}
 	}
 	if err := WriteFile(filepath.Join(t.TempDir(), "missing", "f"), nil, 0o600); err == nil {
 		t.Error("a missing directory: no error")

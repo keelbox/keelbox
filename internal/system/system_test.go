@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -210,5 +211,53 @@ func TestRealAppendFileRefusesAUsersDirectory(t *testing.T) {
 	}
 	if _, err := (&Real{}).ReadDir(dir); !errors.As(err, &u) {
 		t.Errorf("ReadDir of a user's dir: %v", err)
+	}
+}
+
+// CopyFile streams a regular file into place with the mode it is given, and
+// refuses a symlink or anything else that is not a regular file.
+func TestRealCopyFile(t *testing.T) {
+	saved := guardStat
+	t.Cleanup(func() { guardStat = saved })
+	guardStat = func(p string) (FileInfo, error) {
+		st, err := lstat(p)
+		if st.IsDir {
+			st.Owner, st.Mode = "root", st.Mode&^0o022
+		}
+		return st, err
+	}
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "bin", "tool")
+	if err := os.WriteFile(src, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Real{}
+	if err := r.CopyFile(src, dst, 0o755, me.Username, g.Name); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "binary" {
+		t.Errorf("copied %q %v", data, err)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("mode %v %v", fi, err)
+	}
+	for _, bad := range []string{filepath.Join(dir, "link"), dir, "/dev/null"} {
+		if err := r.CopyFile(bad, filepath.Join(dir, "bin", "other"), 0o755, me.Username, g.Name); err == nil {
+			t.Errorf("copied from %s", bad)
+		}
+	}
+	if names, _ := os.ReadDir(filepath.Join(dir, "bin")); len(names) != 1 {
+		t.Errorf("left beside the target: %v", names)
 	}
 }
