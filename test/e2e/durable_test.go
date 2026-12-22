@@ -36,9 +36,11 @@ import (
 //     served on the box's loopback (make snapshot), into a new directory
 //     each round; the cut comes once it prints "Installed to".
 //
-// A third subtest, account files, empties or removes files apply wrote in
-// the agent's home, which are not flushed, and checks that doctor names
-// them and apply puts them back.
+// Two more subtests: admin keys cuts the power once apply has rewritten
+// the admin's authorized_keys and checks the new key is there; account
+// files empties or removes files apply wrote in the agent's home, which
+// are not flushed, and checks that doctor names them and apply puts them
+// back.
 //
 // After the restart the binary must be there with its checksum. Ubuntu's
 // cloud image mounts / with commit=30, so ext4 may hold a rename that was
@@ -97,6 +99,40 @@ func TestDurableInstall(t *testing.T) {
 		logf(t, "PASS %s empty: named by doctor, keelbox's blocks put back by apply", bashrc)
 	})
 
+	// The admin's authorized_keys, written as the admin, is flushed after
+	// the write: lost, it would stop the SSH login apply needs. A second
+	// key in the config makes apply rewrite it; the cut follows that step.
+	t.Run("admin keys", func(t *testing.T) {
+		extra := filepath.Join(workDir, "durable-e2e-extra")
+		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "durable-e2e-extra", "-f", extra).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen: %v\n%s", err, out)
+		}
+		pub, err := os.ReadFile(extra + ".pub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		one := "ssh_authorized_key_files: [" + keyPath + ".pub]"
+		if !strings.Contains(string(y), one) {
+			t.Fatalf("%s has no %q", cfg, one)
+		}
+		// The first is the admin's; the agent's stays as it is.
+		y = []byte(strings.Replace(string(y), one, "ssh_authorized_key_files: ["+keyPath+".pub, "+extra+".pub]", 1))
+		if err := os.WriteFile(cfg, y, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cutAfter(t, box, host, exec.Command(keelbox, "apply", cfg), nil, afterStep(t, box, host, "admin-ssh-keys"))
+		got := lxc(t, "exec", box, "--", "cat", "/home/admin/.ssh/authorized_keys")
+		if key := strings.Fields(string(pub))[1]; !strings.Contains(got, key) {
+			t.Errorf("/home/admin/.ssh/authorized_keys lacks the new key after a power cut:\n%s", got)
+		} else {
+			logf(t, "PASS /home/admin/.ssh/authorized_keys holds the new key after a power cut")
+		}
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		failed := 0
 		for r := 1; r <= rounds; r++ {
@@ -106,13 +142,7 @@ func TestDurableInstall(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("build: %v %s", err, out)
 			}
-			before := strings.TrimSpace(must(t, host, "admin", "cat /var/lib/keelbox/runs/current"))
-			watch := func(ctx context.Context) error {
-				return exec.CommandContext(ctx, "lxc", "exec", box, "--", "sh", "-c",
-					`until c=$(cat /var/lib/keelbox/runs/current 2>/dev/null) && [ "$c" != "$1" ] && awk -v m='"step":"keelbox-binary","word":"change"' 'f { n = 1; exit } index($0, m) { f = 1 } END { exit !n }' "/var/lib/keelbox/runs/$c.jsonl" 2>/dev/null; do sleep 0.05; done`,
-					"sh", before).Run()
-			}
-			cutAfter(t, box, host, exec.Command(other, "apply", cfg), nil, watch)
+			cutAfter(t, box, host, exec.Command(other, "apply", cfg), nil, afterStep(t, box, host, "keelbox-binary"))
 			if !wholeAfterCut(t, host, fmt.Sprintf("apply round %d", r), "/usr/local/bin/keelbox", fileSum(t, other)) {
 				failed++
 			}
@@ -152,6 +182,19 @@ func TestDurableInstall(t *testing.T) {
 		}
 		logf(t, "installer: %d of %d rounds lost the binary", failed, rounds)
 	})
+}
+
+// afterStep is a cutAfter watch for the next apply: it returns at the first
+// run-log record after step's change line. That line is printed before the
+// step's Apply; the next one only once Apply and the re-check have
+// returned.
+func afterStep(t *testing.T, box, host, step string) func(context.Context) error {
+	before := strings.TrimSpace(must(t, host, "admin", "cat /var/lib/keelbox/runs/current"))
+	return func(ctx context.Context) error {
+		return exec.CommandContext(ctx, "lxc", "exec", box, "--", "sh", "-c",
+			`until c=$(cat /var/lib/keelbox/runs/current 2>/dev/null) && [ "$c" != "$1" ] && awk -v m="\"step\":\"$2\",\"word\":\"change\"" 'f { n = 1; exit } index($0, m) { f = 1 } END { exit !n }' "/var/lib/keelbox/runs/$c.jsonl" 2>/dev/null; do sleep 0.05; done`,
+			"sh", before, step).Run()
+	}
 }
 
 // cutAfter starts write and stops box hard at the cut point: when write

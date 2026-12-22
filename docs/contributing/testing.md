@@ -99,8 +99,9 @@ A pull request that touches Docker, sshd, tmux environment or `agentnet.go` must
 
 `reports_test.go` (`TestAgentOnBox`) runs keelbox as the agent on its box: `status` reads the snapshot without sudo, `ssh` says the agent is already there and `doctor` says it needs root without asking sudo for a password. Then the agent files a keelbox report with a token and a home path in it; the laptop reads it from root's inbox (`reports`, `--show 1`, with the box facts), the agent cannot list the inbox, no event in the queue names it, `--send` refuses without a terminal, and `--delete` removes it.
 
-`durable_test.go` (`TestDurableInstall`) runs on its own LXD VM with a minimal config and checks what a power cut leaves ([ADR 0109](../adr/0109-durable-writes.md)). It has three subtests:
+`durable_test.go` (`TestDurableInstall`) runs on its own LXD VM with a minimal config and checks what a power cut leaves ([ADR 0109](../adr/0109-durable-writes.md)). It has four subtests:
 - `account files` empties or removes files apply wrote in the agent's home, which are not flushed. Doctor must name each, and apply must put back the same bytes, or keelbox's block in `.bashrc`.
+- `admin keys` adds a second key to the admin's config, cuts the power once apply's `admin-ssh-keys` step has rewritten `authorized_keys`, and checks the new key is there after the restart.
 - `apply` installs a keelbox of other bytes as `/usr/local/bin/keelbox`. It cuts the power with `lxc stop --force` at the first run-log record after the `keelbox-binary` step, which comes once that step has written the binary.
 - `installer` runs `install.sh` from the snapshot release served on the VM's loopback into a new directory, and is cut once it prints "Installed to". It fails without `make snapshot`.
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"strings"
 	"time"
 
@@ -58,6 +59,41 @@ func rootTempDir(ctx context.Context, e *engine.Env) (string, func(), error) {
 		return "", func() {}, err
 	}
 	return dir, func() { _, _ = e.X.Run(context.Background(), system.C("rm", "-rf", "--", dir)) }, nil
+}
+
+// accountFlushLimit bounds the wait for each of flushAsAccount's syncs.
+var accountFlushLimit = 5 * time.Second
+
+// flushAsAccount asks the disk to hold path, which user has just written,
+// and then its directory: sync -d, an fdatasync of that path alone, run as
+// user, never as root (ADR 0015). It is best effort and never fails the
+// step: an error, such as a sync without -d, is ignored, and a sync still
+// going after accountFlushLimit is left to finish on its own, with the
+// directory not flushed. writes as an account are otherwise not flushed
+// (ADR 0109); this is for the one file whose loss stops the apply that
+// would put it back.
+func flushAsAccount(ctx context.Context, e *engine.Env, user, file string) {
+	if user == "" || user == "root" {
+		return
+	}
+	for _, p := range []string{file, path.Dir(file)} {
+		c := system.C("sync", "-d", "--", p)
+		c.User = user
+		c.Timeout = accountFlushLimit
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.X.Run(context.WithoutCancel(ctx), c)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				return
+			}
+		case <-time.After(accountFlushLimit):
+			return
+		}
+	}
 }
 
 // installPrefix names rootTempDir's directories in logbook.Dir.
