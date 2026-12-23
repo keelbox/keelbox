@@ -12,7 +12,7 @@ The layers run from free and fast to slow and billed. Every change needs the fir
 | AWS e2e | `make e2e-aws` | the AWS CLI, signed in | about 25 min; about 23 min for `TestResizeParkResume` | about USD 0.02 a run (one hour of the bundle) |
 | DigitalOcean e2e | `make e2e-digitalocean` | doctl, signed in | about 45 min; about 20 min for `TestResizeParkResume` | about USD 0.03 a run (one hour of the size) |
 | Google Cloud e2e | `make e2e-gcp` | gcloud, signed in | about 35 min; about 26 min for `TestResizeParkResume` | not known: gcloud prints no price (one e2-small, a 20 GB disk and an address for the run) |
-| Mac VM e2e | `make e2e-mac-vm` | an Apple silicon Mac, 30 GB of free disk | about 25 min, and the downloads | none |
+| Mac VM e2e | `make e2e-mac-vm` | an Apple silicon Mac, 30 GB of free disk | about 10 min, and the downloads | none |
 
 Never run `keelbox apply` against your own workstation. It hardens sshd, enables UFW and rewrites Docker's `daemon.json`. Use a VM.
 
@@ -296,11 +296,11 @@ Everything the provider does is also tested without Google Cloud: `internal/prov
 
 ## make e2e-mac-vm
 
-Boxes in VMs on this Mac, from nothing to deleted (`TestMacVM`). It builds the Mac client and the Linux binary, and runs them as a first-time owner would: an empty home directory in `/private/tmp`, and only the tools macOS comes with on `PATH`. keelbox then fetches Lima and the Ubuntu image, about 650 MB. Your own boxes, `~/.lima` and Homebrew's Lima are not touched. At the end it destroys its two VMs and deletes the home; with `KEELBOX_E2E_KEEP=1` it leaves both and prints how to reach them. If a run is killed, `HOME=/private/tmp/kbe2e-... keelbox ls` names what is left.
+Boxes in VMs on this Mac, from nothing to deleted (`TestMacVM`). It builds the Mac client and the Linux binary, and runs them as a first-time owner would: an empty home directory in `/private/tmp`, and only the tools macOS comes with on `PATH`. keelbox then fetches Lima and the Ubuntu image, about 650 MB; `KEELBOX_E2E_DOWNLOADS=DIR` gives it a directory with both files from an earlier run, under the names keelbox keeps them by, which it checks as it does its own. Your own boxes, `~/.lima` and Homebrew's Lima are not touched. At the end it destroys its two VMs and deletes the home; with `KEELBOX_E2E_KEEP=1` it leaves both and prints how to reach them. If a run is killed, `HOME=/private/tmp/kbe2e-... keelbox ls` names what is left.
 
-It checks: setup interrupted and carried on with on the same VM, a second apply without changes, doctor, rootless Docker, no mount or SSH agent of the Mac's, the Mac's loopback closed to the VM and the VM's dev server closed to the Mac, files kept over a reboot and a stop, no command but `start` booting a stopped VM, a taken port, another VM's host keys refused, resize, and uncommitted work stopping `destroy`.
+It checks: setup interrupted and carried on with on the same VM, a second apply without changes, doctor, rootless Docker, no mount or SSH agent of the Mac's, the Mac's loopback closed to the VM and the VM's dev server closed to the Mac, attach, detach and attach again, files kept over a reboot and a stop, no command but `start` booting a stopped VM, a taken port, the job of `autostart: login` (started through launchd, not by a new login), another VM's host keys refused, resize, and uncommitted work stopping `destroy`. Other Lima VMs are out of its reach by construction: keelbox gives `limactl` a home of its own.
 
-Not covered, and to try by hand when `internal/provider/vm` changes: sign-ins, Tailscale and a second computer, sleep and wake, and `autostart: login` and `boot`, which change what starts with the Mac.
+Not covered, and to try by hand when `internal/provider/vm` changes: sign-ins, Tailscale and a second computer, sleep and wake, a new login, and `autostart: boot`, which asks for your password.
 
 `internal/provider/vm` and `internal/cli` are also tested on any machine, against `vmtest`: a fake `limactl` that serves the pinned downloads, keeps VMs in memory and listens on their ports.
 

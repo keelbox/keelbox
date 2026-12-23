@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -59,7 +60,7 @@ func (h macHome) interrupted(at string, args ...string) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	for deadline := time.Now().Add(20 * time.Minute); !strings.Contains(out.String(), at); time.Sleep(200 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Hour); !strings.Contains(out.String(), at); time.Sleep(200 * time.Millisecond) {
 		select {
 		case err := <-done:
 			h.t.Fatalf("keelbox %s ended before %q: %v\n%s", strings.Join(args, " "), at, err, out.String())
@@ -77,6 +78,26 @@ func (h macHome) interrupted(at string, args ...string) {
 	case <-time.After(time.Minute):
 		_ = cmd.Process.Kill()
 		h.t.Fatal("keelbox did not stop at Ctrl-C")
+	}
+}
+
+// attached runs expect's commands on a terminal in keelbox attach, whose
+// output want waits for; the run ends detached.
+func (h macHome) attached(box, commands string) {
+	h.t.Helper()
+	cmd := h.command()
+	cmd.Path, cmd.Args = "/usr/bin/expect", []string{"expect", "-c", `
+set timeout 30
+proc want {pattern} { expect -re $pattern {} timeout { puts "\nno $pattern"; exit 1 } eof { puts "\nended before $pattern"; exit 1 } }
+spawn ` + keelbox + " attach " + box + commands + `
+send "\002d"
+expect eof
+exit [lindex [wait] 3]`}
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+	out, err := cmd.CombinedOutput()
+	logf(h.t, "keelbox attach %s, on a terminal: %s", box, errString(err))
+	if err != nil {
+		h.t.Errorf("attach: %v\n%s", err, out)
 	}
 }
 
@@ -112,8 +133,9 @@ func want(t *testing.T, out, part string) {
 }
 
 // TestMacVM takes a box in a VM on this Mac from nothing to deleted, as a
-// first-time owner: keelbox fetches Lima and Ubuntu, about 650 MB. It needs
-// an Apple silicon Mac with 30 GB of free disk, and no account.
+// first-time owner: keelbox fetches Lima and Ubuntu, about 650 MB, unless
+// KEELBOX_E2E_DOWNLOADS names a directory with both files. It needs an Apple
+// silicon Mac with 30 GB of free disk, and no account.
 func TestMacVM(t *testing.T) {
 	if os.Getenv("KEELBOX_E2E_TARGET") != "mac-vm" {
 		t.Skip("set KEELBOX_E2E_TARGET=mac-vm")
@@ -144,20 +166,30 @@ func TestMacVM(t *testing.T) {
 		for _, box := range []string{"kb-one", "kb-two"} {
 			_ = h.command("destroy", box, "--yes", "--discard-work").Run()
 		}
-		if left, _ := filepath.Glob(filepath.Join(dir, ".config/keelbox/vm/lima/keelbox-*")); len(left) > 0 {
+		if left, _ := filepath.Glob(filepath.Join(dir, ".config/keelbox/vm/lima/kb-*")); len(left) > 0 {
 			t.Errorf("VMs left, so their home is kept: %v", left)
 			return
 		}
 		_ = os.RemoveAll(dir)
 	})
-	if err := os.Mkdir(filepath.Join(dir, ".ssh"), 0o700); err != nil {
+	key := filepath.Join(dir, ".ssh/kb-e2e")
+	if err := os.Mkdir(filepath.Dir(key), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "keelbox-e2e", "-f", filepath.Join(dir, ".ssh/id_ed25519")).CombinedOutput(); err != nil {
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "keelbox-e2e", "-f", key).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen: %v %s", err, out)
 	}
+	if from := os.Getenv("KEELBOX_E2E_DOWNLOADS"); from != "" {
+		// keelbox checks them as it does its own downloads.
+		cache := filepath.Join(dir, "Library/Caches/keelbox")
+		if err := os.CopyFS(cache, os.DirFS(from)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	up := func(box string) []string {
-		return []string{"up", box, "--provider", "vm", "--cpus", "2", "--memory", "4", "--disk", "30", "--agents", "none",
+		// Not one of the names ssh tries unasked: keelbox leaves those to
+		// ssh, which looks in the account's own home, whatever HOME says.
+		return []string{"up", box, "--provider", "vm", "--ssh-key", key, "--cpus", "2", "--memory", "4", "--disk", "30", "--agents", "none",
 			"--gh=false", "--tailscale=false", "--git-name", "Test", "--git-email", "test@example.com", "--skip-sign-in", "--yes"}
 	}
 
@@ -168,7 +200,7 @@ func TestMacVM(t *testing.T) {
 	if now := h.file("vm/kb-one.json"); now != record {
 		t.Fatalf("the VM was replaced:\n%s\n%s", record, now)
 	}
-	want(t, h.run(0, "plan", "kb-one"), "0 to change")
+	want(t, h.run(0, "plan", "kb-one"), "No changes.")
 	h.run(0, "doctor", "kb-one")
 	h.run(0, "status", "kb-one")
 
@@ -196,6 +228,12 @@ func TestMacVM(t *testing.T) {
 		_ = c.Close()
 		t.Error("a dev server in the VM is on the Mac's loopback")
 	}
+	h.attached("kb-one", `
+want {\$ }
+send "clear; echo again-\$((40+3))\r"
+want {again-43}`)
+	h.attached("kb-one", `
+want {again-43}`)
 
 	// Power: the files stay, and only start brings a stopped VM back.
 	h.run(0, "reboot", "kb-one", "--yes")
@@ -220,10 +258,32 @@ func TestMacVM(t *testing.T) {
 		t.Errorf("still at port %s", port)
 	}
 	want(t, agent(0, "cat projects/demo/file"), "kept")
+	// The starts have not put the admin's key beside the block apply keeps,
+	// where it would outlive its removal from the config.
+	if n := strings.TrimSpace(admin("grep -c keelbox-e2e ~admin/.ssh/authorized_keys")); n != "1" {
+		t.Errorf("the admin's key is there %s times", n)
+	}
 
-	// Another box takes the port the first one had. Each is held to its own
-	// host keys.
-	h.interrupted("keelbox apply: kb-two", up("kb-two")...)
+	// Lima's idle connection does not stay as a login.
+	want(t, admin("sshd -T -C user=admin,host=mac,addr=192.168.5.2,laddr=192.168.5.15,lport=22"), "unusedconnectiontimeout 300")
+
+	// From here on launchd runs the VM, as after a login, and a stop is a
+	// stop all the same.
+	job := startAtLogin(t, h, "kb-one")
+	h.run(0, "stop", "kb-one", "--yes")
+	h.run(0, "start", "kb-one")
+	if !strings.Contains(job.state(), "state = running") {
+		t.Errorf("launchd does not run %s: %s", job.name, job.state())
+	}
+	h.run(0, "stop", "kb-one", "--yes")
+	time.Sleep(15 * time.Second) // launchd waits 10 before it starts a job again
+	want(t, h.run(1, "status", "kb-one"), "keelbox start kb-one")
+	h.run(0, "start", "kb-one")
+
+	// Another box, stopped twice on its way. Each is held to its own host
+	// keys.
+	h.interrupted("starting the VM", up("kb-two")...)
+	h.interrupted("keelbox apply: kb-two", "up", "kb-two", "--yes", "--skip-sign-in")
 	known := filepath.Join(dir, ".config/keelbox/known_hosts")
 	good, err := os.ReadFile(known)
 	if err != nil {
@@ -240,7 +300,8 @@ func TestMacVM(t *testing.T) {
 
 	h.run(1, "resize", "kb-one", "--disk", "25", "--yes")
 	h.run(0, "resize", "kb-one", "--memory", "5", "--disk", "40", "--yes")
-	want(t, admin("free -g | awk '/Mem:/{print \"mem\", $2}'; df -BG --output=size / | tail -1"), "mem 4")
+	want(t, admin("free -g | awk '/Mem:/{print \"mem\", $2}'"), "mem 4")
+	want(t, admin("test $(df --output=size / | tail -1) -gt $((35 << 20)) && echo grown"), "grown")
 	want(t, h.file("boxes/kb-one.yaml"), "disk_gib: 40")
 	h.run(0, "doctor", "kb-one")
 
@@ -248,6 +309,9 @@ func TestMacVM(t *testing.T) {
 	// other.
 	want(t, h.run(1, "destroy", "kb-one", "--yes"), "demo")
 	h.run(0, "destroy", "kb-one", "--yes", "--discard-work")
+	if _, err := os.Stat(job.file); err == nil || job.state() != "" {
+		t.Errorf("%s is left of kb-one: %s", job.name, job.state())
+	}
 	if h.file("vm/kb-two.json") == "" {
 		t.Error("destroying kb-one took kb-two's record")
 	}
@@ -255,6 +319,35 @@ func TestMacVM(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".config/keelbox/vm/limactl")); err == nil {
 		t.Error("Lima stays after the last VM")
 	}
+}
+
+// loginJob is the launchd job that starts a VM at login.
+type loginJob struct{ name, file string }
+
+// state is what launchd says about the job: nothing when it has none.
+func (j loginJob) state() string {
+	out, _ := exec.Command("launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), j.name)).Output()
+	return string(out)
+}
+
+// startAtLogin has the box's VM start at login.
+func startAtLogin(t *testing.T, h macHome, box string) loginJob {
+	t.Helper()
+	const off, login = `autostart: "off"`, "autostart: login"
+	cfg := h.file("boxes/" + box + ".yaml")
+	if !strings.Contains(cfg, off) {
+		t.Fatalf("no %s in:\n%s", off, cfg)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, ".config/keelbox/boxes", box+".yaml"), []byte(strings.Replace(cfg, off, login, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, h.run(0, "start", box), "it starts when you log in to this Mac")
+	var record struct{ ID string }
+	if err := json.Unmarshal([]byte(h.file("vm/"+box+".json")), &record); err != nil {
+		t.Fatal(err)
+	}
+	name := "io.lima-vm.autostart.kb-" + record.ID
+	return loginJob{name, filepath.Join(h.dir, "Library/LaunchAgents", name+".plist")}
 }
 
 func vmPort(t *testing.T, h macHome, box string) string {
