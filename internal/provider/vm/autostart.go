@@ -5,32 +5,27 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-)
 
-// When macOS starts a VM by itself (target.vm.autostart).
-const (
-	AutostartOff   = "off"
-	AutostartLogin = "login"
-	AutostartBoot  = "boot"
+	"github.com/keelbox/keelbox/internal/config"
 )
 
 // Autostart is the mode in force, by the launchd jobs Lima wrote.
 func (r *Record) Autostart() string {
 	if _, err := os.Stat("/Library/LaunchDaemons/io.lima-vm.daemon." + r.Instance() + ".plist"); err == nil {
-		return AutostartBoot
+		return config.AutostartBoot
 	}
 	agent := filepath.Join(os.Getenv("HOME"), "Library/LaunchAgents/io.lima-vm.autostart."+r.Instance()+".plist")
 	if _, err := os.Stat(agent); err == nil { //nolint:gosec // G703: under the user's own home
-		return AutostartLogin
+		return config.AutostartLogin
 	}
-	return AutostartOff
+	return config.AutostartOff
 }
 
 // NeedsPassword reports whether changing to mode makes macOS ask for the
 // owner's password: a job that runs at boot belongs to root.
 func (r *Record) NeedsPassword(mode string) bool {
 	now := r.Autostart()
-	return now != mode && (now == AutostartBoot || mode == AutostartBoot)
+	return now != mode && (now == config.AutostartBoot || mode == config.AutostartBoot)
 }
 
 // SetAutostart makes mode the one in force. sudo asks for the password
@@ -52,13 +47,13 @@ func (v *VMs) SetAutostart(ctx context.Context, r *Record, mode string) error {
 		_, err := v.lima(ctx, time.Minute, args...)
 		return err
 	}
-	if now != AutostartOff {
-		if err := run(now == AutostartBoot, "disable"); err != nil {
+	if now != config.AutostartOff {
+		if err := run(now == config.AutostartBoot, "disable"); err != nil {
 			return err
 		}
 	}
-	if mode == AutostartOff {
+	if mode == config.AutostartOff {
 		return nil
 	}
-	return run(mode == AutostartBoot, "enable", "--condition="+mode)
+	return run(mode == config.AutostartBoot, "enable", "--condition="+mode)
 }

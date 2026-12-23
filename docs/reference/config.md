@@ -33,7 +33,7 @@ Where the box runs and how keelbox reaches it.
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `target.provider` | string | `local` | `local`: keelbox runs on the box. `ssh`: a machine you have. `hetzner`, `aws`, `digitalocean` or `gcp`: keelbox creates the server. |
+| `target.provider` | string | `local` | `local`: keelbox runs on the box. `ssh`: a machine you have. `hetzner`, `aws`, `digitalocean` or `gcp`: keelbox creates the server. `vm`: keelbox creates an Ubuntu VM on this Apple silicon Mac. |
 | `target.ssh.host` | string | none | Required for `ssh`. An address or DNS name, not an `~/.ssh/config` alias. Optional for a cloud provider: commands after `create` connect to this name, trusting only the host keys already pinned for the server's IP. |
 | `target.ssh.port` | int | `22` | 1 to 65535. |
 | `target.ssh.user` | string | `users.admin.name` | The account keelbox connects as. `--ssh-user` overrides it for one command. |
@@ -65,6 +65,12 @@ Where the box runs and how keelbox reaches it.
 | `target.gcp.machine_type` | string | none | Required for `gcp`. An x86 machine type of the zone, such as `e2-medium`; the image is Ubuntu 24.04. Editing it does not change an existing VM; `resize` does, and rewrites this value. |
 | `target.gcp.disk_gb` | int | `50` | Boot disk size in GB, 10 to 65536, deleted with the VM. Used only at create: `resize` keeps the disk, and `resume` restores the size it had. |
 | `target.gcp.labels` | map | none | Extra VM labels. Lowercase letters, digits, `_` and `-`, the key starting with a letter. keelbox always adds `keelbox=true` and `keelbox-box=<box>`, which this map cannot name, and deletes only a VM with both. |
+| `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
+| `target.vm.memory_gib` | int | `4` | At least 4. The Mac keeps 4 GB. |
+| `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
+| `target.vm.autostart` | string | `off` | `login` or `boot` has macOS start the VM. `keelbox start` puts a change in force. |
+
+With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` defaults to `lan`, and `auto` and `closed` are errors: this Mac reaches its VM from a private address.
 
 `create` checks the region, size and image with the cloud before creating anything, and lists the values it accepts.
 

@@ -14,6 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/provider/vm/vmtest"
 )
@@ -73,13 +74,13 @@ func TestLifecycle(t *testing.T) {
 	if err := v.Resize(ctx, r, guest.Size); err == nil {
 		t.Error("a disk was made smaller")
 	}
-	if err := v.SetAutostart(ctx, r, vm.AutostartLogin); err != nil || r.Autostart() != vm.AutostartLogin {
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err != nil || r.Autostart() != config.AutostartLogin {
 		t.Errorf("autostart: %v, %s", err, r.Autostart())
 	}
 	if err := v.Delete(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := v.Load("devbox"); again != nil || err != nil || len(l.Instances) != 0 || r.Autostart() != vm.AutostartOff {
+	if again, err := v.Load("devbox"); again != nil || err != nil || len(l.Instances) != 0 || r.Autostart() != config.AutostartOff {
 		t.Errorf("after delete: %+v, %v, %v", again, err, l.Instances)
 	}
 	for _, dir := range []string{v.Dir, v.Cache} {
@@ -200,7 +201,7 @@ func TestOwnership(t *testing.T) {
 			l.Calls = nil
 			for what, err := range map[string]error{
 				"start": v.Start(ctx, r), "stop": v.Stop(ctx, r), "resize": v.Resize(ctx, r, guest.Size),
-				"delete": v.Delete(ctx, r), "autostart": v.SetAutostart(ctx, r, vm.AutostartLogin),
+				"delete": v.Delete(ctx, r), "autostart": v.SetAutostart(ctx, r, config.AutostartLogin),
 			} {
 				if err == nil {
 					t.Errorf("%s went ahead", what)

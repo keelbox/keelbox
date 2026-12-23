@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/keelbox/keelbox/internal/config"
 )
 
 // Host is what a VM needs to know of the Mac it would run on.
@@ -29,9 +31,8 @@ type Size struct {
 
 // The least a box works in, and what keelbox leaves for macOS.
 const (
-	MinCPUs      = 2
-	MinMemoryGiB = 4
-	MinDiskGiB   = 20
+	MinCPUs      = config.MinVMCPUs
+	MinMemoryGiB = config.MinVMMemoryGiB
 	macMemoryGiB = 4
 	// setupGiB is about what the image, the tools and one project take.
 	setupGiB = 20

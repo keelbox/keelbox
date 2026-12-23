@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -258,7 +259,7 @@ func (v *VMs) Delete(ctx context.Context, r *Record) error {
 }
 
 func (v *VMs) deleteInstance(ctx context.Context, r *Record) error {
-	if err := v.SetAutostart(ctx, r, AutostartOff); err != nil {
+	if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
 		return err
 	}
 	if _, err := v.lima(ctx, 5*time.Minute, "delete", "--force", r.Instance()); err != nil {

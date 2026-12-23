@@ -17,6 +17,7 @@ target:
   # aws:     create an Amazon Lightsail instance through your AWS CLI (keelbox up or keelbox create).
   # digitalocean: create a Droplet through your doctl CLI (keelbox up or keelbox create).
   # gcp:     create a Compute Engine VM through your gcloud CLI (keelbox up or keelbox create).
+  # vm:      create an Ubuntu VM on this Apple silicon Mac (keelbox up or keelbox create).
   provider: {{.Provider}}
 {{- if eq .Provider "ssh"}}
   ssh:
@@ -95,6 +96,20 @@ target:
   {{- end}}
   #   host: {{.Box}}                 # optional, e.g. the tailnet name once joined
   #   tailnet_host: {{.Box}}.tail1234.ts.net   # optional; unset: the Tailscale IP keelbox reached
+{{- else if eq .Provider "vm"}}
+  vm:
+    {{pad 35 (print "cpus: " .VM.CPUs)}}# change these three with keelbox resize {{.Box}}
+    memory_gib: {{.VM.MemoryGiB}}
+    {{pad 35 (print "disk_gib: " .VM.DiskGiB)}}# the most the disk grows to; projects are on it
+    {{pad 35 (print "autostart: " (q .VM.Autostart))}}# off, or start the VM at login or boot; then keelbox start {{.Box}}
+  {{- if .IdentityFile}}
+  ssh:
+    identity_file: {{q .IdentityFile}}
+  {{- else}}
+  # ssh:
+  #   identity_file: ~/.ssh/id_ed25519
+  {{- end}}
+  #   tailnet_host: {{.Box}}.tail1234.ts.net   # optional; unset: the Tailscale IP keelbox reached
 {{- else}}
   # ssh:
   #   host: 203.0.113.10
@@ -116,6 +131,10 @@ target:
   #   zone: europe-west3-a             # a Compute Engine zone
   #   machine_type: e2-medium          # the VM's machine type; keelbox up lists some
   #   project: my-project              # the Google Cloud project id; unset: gcloud's own
+  # vm:                                # on an Apple silicon Mac
+  #   cpus: 4
+  #   memory_gib: 8
+  #   disk_gib: 64
 {{- end}}
 
 host:
