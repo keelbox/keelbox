@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/manifest"
 )
 
 var today = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -83,6 +85,32 @@ func TestVersionsAndSecurity(t *testing.T) {
 			}
 			if tt.name == "pnpm" && tt.security == "yes" && (!strings.HasSuffix(p.Source, "/GHSA-pr7v-3fmr-r8wp") || *p.Age != 5) {
 				t.Fatal(p)
+			}
+		})
+	}
+}
+
+func TestImages(t *testing.T) {
+	for _, tt := range []struct {
+		name, current, listing, newest, held string
+		wait                                 int
+		fails                                bool
+	}{
+		{"newest", "20261213", `<a href="release-20261017/"><a href="release-20261213/">`, "20261213", "", 0, false},
+		{"behind", "20261017", `<a href="release-20261017/"><a href="release-20261221/"><a href="release-20261213/">`, "20261213", "20261221", 9, false},
+		{"pin gone", "20260101", `<a href="release-20261213/">`, "", "", 0, true},
+		{"odd name", "20261213", `<a href="release-20261213/"><a href="release-24.04/">`, "", "", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fake(func(url string) string {
+				if url != "https://cloud-images.ubuntu.com/releases/noble/" {
+					t.Fatal(url)
+				}
+				return tt.listing
+			})
+			p := pin{Name: imagePin, Current: tt.current, image: manifest.UbuntuImage{Codename: "noble"}}
+			if err := c.discover(&p); (err != nil) != tt.fails || p.Newest != tt.newest || p.Held != tt.held || p.Wait != tt.wait {
+				t.Fatalf("got %+v, %v", p, err)
 			}
 		})
 	}

@@ -100,6 +100,13 @@ func TestRewrite(t *testing.T) {
 	m.Mise.SHA256 = map[string]string{"amd64": strings.Repeat("1", 64), "arm64": strings.Repeat("2", 64)}
 	m.Pnpm = "12.30.1"
 	m.Caddy.Version, m.Restic.Version = "2.11.9", "0.20.0"
+	for _, sum := range []struct {
+		vendor string
+		sums   map[string]string
+	}{{"lima", m.Lima.SHA256}, {imagePin, m.UbuntuImage.SHA256}} {
+		sum.sums["arm64"] = strings.Fields(read(t, "testdata/"+sum.vendor+".txt"))[0]
+	}
+	m.Lima.Version, m.UbuntuImage.Version = "2.3.1", "20261213"
 	for _, vendor := range []string{"caddy", "restic"} {
 		sums := strings.Fields(read(t, "testdata/"+vendor+".txt"))
 		checksums := map[string]string{"amd64": sums[0], "arm64": sums[2]}
@@ -139,6 +146,12 @@ func TestRewrite(t *testing.T) {
 				return read(t, "testdata/caddy.txt")
 			case strings.Contains(url, "restic/restic/releases/download/"):
 				return read(t, "testdata/restic.txt")
+			case strings.Contains(url, "lima-vm/lima/releases/download/"):
+				return read(t, "testdata/lima.txt")
+			case strings.HasSuffix(url, "releases/noble/"):
+				return `<a href="release-20261213/">`
+			case strings.Contains(url, "releases/noble/release-20261213/"):
+				return read(t, "testdata/ubuntu_image.txt")
 			case strings.Contains(url, "keyserver."):
 				return url[len(url)-40:]
 			case strings.Contains(url, "v2026.12.14/SHASUMS256.asc"):
@@ -148,7 +161,7 @@ func TestRewrite(t *testing.T) {
 				return read(t, "testdata/mise.txt")
 			}
 			for _, p := range pins(m) {
-				if strings.Contains(url, "/repos/"+p.repo+"/") {
+				if p.repo != "" && strings.Contains(url, "/repos/"+p.repo+"/") {
 					return fmt.Sprintf(`[{"tag_name":"v%s","sha":"%s"}]`, p.Current, p.Current)
 				}
 			}
@@ -163,7 +176,7 @@ func TestRewrite(t *testing.T) {
 			if args[len(args)-1] == "key" {
 				return []byte("[GNUPG:] IMPORT_OK 1 " + key), nil
 			}
-			if key == resticKey {
+			if key != miseKey {
 				return []byte("[GNUPG:] VALIDSIG " + key), nil
 			}
 			if tt.fail {

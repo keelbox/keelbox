@@ -150,7 +150,7 @@ func (a advisory) fix(name string, releases []release) release {
 
 func (c checker) advisories(api string, p *pin, missed []release) error {
 	var entries []advisory
-	if p.Name != "node" {
+	if p.Name != "node" && p.Name != imagePin {
 		err := pages(c, api+"/security-advisories?state=published&per_page=100", func(a advisory) bool {
 			if a.Withdrawn == nil {
 				entries = append(entries, a)

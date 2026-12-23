@@ -17,6 +17,8 @@ import (
 const (
 	miseKey   = "24853EC9F655CE80B48E6C3A8B81C9D17413A06D"
 	resticKey = "CF8F18F2844575973F79D4E191A6868BD3F7A907"
+	limaKey   = "C020EA876CE4E06C7AB95AEF49524C6F9F638F1A"
+	imageKey  = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"
 )
 
 func command(dir, name string, args ...string) ([]byte, error) {
@@ -56,8 +58,15 @@ func (c checker) checksums(p pin, version string) (map[string]string, error) {
 			return nil, fmt.Errorf("cosign verification failed: %w", err)
 		}
 	} else {
-		key := resticKey
+		key, signature := resticKey, ".asc"
 		verify := []string{"--verify", "sums.asc", "sums"}
+		switch p.Name {
+		case "lima":
+			key = limaKey
+		case imagePin:
+			key, signature = imageKey, ".gpg"
+			base = p.images() + "release-" + version + "/"
+		}
 		if p.Name == "mise" {
 			key = miseKey
 			// Only read the plaintext emitted by GPG. Text outside the signed
@@ -65,7 +74,7 @@ func (c checker) checksums(p pin, version string) (map[string]string, error) {
 			verify = []string{"--output", "sums", "--decrypt", "sums.asc"}
 			err = download(base+"SHASUMS256.asc", "sums.asc")
 		} else if err = download(base+"SHA256SUMS", "sums"); err == nil {
-			err = download(base+"SHA256SUMS.asc", "sums.asc")
+			err = download(base+"SHA256SUMS"+signature, "sums.asc")
 		}
 		if err != nil {
 			return nil, err
@@ -95,7 +104,7 @@ func (c checker) checksums(p pin, version string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return extract(p.Name, version, string(b))
+	return p.extract(version, string(b))
 }
 
 // The last field of IMPORT_OK and VALIDSIG is the primary fingerprint,
@@ -120,19 +129,33 @@ func primary(status []byte, record, key string) bool {
 	return count == 1
 }
 
-func extract(tool, version, text string) (map[string]string, error) {
+// arches are the architectures a pin has checksums for. Lima and its image
+// only run on Apple silicon.
+func (p pin) arches() []string {
+	if p.Name == "lima" || p.Name == imagePin {
+		return []string{"arm64"}
+	}
+	return []string{"amd64", "arm64"}
+}
+
+func (p pin) extract(version, text string) (map[string]string, error) {
 	sums := map[string]string{}
 	// Use the installer's exact filenames, including mise's x64 spelling.
 	var m manifest.Manifest
-	m.Mise.Version, m.Caddy.Version, m.Restic.Version = version, version, version
+	m.Mise.Version, m.Caddy.Version, m.Restic.Version, m.Lima.Version = version, version, version, version
+	m.UbuntuImage = p.image
 	asset, size := m.MiseURL, 32
-	switch tool {
+	switch p.Name {
 	case "caddy":
 		asset, size = m.CaddyURL, 64
 	case "restic":
 		asset = m.ResticURL
+	case "lima":
+		asset = m.LimaURL
+	case imagePin:
+		asset = m.UbuntuImageURL
 	}
-	for _, arch := range []string{"amd64", "arm64"} {
+	for _, arch := range p.arches() {
 		name := filepath.Base(asset(arch))
 		for line := range strings.SplitSeq(text, "\n") {
 			f := strings.Fields(line)

@@ -13,9 +13,13 @@ marker = "<!-- keelbox:pinrefresh -->"
 manifest = Path("internal/manifest/stable.yaml")
 version = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 repos = {"mise": "jdx/mise", "caddy": "caddyserver/caddy", "restic": "restic/restic",
-         "pnpm": "pnpm/pnpm", "tmux.resurrect": "tmux-plugins/tmux-resurrect",
+         "lima": "lima-vm/lima", "ubuntu_image": None, "pnpm": "pnpm/pnpm", "tmux.resurrect": "tmux-plugins/tmux-resurrect",
          "tmux.continuum": "tmux-plugins/tmux-continuum", "node": None}
-sizes = {"mise": 64, "restic": 64, "caddy": 128}
+sources = {"node": "https://nodejs.org/dist/index.json",
+           "ubuntu_image": "https://cloud-images.ubuntu.com/releases/noble/"}
+sizes = {"mise": 64, "restic": 64, "caddy": 128, "lima": 64, "ubuntu_image": 64}
+# Lima and its image only run on Apple silicon.
+arches = {name: ("arm64",) if name in ("lima", "ubuntu_image") else ("amd64", "arm64") for name in sizes}
 
 
 def require(condition):
@@ -34,8 +38,8 @@ def values(data):
             section = line[:-1]
         patterns = {"release": f'"({version})"', "node": f"({version})", "pnpm": f"({version})"}
         if section in sizes:
-            patterns["  version"] = f"({version})"
-            for arch in ("amd64", "arm64"):
+            patterns["  version"] = r'"(20[0-9]{6}(?:\.[0-9]{1,3})?)"' if section == "ubuntu_image" else f"({version})"
+            for arch in arches[section]:
                 patterns["    " + arch] = f"([0-9a-f]{{{sizes[section]}}})"
         if section == "tmux":
             patterns.update({"  resurrect": "([0-9a-f]{40})", "  continuum": "([0-9a-f]{40})"})
@@ -70,9 +74,7 @@ def validate(report, proposed, check):
         require(p["security"] in ("yes", "no", "unknown"))
         if "newer_major" in p:
             require(re.fullmatch(version, p["newer_major"]))
-        source = "https://nodejs.org/dist/index.json"
-        if repos[name]:
-            source = "https://github.com/" + repos[name] + "/security/advisories"
+        source = sources.get(name) or "https://github.com/" + repos[name] + "/security/advisories"
         require(p["source"] == source or (repos[name] and re.fullmatch(
             re.escape(source) + r"/GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}", p["source"])))
         for age in (p.get("security_days", 0), p["age_days"] if p["age_days"] is not None else 0):
@@ -82,10 +84,10 @@ def validate(report, proposed, check):
             require(p["security"] != "unknown" and not p.get("error") and not report.get("error"))
             if not name.startswith("tmux."):
                 require(number(new[key]) > number(old[key]))
-                require(name == "mise" or number(old[key])[0] == number(new[key])[0])
+                require(name in ("mise", "ubuntu_image") or number(old[key])[0] == number(new[key])[0])
             changed.remove(key)
             if name in sizes:
-                for arch in ("amd64", "arm64"):
+                for arch in arches[name]:
                     changed.remove(name + "." + arch)
     require(not changed and (seen == repos.keys() or report.get("error")))
 

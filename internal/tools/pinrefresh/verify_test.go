@@ -6,12 +6,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/keelbox/keelbox/internal/manifest"
 )
 
 func TestVerification(t *testing.T) {
 	for _, vendor := range []struct{ name, version, key string }{
 		{"mise", "2026.12.15", "24853EC9F655CE80B48E6C3A8B81C9D17413A06D"},
 		{"restic", "0.20.0", "CF8F18F2844575973F79D4E191A6868BD3F7A907"},
+		{"lima", "2.3.1", "C020EA876CE4E06C7AB95AEF49524C6F9F638F1A"},
+		{"ubuntu_image", "20261213", "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"},
 		{"caddy", "2.11.9", ""},
 	} {
 		cases := []string{"ok", "signature", "missing", "duplicate", "bad hex", "wrong size", "download"}
@@ -21,9 +25,10 @@ func TestVerification(t *testing.T) {
 		for _, failure := range cases {
 			t.Run(vendor.name+"/"+failure, func(t *testing.T) {
 				text := read(t, "testdata/"+vendor.name+".txt")
+				p := pin{Name: vendor.name, repo: "vendor/tool", image: manifest.UbuntuImage{Ubuntu: "24.04", Codename: "noble"}}
 				switch failure {
 				case "missing":
-					text = strings.Split(text, "\n")[0]
+					text = strings.Join(strings.Split(text, "\n")[:len(p.arches())-1], "\n") + "\n"
 				case "duplicate":
 					text += text
 				case "bad hex":
@@ -41,7 +46,7 @@ func TestVerification(t *testing.T) {
 						return "public key"
 					case strings.HasSuffix(url, "SHA256SUMS"), strings.HasSuffix(url, "checksums.txt"):
 						return text
-					case strings.HasSuffix(url, ".asc"), strings.HasSuffix(url, ".sig"), strings.HasSuffix(url, ".pem"):
+					case strings.HasSuffix(url, ".asc"), strings.HasSuffix(url, "/noble/release-20261213/SHA256SUMS.gpg"), strings.HasSuffix(url, ".sig"), strings.HasSuffix(url, ".pem"):
 						return "signature material"
 					}
 					t.Fatalf("unexpected download %s", url)
@@ -92,9 +97,9 @@ func TestVerification(t *testing.T) {
 					}
 					return []byte(status), nil
 				}
-				sums, err := c.checksums(pin{Name: vendor.name, repo: "vendor/tool"}, vendor.version)
+				sums, err := c.checksums(p, vendor.version)
 				if failure == "ok" {
-					if err != nil || !verified || len(sums) != 2 || !strings.Contains(text, sums["amd64"]) || !strings.Contains(text, sums["arm64"]) {
+					if err != nil || !verified || len(sums) != len(p.arches()) || !strings.Contains(text, sums["amd64"]) || !strings.Contains(text, sums["arm64"]) {
 						t.Fatalf("%v %v", sums, err)
 					}
 				} else if err == nil || sums != nil {

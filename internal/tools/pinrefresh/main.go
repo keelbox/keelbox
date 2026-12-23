@@ -46,6 +46,7 @@ type pin struct {
 	Written      bool     `json:"written"`
 
 	repo              string
+	image             manifest.UbuntuImage
 	currentSums, sums map[string]string
 }
 
@@ -56,6 +57,8 @@ func pins(m *manifest.Manifest) []pin {
 		{Name: "pnpm", Current: m.Pnpm, repo: "pnpm/pnpm"},
 		{Name: "caddy", Current: m.Caddy.Version, currentSums: m.Caddy.SHA512, repo: "caddyserver/caddy"},
 		{Name: "restic", Current: m.Restic.Version, currentSums: m.Restic.SHA256, repo: "restic/restic"},
+		{Name: "lima", Current: m.Lima.Version, currentSums: m.Lima.SHA256, repo: "lima-vm/lima"},
+		{Name: imagePin, Current: m.UbuntuImage.Version, currentSums: m.UbuntuImage.SHA256, image: m.UbuntuImage},
 		{Name: "tmux.resurrect", Current: m.Tmux.Resurrect, repo: "tmux-plugins/tmux-resurrect"},
 		{Name: "tmux.continuum", Current: m.Tmux.Continuum, repo: "tmux-plugins/tmux-continuum"},
 	}
@@ -64,12 +67,14 @@ func pins(m *manifest.Manifest) []pin {
 func (c checker) check(p *pin) {
 	p.Security = "unknown"
 	p.Source = "https://github.com/" + p.repo + "/security/advisories"
-	if p.Name == "node" {
+	switch p.Name {
+	case "node":
 		p.Source = nodeIndex
+	case imagePin:
+		p.Source = p.images()
 	}
 	err := c.discover(p)
-	switch p.Name {
-	case "mise", "restic", "caddy":
+	if p.currentSums != nil {
 		sums, checkErr := c.checksums(*p, p.Current)
 		if checkErr == nil && !maps.Equal(sums, p.currentSums) {
 			checkErr = fmt.Errorf("manifest checksums for %s %s differ from the signed list", p.Name, p.Current)
