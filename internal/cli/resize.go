@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -483,11 +484,13 @@ func yamlValue(doc []byte, path []string) (string, error) {
 		}
 		v = m[k]
 	}
-	s, ok := v.(string)
-	if !ok {
-		return "", errors.New("not a string")
+	switch v := v.(type) {
+	case string:
+		return v, nil
+	case int:
+		return strconv.Itoa(v), nil
 	}
-	return s, nil
+	return "", errors.New("not a string or a number")
 }
 
 var (

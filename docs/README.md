@@ -5,15 +5,14 @@ keelbox sets up an Ubuntu machine as a box for AI coding agents. New to it? Foll
 ## Start
 
 - [Your first box](getting-started.md): install, `keelbox up`, a running agent.
-- [Where a box can run](guides/where-to-run.md): the four clouds, a server you have, a machine at home, and what each costs.
+- [Where a box can run](guides/where-to-run.md): a cloud, a VM on your Mac, a server you have, and what each costs.
 - [Install keelbox](guides/installing.md): the installer, Homebrew, checking the download, removing keelbox.
 - [Common questions](guides/faq.md): subscriptions, cost, clouds and your code.
 
 ## Other ways to set up
 
-Read these if your box is not a new cloud server, or if you set up boxes from scripts.
-
 - [A server you already have](guides/adopting-a-box.md): over SSH, or one you create with a cloud-config.
+- [A box in a VM on your Mac](guides/mac-vm.md): start, stop, sleep.
 - [A machine already in use, at home or this one](guides/machine-in-use.md): what changes on it, `plan --impact`, `--adopt`.
 - [Cloud sign-ins and permissions](guides/credentials.md): what to install, the sign-in command, what it can reach.
 - [Without the wizard: flags, CI, config by hand](guides/automation.md): `--yes`, exit codes, `init`, `plan`, `apply`.

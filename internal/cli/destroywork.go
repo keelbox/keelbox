@@ -32,10 +32,10 @@ const workCheckTimeout = 2 * time.Minute
 var boxProjects = func(ctx context.Context, cfg *config.Config, ip string, o options) (*snapshot.Projects, error) {
 	ctx, cancel := context.WithTimeout(ctx, workCheckTimeout)
 	defer cancel()
-	public := addr{ip, cfg.Target.SSH.Port}
-	if name := cfg.Target.SSH.Host; name != "" {
-		public = addr{name, cfg.Target.SSH.Port}
+	if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
+		return nil, err
 	}
+	public := publicAddr(cfg, ip)
 	var out, errOut bytes.Buffer
 	q := options{json: true, sshUser: o.sshUser, binary: o.binary, configFile: o.configFile}
 	if code := runSSH(ctx, "status", cfg, reach(ctx, cfg, public, io.Discard), q, &out, &errOut); code != 0 {

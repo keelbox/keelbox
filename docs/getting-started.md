@@ -10,7 +10,7 @@ This page takes you from nothing to an AI coding agent at work on a new Hetzner 
 - A GitHub account, if the agent is to push code.
 - Optionally, [Tailscale](https://tailscale.com) running on this computer.
 
-The server is billed from the moment it exists until you delete it. To use a machine you already have instead, see [where a box can run](guides/where-to-run.md).
+The server is billed from the moment it exists until you delete it. Free instead: [a VM on your Mac](guides/mac-vm.md), or [a machine you have](guides/where-to-run.md).
 
 ## Install
 
@@ -44,7 +44,7 @@ It asks its questions in seven steps; Enter takes the highlighted answer. Ctrl-C
   ↑↓ move · 1-4 pick · Enter choose
 ```
 
-Choose 3, A new cloud server, then Hetzner. On a Mac the menu has no This machine row, so the cloud server is 2. Name the box: Enter takes `devbox`; this page uses `acme`.
+Choose 3, A new cloud server, then Hetzner. On a Mac with Apple silicon, row 2 is An Ubuntu VM on this Mac; on an older Mac there is no such row, so the cloud server is 2. Name the box: Enter takes `devbox`; this page uses `acme`.
 
 ### Step 2: Hetzner token
 

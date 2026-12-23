@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +39,9 @@ func loadDraft() (upDraft, bool) {
 		// on with it would only be refused again, so the question is asked.
 		delete(d.Answers, "provider")
 	}
+	if d.Answers["provider"] == viaVM && vmUnsupported(context.Background(), "") != nil {
+		delete(d.Answers, "provider")
+	}
 	if len(d.Answers) == 0 {
 		return upDraft{}, false
 	}
@@ -73,6 +77,8 @@ func (d upDraft) describe() string {
 		}
 	case viaLocal:
 		s = "this machine"
+	case viaVM:
+		s = "an Ubuntu VM on this Mac"
 	case viaHetzner:
 		s = "a new Hetzner server"
 		if l := a["location"]; l != "" {

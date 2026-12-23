@@ -74,6 +74,9 @@ func (h *upHooks) server(ip string) {
 type upRunner interface {
 	// create makes a cloud server and applies it (keelbox create).
 	create(ctx context.Context, cfg *config.Config, o options, stdout, stderr io.Writer) int
+	// vmReady starts the box's VM on this Mac unless it runs, and with
+	// create makes it if it is not there.
+	vmReady(ctx context.Context, cfg *config.Config, o options, create bool, stdout, stderr io.Writer) int
 	// apply converges the box as keelbox apply does, as o.sshUser when set.
 	apply(ctx context.Context, cfg *config.Config, o options, stdout, stderr io.Writer) int
 	// reachable reports whether user can log in to the box at host now.
@@ -211,6 +214,7 @@ var routeSteps = map[string][]string{
 	viaDO:        {"Where the box runs", "DigitalOcean sign-in", "Server", "Agents and access", "Review", "Set up", "Sign in"},
 	viaGCP:       {"Where the box runs", "Google Cloud sign-in", "Server", "Agents and access", "Review", "Set up", "Sign in"},
 	viaSSH:       {"Where the box runs", "Server", "Agents and access", "What runs there", "Review", "Set up", "Sign in"},
+	viaVM:        {"Where the box runs", "Virtual machine", "Agents and access", "Review", "Create the VM", "Set up", "Sign in"},
 	viaLocal:     {"Where the box runs", "This machine", "Agents and access", "What runs here", "Review", "Set up", "Sign in"},
 	viaCloudInit: {"Where the box runs", "Cloud-config", "Agents and access", "Review", "Create the server", "Set up", "Sign in"},
 }
@@ -643,6 +647,7 @@ func whereChoices() []prompt.Choice {
 	choices := []prompt.Choice{
 		{Key: viaSSH, Label: "An existing server (SSH)", Detail: "a home server, mini PC, VM or VPS you reach over SSH"},
 		{Key: viaLocal, Label: "This machine", Detail: "set up the Ubuntu machine you are on, with sudo"},
+		{Key: viaVM, Label: "An Ubuntu VM on this Mac", Detail: "keelbox creates it, with everything it needs; works while the Mac is awake"},
 		{Key: whereCloud, Label: "A new cloud server", Detail: "keelbox creates it at " + orList(names)},
 		{Key: viaCloudInit, Label: "A server I create myself (cloud-config)", Detail: "any provider: paste a snippet keelbox prints, no token"},
 	}
@@ -651,12 +656,15 @@ func whereChoices() []prompt.Choice {
 		// leads to a refusal, and a kept answer would repeat it.
 		choices = slices.DeleteFunc(choices, func(c prompt.Choice) bool { return c.Key == viaLocal })
 	}
+	if vmUnsupported(context.Background(), "") != nil {
+		choices = slices.DeleteFunc(choices, func(c prompt.Choice) bool { return c.Key == viaVM })
+	}
 	return choices
 }
 
 // providerNames are the values --provider takes, as a sentence lists them.
 func providerNames() string {
-	names := []string{viaSSH, viaLocal}
+	names := []string{viaSSH, viaLocal, viaVM}
 	for _, e := range cloudEntries() {
 		names = append(names, e.via)
 	}
@@ -689,6 +697,7 @@ type answers struct {
 	adopt       bool          // the owner accepted what the first apply cuts off or replaces
 	tokenStored bool          // the Hetzner token is in the credential store
 	rename      bool          // the machine's hostname becomes the box name
+	vmKept      bool          // vm: this Mac holds the box's VM already
 	offerRC     bool          // ask about Remote Control after the Claude Code sign-in
 }
 
@@ -754,6 +763,8 @@ func (w *wizard) configure(ctx context.Context, name string) (*config.Config, up
 		err = w.askCloudInit(&a)
 	case viaLocal:
 		a.starter.Provider = config.ProviderLocal
+	case viaVM:
+		err = w.askVM(ctx, &a)
 	default:
 		if e, ok := cloudNamed(a.via); ok {
 			err = e.ask(ctx, w, &a)
@@ -951,12 +962,17 @@ func (w *wizard) askRename(a *answers) error {
 // cloud creates it. --provider answers both.
 func (w *wizard) askWhere(ctx context.Context, a *answers) error {
 	if p := w.o.provider; p != "" {
-		if _, cloud := cloudNamed(p); !cloud && p != viaSSH && p != viaLocal && p != viaCloudInit {
+		if _, cloud := cloudNamed(p); !cloud && p != viaSSH && p != viaLocal && p != viaVM && p != viaCloudInit {
 			return fmt.Errorf("--provider %q: use %s", p, providerNames())
 		}
 		if p == viaLocal {
 			if err := localUnsupported(w.box); err != nil {
 				return err // before it is kept, so keelbox up does not repeat it
+			}
+		}
+		if p == viaVM {
+			if err := vmUnsupported(ctx, w.box); err != nil {
+				return err
 			}
 		}
 		a.via = p
@@ -1475,7 +1491,7 @@ func (w *wizard) askAgents(a *answers) error {
 	case w.o.set["tailscale"]:
 		s.NoTailscale = !w.o.tailscale
 	case w.p.Interactive():
-		w.hint(tailscaleHint)
+		w.hint(tailscaleHint(a.via))
 		ok, err := w.p.Confirm("Use Tailscale to reach the box?", true)
 		if err != nil {
 			return err
@@ -1557,8 +1573,13 @@ var sizeHint = ui.Unbroken("2 vCPU") + " and " + ui.Unbroken("4 GB") + " are eno
 
 // tailscaleHint says what Tailscale is and what a yes changes, before the
 // question that offers it.
-const tailscaleHint = "Tailscale is a private network between your devices. With it, SSH from outside that network closes once keelbox reaches the box over it; " +
-	"without it, the box is reached over public SSH only. Yes is the recommended answer."
+func tailscaleHint(via string) string {
+	change := "With it, SSH from outside that network closes once keelbox reaches the box over it; without it, the box is reached over public SSH only."
+	if via == viaVM {
+		change = "With it, your phone and other computers reach the VM; without it, only this Mac does."
+	}
+	return "Tailscale is a private network between your devices. " + change + " Yes is the recommended answer."
+}
 
 // permissionModes are the answers to askPermissions, in the order asked:
 // the default first.
@@ -1730,6 +1751,9 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 			user = "admin"
 		}
 		row("where", fmt.Sprintf("%s over SSH, first as %s", s.SSHHost, user))
+	case viaVM:
+		rows = append(rows, vmRows(st, a)...)
+		question = "Create the VM and set it up?"
 	case viaCloudInit:
 		row("where", "a server you create with the cloud-config keelbox prints next")
 	case viaLocal:
@@ -1777,6 +1801,10 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 		row("git", `none: without a name and email git on the box refuses to commit. Set them with --git-name "Your Name" --git-email you@example.com, or later under users.agent.git in the config`)
 	}
 	switch {
+	case a.via == viaVM && s.NoTailscale:
+		row("access", "SSH from this Mac only (no Tailscale)")
+	case a.via == viaVM:
+		row("access", "SSH from this Mac, and Tailscale from your phone and other computers")
 	case s.NoTailscale:
 		row("access", "SSH only (no Tailscale), open to the LAN and the internet")
 	case s.PublicSSH == string(config.PublicSSHLAN):
@@ -1985,6 +2013,21 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 		st.Stage, w.progressed = stage, true
 		return saveUpState(box, st)
 	}
+	if st.Via == viaVM {
+		// Created once, and from then on only started.
+		created := st.done(stageServer)
+		if !created {
+			w.step("Create the VM")
+		}
+		if code := w.run.vmReady(ctx, cfg, w.o, !created, w.out, w.errOut); code != 0 {
+			return code, nil // it said why, and what to do
+		}
+		if !created {
+			if err := save(stageServer); err != nil {
+				return 1, err
+			}
+		}
+	}
 	if st.Stage == stageReady {
 		w.ready(cfg, st)
 		return 0, nil
@@ -2133,6 +2176,8 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 			switch {
 			case cfg.Target.Provider == config.ProviderLocal:
 				w.again("applying %s again to set up Remote Control", box)
+			case cfg.Target.Provider == config.ProviderVM:
+				w.again("applying %s again after the sign-ins", box)
 			case cfg.Tailscale() && contains(st.Left, "tailscale"):
 				w.again("applying %s again; public SSH stays open until it is on the tailnet", box)
 			case cfg.Tailscale():
@@ -2188,7 +2233,7 @@ func (st upState) boxName(cfg *config.Config) string {
 // not change it.
 func (w *wizard) ignoredFlags(box string) {
 	var ignored []string
-	for _, f := range []string{"provider", "size", "location", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"} {
+	for _, f := range []string{"provider", "size", "location", "cpus", "memory", "disk", "autostart", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"} {
 		if w.o.set[f] {
 			ignored = append(ignored, "--"+f)
 		}

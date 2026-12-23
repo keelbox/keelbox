@@ -153,6 +153,12 @@ func forgetPlanFor(box string, cfg *config.Config) forgetPlan {
 		server:    "not touched: it stays set up as it is",
 		after:     "The machine is not touched.",
 	}
+	if r, _ := vmOf(cfg); r != nil {
+		plan.serverKey = "the VM"
+		plan.server = "stays on this Mac with its disk. keelbox up " + box + " --provider vm takes it up again. To delete it instead: keelbox destroy " + box
+		plan.after = "Its VM and disk stay on this Mac; to take it up again: keelbox up " + box + " --provider vm."
+		return plan
+	}
 	left, cloud := cloudLeft[cfg.Target.Provider]
 	if !cloud {
 		return plan

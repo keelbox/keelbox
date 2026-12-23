@@ -113,6 +113,7 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 
 | Path | Module | Notes |
 |---|---|---|
+| `/etc/ssh/sshd_config.d/50-keelbox-vm.conf` | none | Only on a VM on your Mac, written when it is created: `UnusedConnectionTimeout`, so that the connection Lima starts the VM over does not count as a login for good. |
 | `/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf` | host | Only while public SSH is closed: `DenyUsers *` on non-tailnet, non-loopback addresses. |
 | `/etc/ssh/sshd_config.d/01-keelbox.conf` | host | Key-only SSH, no root login, no X11 forwarding, no agent forwarding for the agent. Numbered `01-` because sshd keeps the first value it reads. Validated with `sshd -t` and rolled back on failure; sshd is reloaded, not restarted. |
 | `/etc/cloud/cloud.cfg.d/99-keelbox.cfg` | host | Only where cloud-init identifies AWS: `ssh_deletekeys: false`, `preserve_hostname: true`, `users: []`, so a disk booted on a new instance (after `resize` or `resume`) keeps its host keys, hostname and accounts. Also written for `provider: ssh` machines on AWS. See [AWS](clouds.md#aws-lightsail). |

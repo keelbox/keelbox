@@ -26,6 +26,7 @@ type fakeRunner struct {
 	skillsOffered int
 	// results by call name; default 0 / true.
 	createCode, applyCode int
+	vmCode                int // of making or starting a VM
 	signed                bool
 	login_                loginResult // what the sign-in step ends with
 	rootReachable         bool
@@ -105,6 +106,11 @@ func (f *fakeRunner) create(_ context.Context, cfg *config.Config, o options, st
 		done()
 	}
 	return f.createCode
+}
+
+func (f *fakeRunner) vmReady(_ context.Context, cfg *config.Config, _ options, create bool, _, _ io.Writer) int {
+	f.calls = append(f.calls, map[bool]string{true: "create ", false: "start "}[create]+cfg.Box)
+	return f.vmCode
 }
 
 func (f *fakeRunner) apply(_ context.Context, cfg *config.Config, o options, _, _ io.Writer) int {
@@ -421,7 +427,7 @@ func TestUpNonInteractiveNeedsInputs(t *testing.T) {
 		{[]string{"up", "acme", "--provider", "ssh"}, "--host"},
 		{[]string{"up", "acme", "--provider", "ssh", "--host", "10.0.0.5"}, "--yes"},
 		{[]string{"up", "acme", "--provider", "hetzner", "--yes"}, "--token-file"},
-		{[]string{"up", "acme", "--provider", "azure"}, "ssh, local, hetzner, aws, digitalocean, gcp or cloud-init"},
+		{[]string{"up", "acme", "--provider", "azure"}, "ssh, local, vm, hetzner, aws, digitalocean, gcp or cloud-init"},
 		{[]string{"up", "Bad_Name"}, "keelbox up bad-name"},
 		{[]string{"up", "acme", "--provider", "ssh", "--host", "10.0.0.5", "--agents", "gemini", "--yes"}, "--agents"},
 	}

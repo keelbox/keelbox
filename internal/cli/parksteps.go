@@ -109,6 +109,16 @@ func (v *stepView) begin(label, hint string) {
 	}()
 }
 
+// hint replaces what is shown under the step that runs, such as how much
+// of a download is here.
+func (v *stepView) hint(text string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.cur != nil {
+		v.cur.hint = text
+	}
+}
+
 // say is a line of the plain log, which the list replaces on a terminal.
 func (v *stepView) say(format string, a ...any) {
 	if !v.live {

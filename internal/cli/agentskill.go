@@ -29,7 +29,7 @@ const managedMark = "Managed by keelbox"
 // agentSkillAsk are the keelbox commands an agent here runs only after the
 // user says yes; agentSkillDeny those it never runs.
 var (
-	agentSkillAsk = []string{"up", "create", "apply", "add", "update", "rollback", "restore", "resize", "park", "resume",
+	agentSkillAsk = []string{"up", "create", "apply", "add", "update", "rollback", "restore", "resize", "park", "resume", "start", "stop",
 		"reboot", "destroy", "forget", "forget-token", "self-update", "skills", "ssh-config", "login", "agent-skill"}
 	agentSkillDeny = []string{"approve", "deny"}
 )

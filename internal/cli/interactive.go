@@ -42,8 +42,14 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 	switch cfg.Target.Provider {
 	case config.ProviderLocal:
 		return &shell{user: user}, nil
-	case config.ProviderSSH:
-		a := reach(ctx, cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, stderr)
+	case config.ProviderSSH, config.ProviderVM:
+		if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
+			return nil, err
+		}
+		a := publicAddr(cfg, "")
+		if r, _ := vmOf(cfg); r == nil { // a VM on this Mac is nearest at its own port
+			a = reach(ctx, cfg, a, stderr)
+		}
 		return &shell{ssh: sshTarget(cfg, a, o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {

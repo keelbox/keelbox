@@ -15,7 +15,7 @@ import (
 // boxes/<box>.up.json so a second keelbox up continues where the first
 // stopped. It holds no secrets.
 type upState struct {
-	Via   string `json:"via"`   // how the box is reached: hetzner, aws, digitalocean, gcp, ssh, cloud-init or local
+	Via   string `json:"via"`   // how the box is reached: hetzner, aws, digitalocean, gcp, vm, ssh, cloud-init or local
 	Stage string `json:"stage"` // the last stage completed
 	// Address is the server's public address, once known.
 	Address string `json:"address,omitempty"`
@@ -61,6 +61,7 @@ const (
 	viaAWS       = "aws"
 	viaDO        = "digitalocean"
 	viaGCP       = "gcp"
+	viaVM        = "vm"
 	viaSSH       = "ssh"
 	viaCloudInit = "cloud-init"
 	viaLocal     = "local"
@@ -126,6 +127,7 @@ const (
 	stateNeedsSignIn  = "needs sign-in"
 	stateApplyPending = "signed in, apply pending"
 	stateParked       = "parked"
+	stateStopped      = "VM stopped"
 	stateDestroyed    = "server destroyed"
 	stateBroken       = "config error"
 	stateUnreachable  = "unreachable"
@@ -144,7 +146,7 @@ func (st upState) describe(box string) string {
 		switch {
 		case st.Applying:
 			return statePartWay + ": keelbox up " + box
-		case isCloud(st.Via) && st.Stage == stageConfigured:
+		case makesMachine(st.Via) && st.Stage == stageConfigured:
 			return stateNotCreated + ": keelbox up " + box
 		}
 		return stateNotApplied + ": keelbox up " + box

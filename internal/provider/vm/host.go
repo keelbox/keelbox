@@ -29,6 +29,10 @@ type Size struct {
 	CPUs, MemoryGiB, DiskGiB int
 }
 
+func (s Size) String() string {
+	return fmt.Sprintf("%d CPUs, %d GB of memory and up to %d GB of disk", s.CPUs, s.MemoryGiB, s.DiskGiB)
+}
+
 // The least a box works in, and what keelbox leaves for macOS.
 const (
 	MinCPUs      = config.MinVMCPUs
@@ -81,16 +85,16 @@ func (h Host) Suggested() Size {
 	return Size{CPUs: min(max(h.CPUs/2, MinCPUs), 4), MemoryGiB: min(max(h.MemoryGiB/4, MinMemoryGiB), 8), DiskGiB: 64}
 }
 
-// MaxMemoryGiB is the most memory a VM gets on this Mac.
-func (h Host) MaxMemoryGiB() int { return h.MemoryGiB - macMemoryGiB }
-
-// Fits returns why the Mac cannot give a VM this size, or nil.
+// Fits returns why a box cannot run in a VM of this size on this Mac, or
+// nil.
 func (h Host) Fits(s Size) error {
-	switch {
-	case s.CPUs > h.CPUs:
-		return fmt.Errorf("%d CPUs is more than this Mac has; use %d to %d", s.CPUs, MinCPUs, h.CPUs)
-	case s.MemoryGiB > h.MaxMemoryGiB():
-		return fmt.Errorf("%d GB of memory leaves too little for macOS on a Mac with %d GB; use %d to %d", s.MemoryGiB, h.MemoryGiB, MinMemoryGiB, h.MaxMemoryGiB())
+	switch most := h.MemoryGiB - macMemoryGiB; {
+	case s.CPUs < MinCPUs || s.CPUs > h.CPUs:
+		return fmt.Errorf("a VM here gets %d to %d CPUs, not %d", MinCPUs, h.CPUs, s.CPUs)
+	case s.MemoryGiB < MinMemoryGiB || s.MemoryGiB > most:
+		return fmt.Errorf("a VM here gets %d to %d GB of memory, not %d: macOS keeps %d", MinMemoryGiB, most, s.MemoryGiB, macMemoryGiB)
+	case s.DiskGiB < config.MinVMDiskGiB:
+		return fmt.Errorf("a VM's disk is %d GB or more, not %d", config.MinVMDiskGiB, s.DiskGiB)
 	}
 	return nil
 }

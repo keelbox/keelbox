@@ -34,7 +34,7 @@ var agentCommands = map[string]bool{
 // laptopCommands reach a box from somewhere else.
 var laptopCommands = map[string]bool{
 	"ssh": true, "attach": true, "login": true, "up": true, "create": true, "destroy": true,
-	"resize": true, "park": true, "resume": true, "add": true, "update": true,
+	"resize": true, "park": true, "resume": true, "start": true, "stop": true, "add": true, "update": true,
 	"forget": true, "forget-token": true, "self-update": true, "reports": true,
 	"ls": true, "boxes": true, "sessions": true, "notify": true,
 	// The owner's side of the agent's package requests: the agent does

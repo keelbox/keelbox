@@ -40,8 +40,8 @@ func (realRunner) apply(ctx context.Context, cfg *config.Config, o options, stdo
 		return runCloud(ctx, "apply", cfg, o, os.Stdin, stdout, stderr)
 	}
 	switch cfg.Target.Provider {
-	case config.ProviderSSH:
-		code, _ := applyBox(ctx, cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, o, stdout, stderr)
+	case config.ProviderSSH, config.ProviderVM:
+		code, _ := applyBox(ctx, cfg, publicAddr(cfg, ""), o, stdout, stderr)
 		return code
 	}
 	if os.Geteuid() == 0 {

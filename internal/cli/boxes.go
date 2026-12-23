@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -188,9 +189,12 @@ func listRow(name string) boxRow {
 	if hasState && st.Via == viaCloudInit {
 		row.provider = "ssh (cloud-init)"
 	}
+	mine, _ := vmOf(cfg)
 	switch {
 	case cfg.Target.Provider == config.ProviderLocal:
 		row.address = "this machine"
+	case mine != nil:
+		row.address = "this Mac"
 	case hasState && st.Address != "":
 		row.address = st.Address
 	case cfg.Target.SSH.Host != "":
@@ -215,7 +219,10 @@ func listRow(name string) boxRow {
 			row.status += "; " + c
 		}
 	}
-	if m, ok := loadDestroyedMark(name); ok && isCloud(cfg.Target.Provider) {
+	if mine != nil && row.state == "" && !mine.Listening(context.Background()) {
+		row.status, row.state = stateStopped+": keelbox start "+name, stateStopped
+	}
+	if m, ok := loadDestroyedMark(name); ok && makesMachine(cfg.Target.Provider) {
 		// keelbox destroy deleted the server and kept the config.
 		row.address, row.status, row.state = "-", destroyedStatus(name, m.At), stateDestroyed
 	}
@@ -229,7 +236,7 @@ func listRow(name string) boxRow {
 // statusCell marks a box's status and paints the commands in it: a tick
 // for ready, a bang for every state that needs something done (keelbox up
 // to continue, a sign-in left), a cross for a config error, a bullet for a
-// box without a server (parked, destroyed). The words carry the meaning;
+// box without a server (parked, destroyed) or with its VM off. The words carry the meaning;
 // the mark and colour help. A command stays whole when the cell wraps.
 func statusCell(st ui.Style, s string) string {
 	if !st.Live {
@@ -241,7 +248,7 @@ func statusCell(st ui.Style, s string) string {
 		return st.Tick() + " " + s
 	case strings.HasPrefix(s, stateBroken):
 		return st.Cross() + " " + painted
-	case strings.HasPrefix(s, stateParked), strings.HasPrefix(s, stateDestroyed):
+	case strings.HasPrefix(s, stateParked), strings.HasPrefix(s, stateDestroyed), strings.HasPrefix(s, stateStopped):
 		return st.Faint(st.Bullet()) + " " + painted
 	case strings.Contains(s, ": keelbox "):
 		return st.Bang() + " " + painted

@@ -44,6 +44,9 @@ func sshTarget(cfg *config.Config, a addr, o options, stdout, stderr io.Writer) 
 	if o.sshUser != "" {
 		s.User = o.sshUser
 	}
+	if r, _ := vmOf(cfg); r != nil && a == publicAddr(cfg, "") {
+		s.HostKeyAlias = r.Alias()
+	}
 	s.AskSudo = o.askSudo
 	s.Outside = outsideAddrs(cfg, o)
 	if prompt.IsTerminal(os.Stdin) {

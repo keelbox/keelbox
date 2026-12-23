@@ -4,7 +4,7 @@
 keelbox up
 ```
 
-The first question of `keelbox up` is where the box runs: a new cloud server, or a machine you already have. Either needs Ubuntu 24.04 or 26.04 with internet access over IPv4, on amd64 or arm64. An IPv6-only server needs NAT64 with DNS64, because GitHub has no IPv6 address. One or two agents need 2 vCPU and 4 GB of memory.
+The first question of `keelbox up` is where the box runs: a new cloud server, a VM on this Mac, or a machine you already have. A machine you have needs Ubuntu 24.04 or 26.04 with internet access over IPv4, on amd64 or arm64. An IPv6-only server needs NAT64 with DNS64, because GitHub has no IPv6 address. One or two agents need 2 vCPU and 4 GB of memory.
 
 ## A new cloud server
 
@@ -29,6 +29,10 @@ On every cloud:
 
 What to install and how to narrow each sign-in: [cloud sign-ins and permissions](credentials.md). How each cloud resizes, parks and resumes: [the four clouds](../reference/clouds.md).
 
+## A VM on your Mac
+
+On a Mac with Apple silicon, keelbox makes an Ubuntu VM and sets it up as the box, with nothing for you to install and no bill. It works while the Mac is awake. keelbox can stop, start, resize and delete it: [a box in a VM on your Mac](mac-vm.md).
+
 ## A server or machine you already have
 
 | | A server you reach over SSH | A server you create yourself | This machine |
@@ -37,7 +41,7 @@ What to install and how to narrow each sign-in: [cloud sign-ins and permissions]
 | What you need | SSH as root, or as an account with sudo | to paste a snippet keelbox prints into the provider's form | sudo |
 | Guide | [a server you already have](adopting-a-box.md) | [a server you already have](adopting-a-box.md) | [a machine already in use](machine-in-use.md) |
 
-`keelbox up` offers this machine only on Linux. A Mac manages boxes and cannot be one, but an Ubuntu VM on it can, set up as a server you reach over SSH.
+`keelbox up` offers this machine only on Linux. A Mac cannot be a box, but a [VM on it](#a-vm-on-your-mac) can. A VM you made yourself is set up as a server you reach over SSH.
 
 None of these needs a token or a cloud sign-in. The firewall is UFW on the box, with no cloud firewall in front unless you add one.
 

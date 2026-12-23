@@ -182,6 +182,9 @@ func agentsSentence(cfg *config.Config) string {
 // proof it says what closes SSH and how to see whether it has, not that it
 // is closed.
 func reachSentence(ss ui.Style, cfg *config.Config, st upState, reached bool) string {
+	if cfg.Target.Provider == config.ProviderVM {
+		return vmReach(ss, cfg, st)
+	}
 	box := cfg.Box
 	local := cfg.Target.Provider == config.ProviderLocal
 	login, apply := ss.Cmd("keelbox login "+box+" tailscale"), ss.Cmd("keelbox apply "+box)
@@ -264,6 +267,9 @@ func phoneRows(ss ui.Style, cfg *config.Config, st upState) []ui.Line {
 	if cfg.Tailscale() && !contains(st.Left, "tailscale") {
 		return []ui.Line{ui.Row("Phone over SSH", "add your phone's key to the box first:"), guide}
 	}
+	if cfg.Target.Provider == config.ProviderVM {
+		return []ui.Line{ui.Row("Phone over SSH", "once the box is on your tailnet, with your phone's key on it:"), guide}
+	}
 	ssh := ss.Cmd(fmt.Sprintf("ssh %s@%s", cfg.Users.Agent.Name, firstNonEmpty(st.Address, cfg.Target.SSH.Host, cfg.Box)))
 	return []ui.Line{ui.Row("Phone over SSH", ssh+" from an SSH app, once your phone's key is on the box:"), guide}
 }
@@ -298,6 +304,9 @@ func checkRows(ss ui.Style, cfg *config.Config) [][3]string {
 	if cfg.Target.Provider == config.ProviderLocal {
 		return rows
 	}
+	if cfg.Target.Provider == config.ProviderVM {
+		rows = append(rows, [3]string{"Turn it off", ss.Cmd("keelbox stop " + box), ss.Dim("and on: ") + ss.Cmd("keelbox start "+box)})
+	}
 	note := "for anything that needs root"
 	if !cfg.AgentSudo() {
 		note += "; the agent has no sudo"
@@ -313,6 +322,9 @@ func leftToDo(ss ui.Style, cfg *config.Config, name string) string {
 	case "tailscale":
 		if cfg.Target.Provider == config.ProviderLocal {
 			return "join the tailnet: " + login("tailscale") + "; public SSH closes at the next keelbox apply from a machine on the tailnet"
+		}
+		if cfg.Target.Provider == config.ProviderVM {
+			return "join the tailnet, to reach it from your other devices: " + login("tailscale")
 		}
 		return "join the tailnet: " + login("tailscale") + ", then " + ss.Cmd("keelbox apply "+box) + " (closes public SSH)"
 	case "remote-control":

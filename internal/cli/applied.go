@@ -79,6 +79,10 @@ func boxesBehind(have string) []behindBox {
 		if ok {
 			b.with = n.Keelbox
 		}
+		if row.state == stateStopped {
+			b.with += ", stopped"
+			b.next = "keelbox start " + name + " && " + b.next
+		}
 		if row.state == stateParked {
 			b.with += ", parked"
 			b.next = "keelbox resume " + name
