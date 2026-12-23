@@ -73,6 +73,12 @@ type SSH struct {
 	User         string
 	IdentityFile string
 	KnownHosts   string
+	// HostKeyAlias is the name the host keys are pinned under when the
+	// address does not tell machines apart: VMs on this computer share
+	// 127.0.0.1, and a port can pass from one to another. The keys are
+	// pinned by whoever made the machine; none is ever taken from the
+	// connection, and the user's ssh config cannot send it elsewhere.
+	HostKeyAlias string
 	HostKey      string // expected SHA256 fingerprint for a host not yet pinned
 	Binary       string // keelbox binary to upload; default: this executable
 	Stdout       io.Writer
@@ -143,6 +149,9 @@ func (s *SSH) baseOpts() []string {
 	if s.controlDir != "" {
 		// One TCP connection for the whole run.
 		opts = append(opts, "-o", "ControlMaster=auto", "-o", "ControlPath="+s.controlDir+"/%C", "-o", "ControlPersist=60")
+	}
+	if s.HostKeyAlias != "" {
+		opts = append(opts, "-o", "HostKeyAlias="+s.HostKeyAlias, "-o", "HostName="+s.Host, "-o", "ProxyJump=none", "-o", "ProxyCommand=none")
 	}
 	if s.IdentityFile != "" {
 		opts = append(opts, "-i", config.ExpandHome(s.IdentityFile), "-o", "IdentitiesOnly=yes")

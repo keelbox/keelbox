@@ -140,3 +140,33 @@ func TestCopyPinsCarriesTrustToAnotherName(t *testing.T) {
 		t.Errorf("new keys not copied:\n%s", data)
 	}
 }
+
+// Two VMs share an address and can swap ports: each keeps its own pins, and
+// a VM without any is refused, whoever could be asked.
+func TestHostKeyAlias(t *testing.T) {
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	a := &SSH{Host: "127.0.0.1", Port: 48200, User: "admin", KnownHosts: kh, HostKeyAlias: "keelbox-vm-a",
+		ConfirmKeys: func(string, []HostKey) bool { return true }}
+	b := &SSH{Host: "127.0.0.1", Port: 48201, User: "admin", KnownHosts: kh, HostKeyAlias: "keelbox-vm-b", ConfirmKeys: a.ConfirmKeys}
+	key := []HostKey{{Type: "ssh-ed25519", Blob: "AAAAC3NzaC1lZDI1NTE5AAAAIO7ZJOMBOS9WPNRJtuPSd7I/oVaNzM5nfrX9c5NLxivV"}}
+	if err := a.Pin(key); err != nil {
+		t.Fatal(err)
+	}
+	a.Port, b.Port = b.Port, a.Port
+	if !a.IsKnown() || b.IsKnown() {
+		t.Error("pins went with the port")
+	}
+	if err := b.TrustHost(context.Background()); err == nil {
+		t.Error("a key was taken from the connection")
+	}
+	opts := strings.Join(a.baseOpts(), " ")
+	for _, want := range []string{"HostKeyAlias=keelbox-vm-a", "HostName=127.0.0.1", "ProxyCommand=none", "StrictHostKeyChecking=yes"} {
+		if !strings.Contains(opts, want) {
+			t.Errorf("ssh options lack %s: %s", want, opts)
+		}
+	}
+	tailnet := &SSH{Host: "devbox", Port: 22, KnownHosts: kh}
+	if err := tailnet.CopyPinsFrom(a.HostKeyAlias); err != nil || !tailnet.IsKnown() {
+		t.Errorf("the tailnet name did not get the VM's pins: %v", err)
+	}
+}
