@@ -91,12 +91,12 @@ func vmRows(st ui.Style, a *answers) []ui.Line {
 	if missing := openVMs().Missing(); len(missing) > 0 {
 		rows = append(rows, ui.Row("downloads", strings.Join(missing, " and ")+", up to 650 MB, which keelbox checks and keeps to itself; you install nothing"))
 	}
-	runs := "from " + st.Cmd("keelbox start "+a.starter.Box) + " until " + st.Cmd("keelbox stop "+a.starter.Box)
+	runs := "until " + st.Cmd("keelbox stop "+a.starter.Box) + "; " + st.Cmd("keelbox start "+a.starter.Box) + " turns it on again"
 	switch t.Autostart {
 	case config.AutostartLogin:
-		runs = "from when you log in to this Mac"
+		runs = "now, and whenever you log in to this Mac"
 	case config.AutostartBoot:
-		runs = "from when this Mac starts"
+		runs = "now, and whenever this Mac starts"
 	}
 	return append(rows,
 		ui.Row("runs", runs+". It pauses while the Mac sleeps"),
