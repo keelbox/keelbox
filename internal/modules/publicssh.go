@@ -23,6 +23,8 @@ import (
 const (
 	PublicSSHStatusPath = "/var/lib/keelbox/public-ssh.json"
 	sshdTailnetOnly     = "/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf"
+	// sshdVM is there in a VM on the owner's Mac, whose start writes it.
+	sshdVM = "/etc/ssh/sshd_config.d/50-keelbox-vm.conf"
 )
 
 // sshdTailnetOnlyConfig refuses every login unless the connection arrived at
@@ -341,6 +343,15 @@ func PublicSSHClosed(e *engine.Env) bool {
 	return ok && st.State == "closed"
 }
 
+// PublicSSHOpen says who reaches sshd while public SSH is open. Only a port
+// of the Mac's own loopback leads to a VM's.
+func PublicSSHOpen(x system.FS) string {
+	if _, err := x.Stat(sshdVM); err == nil {
+		return "open (to the Mac it runs on)"
+	}
+	return "open (LAN and internet)"
+}
+
 // verifyPublicSSH reports the state, and when closed checks UFW and sshd
 // enforce it.
 func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
@@ -351,7 +362,7 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 		case p.deferred != "":
 			return []engine.Finding{fail("host", "public-ssh", "open: "+p.deferred)}
 		case mode == config.PublicSSHOpen || !e.Cfg.Tailscale():
-			return []engine.Finding{ok("host", "public-ssh", "open (LAN and internet): "+p.reason)}
+			return []engine.Finding{ok("host", "public-ssh", PublicSSHOpen(e.X)+": "+p.reason)}
 		}
 		return []engine.Finding{warn("host", "public-ssh", "open: "+p.reason)}
 	}

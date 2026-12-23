@@ -222,6 +222,12 @@ func TestPublicSSHOpenModeNeverCloses(t *testing.T) {
 		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK {
 			t.Errorf("doctor with public_ssh: %s: %+v", v, f)
 		}
+		if err := s.WriteFile(sshdVM, nil, 0o644, "root", "root"); err != nil {
+			t.Fatal(err)
+		}
+		if f := publicSSHFinding(e, "public-ssh"); !strings.Contains(f.Detail, "to the Mac it runs on") {
+			t.Errorf("doctor in a VM: %+v", f)
+		}
 	}
 }
 
