@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -25,6 +26,16 @@ func create(t *testing.T, v *vm.VMs, box string) *vm.Record {
 	t.Helper()
 	r, err := v.Create(context.Background(), box, guest)
 	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// used is a VM that has run, and is off.
+func used(t *testing.T, v *vm.VMs, box string) *vm.Record {
+	t.Helper()
+	r := create(t, v, box)
+	if err := errors.Join(v.Start(context.Background(), r), v.Stop(context.Background(), r)); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -88,7 +99,7 @@ func TestLifecycle(t *testing.T) {
 			t.Errorf("left in %s: %v", dir, left)
 		}
 	}
-	want := []string{"create", "start", "stop", "edit", "autostart enable", "autostart disable", "delete"}
+	want := []string{"create", "start", "stop", "edit", "autostart enable --condition=login --keep-alive=false", "autostart disable", "delete"}
 	for i, c := range l.Calls {
 		if i >= len(want) || !strings.HasPrefix(c, want[i]) {
 			t.Fatalf("calls %q, want %q", l.Calls, want)
@@ -140,6 +151,8 @@ func TestTemplate(t *testing.T) {
 	}
 }
 
+// A VM that never started is made again; one that did is not, whatever its
+// record says.
 func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 	ctx := context.Background()
 	v, l := vmtest.New(t)
@@ -156,12 +169,36 @@ func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(l.Fail, "create")
-	if again := create(t, v, "devbox"); again.ID != r.ID || !again.Created || l.Downloads != 2 {
+	again := create(t, v, "devbox")
+	if again.ID != r.ID || l.Downloads != 2 {
 		t.Errorf("created again as %+v after %d downloads", again, l.Downloads)
+	}
+	l.Hook = func(command string) {
+		if command == "start" { // keelbox is stopped while the VM starts
+			_ = os.WriteFile(filepath.Join(v.Dir, "lima", r.Instance(), "serialv.log"), nil, 0o600)
+		}
+	}
+	l.Fail["start"] = context.Canceled
+	if err := v.Start(ctx, again); !errors.Is(err, context.Canceled) {
+		t.Fatalf("start: %v", err)
+	}
+	// Found running, it is noted as started, with or without its console.
+	l.Instances[r.Instance()].Status = "Running"
+	if err := v.Start(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(v.Dir, "lima", r.Instance(), "serialv.log")); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := v.Create(ctx, "devbox", guest); err == nil || !strings.Contains(err.Error(), "keelbox start devbox") {
 		t.Errorf("a second create: %v", err)
 	}
+}
+
+type nonsense struct{}
+
+func (nonsense) Run(context.Context, string, string, bool, ...string) ([]byte, error) {
+	return []byte("level=fatal"), nil
 }
 
 // Nothing is changed or deleted unless the VM carries the record's marks.
@@ -183,8 +220,8 @@ func TestOwnership(t *testing.T) {
 		"a symlink": func(_ *vm.VMs, _ *vmtest.Lima, _ *vm.Record, dir string) error {
 			return errors.Join(os.Rename(dir, dir+".real"), os.Symlink(dir+".real", dir))
 		},
-		"a broken VM": func(_ *vm.VMs, l *vmtest.Lima, r *vm.Record, _ string) error {
-			l.Instances[r.Instance()].Status = "Broken"
+		"an answer that makes no sense": func(v *vm.VMs, _ *vmtest.Lima, _ *vm.Record, _ string) error {
+			v.Run = nonsense{}
 			return nil
 		},
 		"no answer": func(_ *vm.VMs, l *vmtest.Lima, _ *vm.Record, _ string) error {
@@ -193,8 +230,9 @@ func TestOwnership(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 			v, l := vmtest.New(t)
-			r := create(t, v, "devbox")
+			r := used(t, v, "devbox")
 			if err := spoil(v, l, r, filepath.Join(v.Dir, "lima", r.Instance())); err != nil {
 				t.Fatal(err)
 			}
@@ -217,12 +255,48 @@ func TestOwnership(t *testing.T) {
 	}
 }
 
+// One that Lima cannot run is keelbox's all the same, and can go.
+func TestBrokenVM(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	r := used(t, v, "devbox")
+	l.Instances[r.Instance()].Status = "Broken"
+	if err := v.Start(ctx, r); err == nil {
+		t.Error("started")
+	}
+	if err := v.Delete(ctx, r); err != nil || len(l.Instances) != 0 {
+		t.Errorf("delete: %v, %d VMs left", err, len(l.Instances))
+	}
+}
+
+// Lima would start a VM whose disk is missing with an empty one.
+func TestMissingDisk(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	r := used(t, v, "devbox")
+	disk := filepath.Join(v.Dir, "lima", r.Instance(), "disk")
+	if err := os.Rename(disk, disk+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	l.Calls = nil
+	if err := v.Start(ctx, r); err == nil || !strings.Contains(err.Error(), disk) || len(l.Calls) != 0 {
+		t.Errorf("start: %v, ran %q", err, l.Calls)
+	}
+	if err := errors.Join(os.Rename(disk+".moved", disk), v.Start(ctx, r)); err != nil {
+		t.Errorf("with its disk back: %v", err)
+	}
+}
+
 // A VM that went missing is reported, never replaced; destroy clears the
-// record.
+// record and the job that starts it.
 func TestMissingVM(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	v, _ := vmtest.New(t)
-	r := create(t, v, "devbox")
+	r := used(t, v, "devbox")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(filepath.Join(v.Dir, "lima", r.Instance())); err != nil {
 		t.Fatal(err)
 	}
@@ -232,16 +306,15 @@ func TestMissingVM(t *testing.T) {
 	if err := v.Delete(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := v.Load("devbox"); again != nil || err != nil {
-		t.Errorf("record left: %+v, %v", again, err)
+	if again, err := v.Load("devbox"); again != nil || err != nil || r.Autostart() != config.AutostartOff {
+		t.Errorf("left: %+v, %v, autostart %s", again, err, r.Autostart())
 	}
 }
 
 func TestDeleteThatFailsCanBeRepeated(t *testing.T) {
 	ctx := context.Background()
 	v, l := vmtest.New(t)
-	r := create(t, v, "devbox")
-	other := create(t, v, "other")
+	r, other := used(t, v, "devbox"), used(t, v, "other")
 	l.Fail["delete"] = errors.New("exit status 1")
 	if err := v.Delete(ctx, r); err == nil {
 		t.Fatal("no error")
@@ -255,6 +328,33 @@ func TestDeleteThatFailsCanBeRepeated(t *testing.T) {
 	}
 	if _, err := v.Inspect(ctx, other); err != nil || len(v.Missing()) != 0 {
 		t.Errorf("the other VM: %v; missing %v", err, v.Missing())
+	}
+}
+
+// With the last VM go keelbox's own files, and nobody else's.
+func TestDeleteLeavesWhatItDoesNotKnow(t *testing.T) {
+	v, _ := vmtest.New(t)
+	r := used(t, v, "devbox")
+	theirs := filepath.Join(v.Dir, "lima", "notes")
+	if err := os.WriteFile(theirs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Delete(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(theirs); err != nil || len(v.Missing()) != 2 {
+		t.Errorf("%v; still here: all but %v", err, v.Missing())
+	}
+}
+
+// A job macOS did not take is not left to look like autostart is on.
+func TestAutostartThatFailsIsUndone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	v, l := vmtest.New(t)
+	r := used(t, v, "devbox")
+	l.EnableFails = errors.New("bootstrap failed")
+	if err := v.SetAutostart(context.Background(), r, config.AutostartLogin); err == nil || r.Autostart() != config.AutostartOff {
+		t.Errorf("%v, autostart %s", err, r.Autostart())
 	}
 }
 
@@ -315,8 +415,40 @@ func TestNoHostKeyOnTheConsole(t *testing.T) {
 	}
 }
 
+// A limactl that hangs is ended at its limit, and the error says which.
+func TestLimactlThatHangs(t *testing.T) {
+	limactl := filepath.Join(t.TempDir(), "limactl")
+	if err := os.WriteFile(limactl, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil { //nolint:gosec // G306: it is run
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, errors.New("no answer within its limit"))
+	defer cancel()
+	start := time.Now()
+	if _, err := (vm.Exec{}).Run(ctx, limactl, t.TempDir(), false, "list"); err == nil || !strings.Contains(err.Error(), "limactl list: no answer within its limit") {
+		t.Errorf("error: %v", err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("it went on for %s", took)
+	}
+}
+
 func TestDownloads(t *testing.T) {
 	ctx := context.Background()
+	t.Run("one at a time", func(t *testing.T) {
+		v, l := vmtest.New(t)
+		var second error
+		v.Progress = func(string, int64, int64) {
+			if second == nil {
+				other := *v
+				other.Progress = nil
+				_, second = other.Create(ctx, "other", guest)
+			}
+		}
+		create(t, v, "devbox")
+		if second == nil || !strings.Contains(second.Error(), "another keelbox is downloading Lima") || l.Downloads != 2 {
+			t.Errorf("the second one: %v; %d downloads", second, l.Downloads)
+		}
+	})
 	t.Run("refuses another checksum", func(t *testing.T) {
 		v, l := vmtest.New(t)
 		l.Tarball = append(bytes.Clone(l.Tarball), 'x')

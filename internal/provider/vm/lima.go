@@ -97,34 +97,44 @@ type instance struct {
 // ErrGone is a VM keelbox created that is no longer on this Mac.
 var ErrGone = errors.New("the VM is not on this Mac any more")
 
-// Inspect returns the state of the VM a record names, after checking that
-// it is the VM keelbox created for the box: its directory, name and the
-// marks in its config all match the record. Every change starts with it.
-func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
+// owned returns the VM a record names, after checking that it is the one
+// keelbox created for the box: its directory, name and the marks in its
+// config all match the record. Every change starts with it.
+func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
 	dir := v.instanceDir(r)
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return State{}, fmt.Errorf("%w: %s is missing, and the box's disk was in it. If you moved it, put it back; to clear what is left and start again: keelbox destroy %s", ErrGone, dir, r.Box)
+		return instance{}, fmt.Errorf("%w: %s is missing, and the box's disk was in it. If you moved it, put it back; to clear what is left and start again: keelbox destroy %s", ErrGone, dir, r.Box)
 	}
 	if err != nil {
-		return State{}, err
+		return instance{}, err
 	}
 	if !fi.IsDir() {
-		return State{}, fmt.Errorf("%s is not a directory; keelbox leaves it alone", dir)
+		return instance{}, fmt.Errorf("%s is not a directory, so keelbox leaves it alone. Put the VM of %s back there, or remove it and run the same command again", dir, r.Box)
 	}
 	if err := v.anyLima(ctx); err != nil {
-		return State{}, err
+		return instance{}, err
 	}
 	out, err := v.lima(ctx, 30*time.Second, "list", "--json", r.Instance())
 	if err != nil {
-		return State{}, err
+		return instance{}, err
 	}
 	var in instance
 	if err := json.Unmarshal(out, &in); err != nil {
-		return State{}, fmt.Errorf("limactl list: unexpected answer for %s: %w", r.Instance(), err)
+		return instance{}, fmt.Errorf("limactl list: unexpected answer for %s: %w", r.Instance(), err)
 	}
 	if in.Name != r.Instance() || !sameDir(in.Dir, dir) || !sameParams(in.Param, r.params()) {
-		return State{}, fmt.Errorf("the VM in %s is not marked as the one keelbox created for %s; keelbox leaves it alone", dir, r.Box)
+		return instance{}, fmt.Errorf("%s does not carry the marks of the VM keelbox created for %s, so keelbox leaves it alone. Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, r.Box, dir, r.Box)
+	}
+	return in, nil
+}
+
+// Inspect returns the state of the VM a record names, if it is keelbox's
+// and in a state to be used.
+func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
+	in, err := v.owned(ctx, r)
+	if err != nil {
+		return State{}, err
 	}
 	if in.Status != "Running" && in.Status != "Stopped" {
 		return State{}, fmt.Errorf("the VM of %s is in a state keelbox does not handle (Lima says %s). Stop what is left of it, then start it: %s && keelbox start %s", r.Box, in.Status, v.forceStop(r), r.Box)

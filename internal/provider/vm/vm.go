@@ -58,8 +58,8 @@ type Record struct {
 	ID string `json:"id"`
 	// Port is the loopback port of the Mac that leads to the guest's sshd.
 	Port int `json:"port"`
-	// Created is set once the VM's disk is there. Until then a leftover
-	// holds nothing, and creating the VM starts over.
+	// Created is set once the VM has started. Until then a leftover holds
+	// nothing, and creating the VM starts over.
 	Created bool `json:"created"`
 }
 
@@ -88,7 +88,12 @@ func (v *VMs) Load(box string) (*Record, error) {
 	}
 	var r Record
 	if err := json.Unmarshal(data, &r); err != nil || r.Box != box || !idRe.MatchString(r.ID) || r.Port < 1 || r.Port > 65535 {
-		return nil, fmt.Errorf("%s does not describe a VM of %s; keelbox changes nothing until it does", path, box)
+		return nil, fmt.Errorf("%s does not describe the VM of %s, so keelbox changes nothing. Put the file back from a backup; or, if there is no VM of %s to keep, remove it: rm '%s'", path, box, box, path)
+	}
+	// A VM with a console has started and may hold work, also where keelbox
+	// was stopped before it could note that.
+	if _, err := os.Lstat(v.console(&r)); err == nil {
+		r.Created = true
 	}
 	return &r, nil
 }
@@ -105,8 +110,8 @@ func (v *VMs) save(r *Record) error {
 const socketMax = 103
 
 // Create makes the VM of a box, without starting it, and returns its
-// record. What an interrupted Create left is made again; a VM that was
-// created is never replaced.
+// record. A VM that never started is made again; one that did is never
+// replaced.
 func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) {
 	r, err := v.Load(box)
 	if err != nil {
@@ -147,7 +152,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := os.RemoveAll(v.instanceDir(r)); err != nil {
+	if err := v.clear(ctx, r); err != nil {
 		return nil, err
 	}
 	tmpl := filepath.Join(v.home(), "_"+r.Instance()+".yaml") // Lima skips names with an underscore
@@ -158,19 +163,24 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if _, err := v.lima(ctx, 5*time.Minute, "create", "--tty=false", "--name="+r.Instance(), tmpl); err != nil {
 		return nil, err
 	}
-	if _, err := v.Inspect(ctx, r); err != nil {
-		return nil, err
-	}
-	r.Created = true
-	return r, v.save(r)
+	_, err = v.Inspect(ctx, r)
+	return r, err
 }
 
 // Start starts the VM and returns once its sshd answers. It does nothing
 // to a VM that runs. The port changes when another program has taken it.
 func (v *VMs) Start(ctx context.Context, r *Record) error {
 	st, err := v.Inspect(ctx, r)
-	if err != nil || st.Running {
+	if err != nil {
 		return err
+	}
+	if st.Running {
+		return v.started(r)
+	}
+	// Lima would make an empty disk in place of a missing one.
+	disk := filepath.Join(v.instanceDir(r), "disk")
+	if fi, err := os.Lstat(disk); r.Created && (err != nil || !fi.Mode().IsRegular()) {
+		return fmt.Errorf("the disk of %s is not at %s, and starting the VM would make an empty one. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
 	}
 	// The pinned Lima from the next start on; without a network, the one
 	// that is here will do.
@@ -189,9 +199,14 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 		}
 	}
 	if _, err := v.lima(ctx, 10*time.Minute, "start", "--tty=false", "--timeout=9m", r.Instance()); err != nil {
-		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox start %s", r.Box, err, v.console(r), r.Box)
+		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox up %s", r.Box, err, v.console(r), r.Box)
 	}
-	return nil
+	return v.started(r)
+}
+
+func (v *VMs) started(r *Record) error {
+	r.Created = true
+	return v.save(r)
 }
 
 // Stop shuts Ubuntu down and waits until the VM is off.
@@ -233,18 +248,18 @@ func (v *VMs) edit(ctx context.Context, r *Record, set string) error {
 }
 
 // Delete removes the VM with its disk, then the record. A VM that is gone
-// already leaves only the record to remove. With the last VM go Lima, its
-// key and the image.
+// already leaves only the record and what starts it to remove. With the
+// last VM go Lima, its key and the image.
 func (v *VMs) Delete(ctx context.Context, r *Record) error {
+	var err error
 	if !r.Created {
-		if err := os.RemoveAll(v.instanceDir(r)); err != nil {
-			return err
-		}
-	} else if _, err := v.Inspect(ctx, r); err == nil {
-		if err := v.deleteInstance(ctx, r); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, ErrGone) {
+		err = v.clear(ctx, r)
+	} else if _, err = v.owned(ctx, r); err == nil {
+		err = v.deleteInstance(ctx, r)
+	} else if errors.Is(err, ErrGone) {
+		err = r.dropJob(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	if err := os.Remove(v.recordPath(r.Box)); err != nil {
@@ -255,7 +270,23 @@ func (v *VMs) Delete(ctx context.Context, r *Record) error {
 	if len(records)+len(vms) > 0 {
 		return nil
 	}
-	return errors.Join(os.RemoveAll(v.Dir), v.dropImages(""))
+	// The VM is gone, so what stays of these is no error. Only what keelbox
+	// put here goes: a directory with anything else in it stays.
+	_ = v.dropImages("")
+	_ = os.RemoveAll(filepath.Join(v.home(), "_config"))
+	for _, path := range []string{v.limactl(), v.limaStamp(), v.home(), v.Dir} {
+		_ = os.Remove(path)
+	}
+	return nil
+}
+
+// clear removes what is left of a VM that never started, and ends what an
+// interrupted start may still have running.
+func (v *VMs) clear(ctx context.Context, r *Record) error {
+	if _, err := os.Lstat(v.instanceDir(r)); err == nil {
+		_, _ = v.lima(ctx, time.Minute, "delete", "--force", r.Instance())
+	}
+	return os.RemoveAll(v.instanceDir(r))
 }
 
 func (v *VMs) deleteInstance(ctx context.Context, r *Record) error {
@@ -268,6 +299,7 @@ func (v *VMs) deleteInstance(ctx context.Context, r *Record) error {
 	if _, err := os.Lstat(v.instanceDir(r)); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s is still there; run the same command again", v.instanceDir(r))
 	}
+	r.unload(ctx)
 	return nil
 }
 

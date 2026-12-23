@@ -54,6 +54,8 @@ type Lima struct {
 	// runs before each.
 	Fail map[string]error
 	Hook func(command string)
+	// EnableFails makes autostart enable fail once its job is written.
+	EnableFails error
 	// Mute leaves the host keys off the console.
 	Mute bool
 	// Downloads counts the requests for Lima and for the image.
@@ -158,6 +160,9 @@ func (in *Instance) on(mute bool) error {
 	if !mute {
 		console += fmt.Sprintf("keelbox-host-key true %s %s %s\r\n", in.Param["box"], in.Param["id"], HostKey)
 	}
+	if err := os.WriteFile(filepath.Join(in.Dir, "disk"), nil, 0o600); err != nil {
+		return err
+	}
 	return os.WriteFile(filepath.Join(in.Dir, "serialv.log"), []byte(console), 0o600)
 }
 
@@ -209,7 +214,7 @@ func (l *Lima) Run(_ context.Context, _, home string, _ bool, args ...string) ([
 		if err := os.MkdirAll(filepath.Dir(plist), 0o700); err != nil { //nolint:gosec // G703: the test's own home
 			return nil, err
 		}
-		return nil, os.WriteFile(plist, nil, 0o600) //nolint:gosec // G703: the test's own home
+		return nil, errors.Join(os.WriteFile(plist, nil, 0o600), l.EnableFails) //nolint:gosec // G703: the test's own home
 	default:
 		return nil, errors.New("vmtest: unexpected limactl " + strings.Join(args, " "))
 	}
