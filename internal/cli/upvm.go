@@ -9,7 +9,6 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/prompt"
-	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
@@ -20,21 +19,11 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 	s := &a.starter
 	s.Provider = config.ProviderVM
 	w.step("Virtual machine")
-	vms, host := openVMs(), vmHost(ctx)
-	r, err := vms.Load(s.Box)
-	if err != nil {
+	host := vmHost(ctx)
+	if r, err := openVMs().Load(s.Box); err != nil {
 		return err
-	}
-	if r != nil && r.Created {
-		// One that keelbox forget left here: it is taken up as it is.
-		st, err := vms.Inspect(ctx, r)
-		if err != nil {
-			return err
-		}
-		a.vmKept = true
-		s.VM = config.VM{CPUs: st.Size.CPUs, MemoryGiB: st.Size.MemoryGiB, DiskGiB: st.Size.DiskGiB, Autostart: r.Autostart()}
-		w.ok(fmt.Sprintf("this Mac holds a VM of %s, with %s; it is taken up with what is on its disk", s.Box, st.Size))
-		return nil
+	} else if r != nil && r.Created {
+		return fmt.Errorf("this Mac holds a VM of %s already; to take it up again: keelbox up %s", s.Box, s.Box)
 	}
 	if err := host.Room(); err != nil {
 		return err
@@ -71,8 +60,11 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 		}
 		mode = modes[i].Key
 	}
-	if mode != config.AutostartOff && mode != config.AutostartLogin && mode != config.AutostartBoot {
+	switch {
+	case mode != config.AutostartOff && mode != config.AutostartLogin && mode != config.AutostartBoot:
 		return fmt.Errorf("--autostart %q: use off, login or boot", mode)
+	case mode == config.AutostartBoot && !w.p.Interactive():
+		return fmt.Errorf("--autostart boot: macOS asks for your password, and there is no terminal to ask on. Leave it out, and afterwards set target.vm.autostart: boot in %s and run keelbox start %s in a terminal", tildePath(boxConfigPath(s.Box)), s.Box)
 	}
 	w.remember("autostart", mode)
 	s.VM = config.VM{CPUs: size.CPUs, MemoryGiB: size.MemoryGiB, DiskGiB: size.DiskGiB, Autostart: mode}
@@ -81,18 +73,12 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 
 // vmRows are the review's rows about the VM.
 func vmRows(st ui.Style, a *answers) []ui.Line {
-	t := a.starter.VM
-	size := vm.Size{CPUs: t.CPUs, MemoryGiB: t.MemoryGiB, DiskGiB: t.DiskGiB}
-	where := "a new Ubuntu 24.04 VM on this Mac, with "
-	if a.vmKept {
-		where = "the VM this Mac holds for " + a.starter.Box + ", with what is on its disk and "
-	}
-	rows := []ui.Line{ui.Row("where", where+size.String())}
+	rows := []ui.Line{ui.Row("where", "a new Ubuntu 24.04 VM on this Mac, with "+vmSize(a.starter.VM).String())}
 	if missing := openVMs().Missing(); len(missing) > 0 {
 		rows = append(rows, ui.Row("downloads", strings.Join(missing, " and ")+", up to 650 MB, which keelbox checks and keeps to itself; you install nothing"))
 	}
 	runs := "until " + st.Cmd("keelbox stop "+a.starter.Box) + "; " + st.Cmd("keelbox start "+a.starter.Box) + " turns it on again"
-	switch t.Autostart {
+	switch a.starter.VM.Autostart {
 	case config.AutostartLogin:
 		runs = "now, and whenever you log in to this Mac"
 	case config.AutostartBoot:

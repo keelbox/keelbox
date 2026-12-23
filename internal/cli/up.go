@@ -609,6 +609,9 @@ func suggestName(s string) string {
 // existing loads a box up already knows: its config in the registry, or
 // the answers of a cloud-config box whose server does not exist yet.
 func (w *wizard) existing(name string) (upState, *config.Config, bool, error) {
+	if err := takeUpVM(name); err != nil {
+		return upState{}, nil, false, err
+	}
 	path := boxConfigPath(name)
 	if _, err := os.Stat(path); err == nil {
 		cfg, err := config.Load(path)
@@ -697,7 +700,6 @@ type answers struct {
 	adopt       bool          // the owner accepted what the first apply cuts off or replaces
 	tokenStored bool          // the Hetzner token is in the credential store
 	rename      bool          // the machine's hostname becomes the box name
-	vmKept      bool          // vm: this Mac holds the box's VM already
 	offerRC     bool          // ask about Remote Control after the Claude Code sign-in
 }
 

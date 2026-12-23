@@ -431,7 +431,7 @@ Lists the sizes the server can change to, with estimated prices where the cloud 
 and asks. The box restarts, so running sessions stop; everything on its disk stays, then
 keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a
 box can only grow: the instance is replaced by a larger one and cannot shrink again.
-A VM on this Mac takes any size the Mac has; its disk only grows.
+A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.
 
 Examples:
   keelbox resize acme                           list the sizes with prices, then ask
@@ -588,7 +588,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. A VM stays too. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 

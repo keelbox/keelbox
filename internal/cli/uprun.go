@@ -476,7 +476,7 @@ func sshProblem(err error, user, host string, port int) error {
 		return err // about the server's key, not the user's: the caller says what to pass
 	case errors.Is(err, provider.ErrHostKeyUnconfirmed):
 		return fmt.Errorf("the host key of %s was not confirmed, so keelbox did not connect. Compare it with the provider's console, or with ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on the server, then run it again", host)
-	case strings.Contains(msg, "IDENTIFICATION HAS CHANGED") || strings.Contains(msg, "Host key verification failed"):
+	case hostKeyChanged(msg):
 		return fmt.Errorf("%s offers a different SSH host key from the one keelbox pinned. If the server was reinstalled, check its new key in the provider's console, then forget the old one: ssh-keygen -R %s -f %s", host, host, tildePath(provider.DefaultKnownHosts()))
 	case strings.Contains(msg, "Permission denied"):
 		return &keyRefused{host: host, user: user, dest: dest}
@@ -489,6 +489,11 @@ func sshProblem(err error, user, host string, port int) error {
 		return &noAnswer{fmt.Sprintf("%s does not answer on port %d; check it is on and reachable from here: ssh %s", host, firstPort(port), dest)}
 	}
 	return fmt.Errorf("%w\nCheck your key logs in: ssh %s true", err, dest)
+}
+
+// hostKeyChanged reports that ssh refused a server for its host key.
+func hostKeyChanged(msg string) bool {
+	return strings.Contains(msg, "IDENTIFICATION HAS CHANGED") || strings.Contains(msg, "Host key verification failed")
 }
 
 func firstPort(p int) int {

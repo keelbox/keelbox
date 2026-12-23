@@ -112,12 +112,17 @@ func reach(ctx context.Context, cfg *config.Config, public addr, stderr io.Write
 	if !s.IsKnown() && public.host != "" {
 		return public // never ask the user to trust a key for the tailnet name
 	}
-	err := dialable(ctx, t, 8*time.Second)
-	if err == nil {
+	wait := 8 * time.Second
+	here, _ := vmOf(cfg)
+	if here != nil {
+		wait = 2 * time.Second // its own port is there either way
+	}
+	err := dialable(ctx, t, wait)
+	if err == nil || public.host == "" {
 		return t
 	}
-	if public.host == "" {
-		return t
+	if here != nil {
+		return public
 	}
 	notef(stderr, "no answer over the tailnet at %s (%v); trying the public address %s", t, err, public)
 	return public
@@ -153,8 +158,9 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	}
 	// No address outside the Mac leads to a VM's sshd, so there it is no
 	// news that the guest's own firewall still admits it.
+	isVM := cfg.Target.Provider == config.ProviderVM
 	open := func(why string) (int, addr) {
-		if cfg.Target.Provider != config.ProviderVM {
+		if !isVM {
 			say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
 		}
 		return 0, public
@@ -170,6 +176,9 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	if self.BackendState != "Running" {
 		if o.upLast {
 			return 0, public // the Tailscale sign-in was skipped; Ready says so
+		}
+		if isVM && !o.inUp {
+			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this Mac reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
 		}
 		next := fmt.Sprintf(" Run keelbox login %s, then keelbox apply %s.", cfg.Box, cfg.Box)
 		if o.inUp {

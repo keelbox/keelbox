@@ -63,12 +63,15 @@ func vmOf(cfg *config.Config) (*vm.Record, error) {
 	return r, nil
 }
 
+// loopback is the Mac's own port to a VM.
+func loopback(r *vm.Record) addr { return addr{"127.0.0.1", r.Port} }
+
 // publicAddr is where the box is reached outside the tailnet: a VM on this
 // Mac at its loopback port, any other box at target.ssh.host or, without
 // one, at ip, which its cloud reports.
 func publicAddr(cfg *config.Config, ip string) addr {
 	if r, _ := vmOf(cfg); r != nil {
-		return addr{"127.0.0.1", r.Port}
+		return loopback(r)
 	}
 	return addr{firstNonEmpty(cfg.Target.SSH.Host, ip), cfg.Target.SSH.Port}
 }
@@ -80,6 +83,29 @@ func pinnedAs(cfg *config.Config, a addr) string {
 		return r.Alias()
 	}
 	return knownHostsName(a)
+}
+
+// vmConfig is where keelbox forget keeps the config of a box whose VM stays
+// on this Mac: it says which accounts and directories the VM has.
+func vmConfig(box string) string { return filepath.Join(openVMs().Dir, box+".yaml") }
+
+// takeUpVM puts the config of a VM's forgotten box back, for keelbox up.
+func takeUpVM(box string) error {
+	if isRegistered(box) {
+		return nil
+	}
+	r, err := openVMs().Load(box)
+	if err != nil || r == nil || !r.Created {
+		return err
+	}
+	err = os.Rename(vmConfig(box), boxConfigPath(box))
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("this Mac holds a VM of %s, and its config is gone. Write it, with the accounts and directories it had: keelbox init %s --box %s --provider vm; then run keelbox up %s", box, tildePath(boxConfigPath(box)), box, box)
+	}
+	if err != nil {
+		return err
+	}
+	return saveUpState(box, upState{Via: viaVM, Stage: stageServer})
 }
 
 // vmStopped is a box whose VM is off.
@@ -100,6 +126,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 	if r != nil {
 		if !r.Listening(ctx) {
 			return vmStopped{cfg.Box, ref}
+		}
+		if !sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard).IsKnown() {
+			return fmt.Errorf("the SSH host key of %s is not pinned on this Mac any more; to read it from the VM's console again: keelbox start %s", cfg.Box, ref)
 		}
 		return nil
 	}
@@ -226,7 +255,7 @@ func (v *vmRun) make() (*vm.Record, error) {
 	if err := vmUnsupported(v.ctx, v.cfg.Box); err != nil {
 		return nil, err
 	}
-	size, host := vmSize(v.cfg), vmHost(v.ctx)
+	size, host := vmSize(v.cfg.Target.VM), vmHost(v.ctx)
 	if err := errors.Join(host.Fits(size), host.Room()); err != nil {
 		return nil, err
 	}
@@ -236,18 +265,7 @@ func (v *vmRun) make() (*vm.Record, error) {
 	}
 	const making = "Creating the VM"
 	v.view.begin(making, "")
-	what := ""
-	v.vms.Progress = func(w string, done, total int64) {
-		if w != what {
-			what = w
-			v.view.begin("Downloading "+w, "")
-			v.view.say("downloading %s, %d MB", w, total>>20)
-		}
-		v.view.hint(fmt.Sprintf("%d of %d MB", done>>20, total>>20))
-		if done == total {
-			v.view.begin(making, "")
-		}
-	}
+	v.showDownloads(making)
 	v.view.say("creating the VM, with %s", size)
 	r, err := v.vms.Create(v.ctx, v.cfg.Box, vm.Guest{Admin: c.Users.Admin.Name, Keys: c.Users.Admin.SSHAuthorizedKeys, Size: size})
 	if err != nil {
@@ -259,17 +277,44 @@ func (v *vmRun) make() (*vm.Record, error) {
 	return r, nil
 }
 
-// boot starts the VM unless it runs, pins its host keys before the first
-// connection, and has macOS start it by itself as the config says.
+// showDownloads shows what is downloaded meanwhile, and then the step it is
+// for.
+func (v *vmRun) showDownloads(step string) {
+	what := ""
+	v.vms.Progress = func(w string, done, total int64) {
+		if w != what {
+			what = w
+			v.view.begin("Downloading "+w, "")
+			v.view.say("downloading %s, %d MB", w, total>>20)
+		}
+		v.view.hint(fmt.Sprintf("%d of %d MB", done>>20, total>>20))
+		if done == total {
+			v.view.begin(step, "")
+		}
+	}
+}
+
+// boot starts the VM unless it runs, pins the host keys that start wrote to
+// its console, and has macOS start it by itself as the config says.
 func (v *vmRun) boot(r *vm.Record) error {
-	if !r.Listening(v.ctx) {
-		v.view.begin("Starting the VM", "")
+	st, err := v.vms.Inspect(v.ctx, r)
+	if err != nil {
+		return err
+	}
+	if !st.Running {
+		const starting = "Starting the VM"
+		v.view.begin(starting, "")
+		v.showDownloads(starting) // a new release may pin a newer Lima
 		v.view.say("starting the VM")
 	}
 	if err := v.vms.Start(v.ctx, r); err != nil {
 		return err
 	}
-	if s := sshTarget(v.cfg, publicAddr(v.cfg, ""), options{}, io.Discard, io.Discard); !s.IsKnown() {
+	if !r.Listening(v.ctx) {
+		return fmt.Errorf("the VM of %s runs, and its SSH does not answer; turn it off and on: keelbox stop %s, then keelbox start %s", v.cfg.Box, v.ref, v.ref)
+	}
+	s := sshTarget(v.cfg, publicAddr(v.cfg, ""), options{}, io.Discard, io.Discard)
+	if known := s.IsKnown(); !st.Running || !known {
 		keys, err := v.vms.HostKeys(r)
 		if err != nil {
 			return err
@@ -277,12 +322,16 @@ func (v *vmRun) boot(r *vm.Record) error {
 		if err := s.Pin(keys); err != nil {
 			return err
 		}
-		v.view.note("pinned its host key %s, read from its console", keys[0].Fingerprint())
+		if !known {
+			v.view.note("pinned its host key %s, read from its console", keys[0].Fingerprint())
+		}
 	}
 	v.view.finished("The VM runs", "")
 	v.autostart(r)
 	return nil
 }
+
+const macOSAsks = "macOS asks for your password to change what starts with this Mac; keelbox never sees it."
 
 // autostart puts target.vm.autostart in force. The box works without it,
 // so what stops it is said and is no error.
@@ -295,7 +344,7 @@ func (v *vmRun) autostart(r *vm.Record) {
 	switch {
 	case !r.NeedsPassword(mode):
 	case stdinIsTerminal():
-		fmt.Fprintln(v.stdout, "macOS asks for your password to change what starts with this Mac; keelbox never sees it.")
+		fmt.Fprintln(v.stdout, macOSAsks)
 	default:
 		err = errors.New("macOS asks for your password, and there is no terminal to ask on")
 	}
@@ -339,7 +388,7 @@ func (v *vmRun) stop() int {
 	if back := watch.AfterReboot(v.cfg); back != "" {
 		note += " After keelbox start " + v.ref + ": " + lowerFirst(back) + "."
 	}
-	if code := v.confirm("stop", note, "Stop "+box+" now?"); code != 0 {
+	if code := v.confirm("keelbox stop "+v.ref, note, "Stop "+box+" now?"); code != 0 {
 		return code
 	}
 	if err := v.shutDown(r); err != nil {
@@ -358,23 +407,23 @@ func (v *vmRun) shutDown(r *vm.Record) error {
 	return nil
 }
 
-// confirm asks before what runs on the box stops; --yes answers it.
+// confirm asks before what runs on the box stops; --yes answers it. cmd is
+// the command with its flags.
 func (v *vmRun) confirm(cmd, note, question string) int {
 	if v.o.yes {
 		return 0
 	}
 	if !v.p.Interactive() {
-		failf(v.stderr, "%s stops what runs on %s, so it asks first, and there is no terminal to ask on; %s", cmd, v.cfg.Box,
-			orOwner("without one: keelbox "+cmd+" "+v.ref+" --yes", "keelbox "+cmd+" "+v.ref))
+		failf(v.stderr, "this stops what runs on %s, so it asks first, and there is no terminal to ask on; %s", v.cfg.Box,
+			orOwner("without one: "+cmd+" --yes", cmd))
 		return 2
 	}
 	fmt.Fprintln(v.stdout, note)
 	return confirmed(v.p, question, v.stdout)
 }
 
-// vmSize is the size the config gives the VM.
-func vmSize(cfg *config.Config) vm.Size {
-	t := cfg.Target.VM
+// vmSize is the size a config gives the VM.
+func vmSize(t config.VM) vm.Size {
 	return vm.Size{CPUs: t.CPUs, MemoryGiB: t.MemoryGiB, DiskGiB: t.DiskGiB}
 }
 
@@ -450,7 +499,8 @@ func (v *vmRun) resize() int {
 	}
 	if st.Running {
 		note := fmt.Sprintf("From %s to %s. %s restarts: running sessions, agents, dev servers and containers stop. A disk that has grown does not shrink again.", st.Size, to, box)
-		if code := v.confirm("resize", note, "Resize "+box+" now?"); code != 0 {
+		cmd := fmt.Sprintf("keelbox resize %s --cpus %d --memory %d --disk %d", v.ref, to.CPUs, to.MemoryGiB, to.DiskGiB)
+		if code := v.confirm(cmd, note, "Resize "+box+" now?"); code != 0 {
 			return code
 		}
 		if err := v.shutDown(r); err != nil {
@@ -513,10 +563,16 @@ func (v *vmRun) destroy() int {
 		}
 		signedOut = vmDown(v.ctx, v.cfg, v.ref) == nil && destroySignOut(v.ctx, v.cfg, "", v.o, v.stdout)
 	}
-	v.view.begin("Deleting the VM and its disk", "")
+	if r.NeedsPassword(config.AutostartOff) {
+		fmt.Fprintln(v.stdout, macOSAsks)
+	} else {
+		v.view.begin("Deleting the VM and its disk", "")
+	}
 	if err := v.vms.Delete(v.ctx, r); err != nil {
 		return v.fail(err)
 	}
+	_ = os.Remove(vmConfig(v.cfg.Box)) // of an earlier keelbox forget
+	_ = os.Remove(v.vms.Dir)           // where that was the last thing in it
 	v.view.say("deleted the VM of %s and its disk", v.cfg.Box)
 	v.view.finished("Deleted the VM and its disk", "")
 	provider.ForgetHost(knownHosts(v.cfg), r.Alias())

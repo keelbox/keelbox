@@ -483,6 +483,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		provider = config.ProviderLocal
 		cfg.Target.Provider = config.ProviderLocal
 	}
+	if isVM := provider == config.ProviderVM; cmd == "resize" && (isVM && o.set["size"] || !isVM && (o.set["cpus"] || o.set["memory"] || o.set["disk"])) {
+		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this Mac; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
+		return 2
+	}
 	if provider == config.ProviderVM {
 		if code, done := vmCommand(ctx, cmd, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr); done {
 			return code

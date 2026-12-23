@@ -76,4 +76,4 @@ The box reaches the internet and whatever the Mac reaches: your LAN, and your ta
 keelbox destroy devbox
 ```
 
-This deletes the VM and its disk, after the same check for work that is only on the box as on a server. With the last VM, keelbox's Lima and the Ubuntu image go too. `keelbox forget devbox` leaves the VM on the Mac; `keelbox up devbox --provider vm` takes it up again.
+This deletes the VM and its disk, after the same check for work that is only on the box as on a server. With the last VM, keelbox's Lima and the Ubuntu image go too. `keelbox forget devbox` leaves the VM and its config on the Mac; `keelbox up devbox` takes it up again as it was.

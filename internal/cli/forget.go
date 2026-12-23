@@ -45,6 +45,10 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 			failf(stderr, "%v\nForget it anyway: rm %s\n", err, boxConfigPath(box))
 			return 2
 		}
+		if _, err := vmOf(c); err != nil {
+			fail(stderr, err) // whether a VM needs the config is not known
+			return 1
+		}
 		cfg = c
 	}
 	plan := forgetPlanFor(box, cfg)
@@ -70,6 +74,12 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 		}
 	}
 	if cfg != nil {
+		if r, _ := vmOf(cfg); r != nil {
+			if err := os.Rename(boxConfigPath(box), vmConfig(box)); err != nil {
+				fail(stderr, err)
+				return 1
+			}
+		}
 		st, _ := loadUpState(cfg)
 		forgetBox(cfg, st.Address)
 	}
@@ -155,8 +165,8 @@ func forgetPlanFor(box string, cfg *config.Config) forgetPlan {
 	}
 	if r, _ := vmOf(cfg); r != nil {
 		plan.serverKey = "the VM"
-		plan.server = "stays on this Mac with its disk. keelbox up " + box + " --provider vm takes it up again. To delete it instead: keelbox destroy " + box
-		plan.after = "Its VM and disk stay on this Mac; to take it up again: keelbox up " + box + " --provider vm."
+		plan.server = "stays on this Mac with its disk. keelbox up " + box + " takes it up again as it is. To delete it instead: keelbox destroy " + box
+		plan.after = "Its VM and disk stay on this Mac; to take it up again: keelbox up " + box + "."
 		return plan
 	}
 	left, cloud := cloudLeft[cfg.Target.Provider]

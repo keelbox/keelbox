@@ -138,7 +138,7 @@ var commands = []cmdDoc{
 			"and asks. The box restarts, so running sessions stop; everything on its disk stays, then",
 			"keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a",
 			"box can only grow: the instance is replaced by a larger one and cannot shrink again.",
-			"A VM on this Mac takes any size the Mac has; its disk only grows.",
+			"A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.",
 		},
 		examples: []example{
 			{"keelbox resize acme", "list the sizes with prices, then ask"},

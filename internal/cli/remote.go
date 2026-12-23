@@ -44,7 +44,7 @@ func sshTarget(cfg *config.Config, a addr, o options, stdout, stderr io.Writer) 
 	if o.sshUser != "" {
 		s.User = o.sshUser
 	}
-	if r, _ := vmOf(cfg); r != nil && a == publicAddr(cfg, "") {
+	if r, _ := vmOf(cfg); r != nil && a == loopback(r) {
 		s.HostKeyAlias = r.Alias()
 	}
 	s.AskSudo = o.askSudo
@@ -333,12 +333,20 @@ func sshFailure(ctx context.Context, err error, cfg *config.Config, s *provider.
 	if keyscanFailed(err) {
 		return keyscanFailure(ctx, err, s)
 	}
+	if s.HostKeyAlias != "" && hostKeyChanged(err.Error()) {
+		ref := boxRef(cfg, o.configFile)
+		return fmt.Errorf("what answers at %s:%d is not known to be the VM of %s: its SSH host key is not the one keelbox pinned. To pin the key the VM shows on its console: keelbox stop %s, then keelbox start %s", s.Host, s.Port, cfg.Box, ref, ref)
+	}
 	p := sshProblem(err, s.User, s.Host, s.Port)
 	var refused *keyRefused
 	if !errors.As(p, &refused) && !errors.Is(p, err) {
 		return p // the host key, the name, a port that refuses or does not answer: it says what to check
 	}
 	dest := sshDest(s)
+	try := "ssh " + dest + " true"
+	if s.HostKeyAlias != "" { // plain ssh knows nothing of the VM's name and keys
+		try = "keelbox ssh " + boxRef(cfg, o.configFile) + map[bool]string{true: " --admin"}[s.User == cfg.Users.Admin.Name]
+	}
 	var ee *exec.ExitError
 	bare := errors.As(err, &ee) && err.Error() == ee.Error() || strings.HasSuffix(err.Error(), "exit status 255")
 	if refused == nil && bare {
@@ -363,12 +371,12 @@ func sshFailure(ctx context.Context, err error, cfg *config.Config, s *provider.
 	}
 	switch {
 	case refused != nil:
-		return fmt.Errorf("%s does not accept your SSH key for %s. Check which key logs in: ssh %s true", s.Host, s.User, dest)
+		return fmt.Errorf("%s does not accept your SSH key for %s. Check which key logs in: %s", s.Host, s.User, try)
 	case bare:
-		return fmt.Errorf("ssh %s ended with exit status 255. Check it logs in: ssh %s true", dest, dest)
+		return fmt.Errorf("ssh %s ended with exit status 255. Check it logs in: %s", dest, try)
 	}
 	// What ssh said, then what to try, on one line.
-	return fmt.Errorf("%s. Check your key logs in: ssh %s true", strings.TrimSuffix(err.Error(), "."), dest)
+	return fmt.Errorf("%s. Check your key logs in: %s", strings.TrimSuffix(err.Error(), "."), try)
 }
 
 func exitCode(err error, stderr io.Writer) int {

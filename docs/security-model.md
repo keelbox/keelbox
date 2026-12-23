@@ -320,7 +320,7 @@ The VM has no folder of the Mac, no SSH agent and no proxy settings. One loopbac
 
 - **The VM reaches what the Mac reaches**: the internet, your LAN, and your tailnet's addresses while the Mac is on a tailnet, with the Mac's identity there. The [agent's network rule](#the-agents-network-rule) refuses it SSH to the box and cloud metadata, not your LAN.
 - **Whoever can read your files on the Mac** can read the VM's disk and Lima's key to the admin account, both under `~/.config/keelbox/vm`. The disk is encrypted only if FileVault is on.
-- **Host keys** come from the VM's console before the first connection, and are pinned to the VM, not to its port.
+- **Host keys** come from the VM's console each time keelbox starts it, before it connects, and are pinned to the VM, not to its port. Root in the VM chooses what the console says.
 
 ### The cloud's firewall on a new server
 

@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,10 +105,25 @@ func TestVMLifecycle(t *testing.T) {
 	}
 	wantRun(t, 2, "keelbox stop devbox", "park", "devbox")
 
+	// A lost pin is read from the console again, and one command at a time
+	// changes the VM.
+	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
+	wantRun(t, 1, "keelbox start devbox", "status", "devbox")
+	wantRun(t, 0, "pinned its host key", "start", "devbox")
+	unlock, err := lockBox("devbox", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"start", "stop", "resize", "destroy"} {
+		wantRun(t, 1, "another keelbox command is working on devbox", cmd, "devbox", "--yes")
+	}
+	unlock()
+
 	// Resizing keeps the power as it was and rewrites the config.
+	wantRun(t, 2, "--cpus, --memory and --disk", "resize", "devbox", "--size", "cpx32", "--yes")
 	wantRun(t, 1, "a disk only grows", "resize", "devbox", "--disk", "40", "--yes")
 	wantRun(t, 1, "4 to 28 GB of memory", "resize", "devbox", "--memory", "30", "--yes")
-	wantRun(t, 2, "keelbox resize devbox --yes", "resize", "devbox", "--memory", "12")
+	wantRun(t, 2, "keelbox resize devbox --cpus 4 --memory 12 --disk 64 --yes", "resize", "devbox", "--memory", "12")
 	wantRun(t, 0, "", "resize", "devbox", "--memory", "12", "--disk", "100", "--yes")
 	cfg, _ = config.Load(boxConfigPath("devbox"))
 	r, _ := vmOf(cfg)
@@ -211,7 +229,32 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 	if err := s.CopyPinsFrom(pinnedAs(a, publicAddr(a, ""))); err != nil || !s.IsKnown() {
 		t.Errorf("pins did not follow to the tailnet: %v", err)
 	}
-	provider.ForgetHost(knownHosts(a), rb.Alias())
+
+	// A pin that no longer fits is replaced from the console at a start,
+	// and the error says so.
+	local := sshTarget(a, publicAddr(a, ""), options{}, io.Discard, io.Discard)
+	if err := local.Pin([]provider.HostKey{{Type: "ssh-ed25519", Blob: "AAAAC3NzaC1lZDI1NTE5AAAAIStale"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := sshFailure(context.Background(), errors.New("ssh "+local.User+"@127.0.0.1: Host key verification failed.: exit status 255"), a, local, options{configFile: boxConfigPath("one")}, "status")
+	if err == nil || !strings.Contains(err.Error(), "keelbox stop one, then keelbox start one") {
+		t.Errorf("error: %v", err)
+	}
+	// Plain ssh knows nothing of the VM's keys, so it is not the advice.
+	err = sshFailure(context.Background(), errors.New("ssh "+local.User+"@127.0.0.1: exit status 255: Permission denied (publickey)."), a, local, options{configFile: boxConfigPath("one")}, "status")
+	if err == nil || !strings.HasSuffix(err.Error(), "keelbox ssh one --admin") {
+		t.Errorf("error: %v", err)
+	}
+	wantRun(t, 0, "", "stop", "one", "--yes")
+	taken, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(ra.Port)) // another program answers there meanwhile
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "start", "one")
+	_ = taken.Close()
+	if known, _ := os.ReadFile(knownHosts(a)); strings.Contains(string(known), "Stale") || strings.Count(string(known), ra.Alias()) != 1 {
+		t.Errorf("pins after a start:\n%s", known)
+	}
 }
 
 // On another computer the box is reached over the tailnet, and its VM is
@@ -236,6 +279,7 @@ func TestVMCommandsOnOtherBoxes(t *testing.T) {
 	register(t, config.StarterFor("nas", config.ProviderSSH))
 	wantRun(t, 2, "keelbox park cloudy", "stop", "cloudy")
 	wantRun(t, 2, "keelbox reboot nas", "start", "nas")
+	wantRun(t, 2, "--size is for a cloud server", "resize", "cloudy", "--memory", "8")
 }
 
 func TestUpVM(t *testing.T) {
@@ -297,6 +341,7 @@ func TestUpVMRefusals(t *testing.T) {
 		{"4 to 28 GB of memory", []string{"--memory", "64"}},
 		{"20 GB or more", []string{"--disk", "10"}},
 		{"use off, login or boot", []string{"--autostart", "always"}},
+		{"macOS asks for your password", []string{"--autostart", "boot"}},
 		{"public_ssh: lan", []string{"--public-ssh", "closed"}},
 	} {
 		code, out := upWith(t, r, nil, append([]string{"up", "devbox", "--provider", "vm", "--yes"}, tt.args...)...)
@@ -328,23 +373,69 @@ func TestUpVMRefusals(t *testing.T) {
 	}
 }
 
-// keelbox forget leaves the VM, and keelbox up takes it up again.
+// keelbox forget leaves the VM, and keelbox up takes it up again as it was:
+// destroy looks for work where the config says the projects are.
 func TestForgottenVMIsTakenUpAgain(t *testing.T) {
 	home := isolate(t)
 	laptopKey(t, home)
 	lima, _ := onMac(t)
-	vmBox(t, "devbox")
+	cfg := vmBox(t, "devbox")
 	wantRun(t, 0, "", "create", "devbox")
-	wantRun(t, 0, "keelbox up devbox --provider vm", "forget", "devbox", "--yes")
-	if len(lima.Instances) != 1 {
-		t.Fatal("forget deleted the VM")
+	before, _ := os.ReadFile(boxConfigPath("devbox"))
+	wantRun(t, 0, "to take it up again: keelbox up devbox.", "forget", "devbox", "--yes")
+	if known, _ := os.ReadFile(knownHosts(cfg)); len(lima.Instances) != 1 || isRegistered("devbox") || strings.Contains(string(known), "keelbox-vm-") {
+		t.Fatalf("after forget: %d VMs, pins %q", len(lima.Instances), known)
 	}
 	r := &fakeRunner{signed: true}
-	code, out := upWith(t, r, nil, "up", "devbox", "--provider", "vm", "--yes")
-	if code != 0 || !strings.Contains(out, "the VM this Mac holds for devbox") {
-		t.Fatalf("exit %d\n%s", code, out)
+	code, out := upWith(t, r, nil, "up", "devbox", "--yes")
+	if after, _ := os.ReadFile(boxConfigPath("devbox")); code != 0 || r.calls[0] != "start devbox" || string(after) != string(before) {
+		t.Fatalf("exit %d, calls %v, config\n%s\n%s", code, r.calls, after, out)
 	}
-	if cfg, _ := loadBox(t, "devbox"); cfg.Target.VM.CPUs != 4 || cfg.Target.VM.MemoryGiB != 8 {
-		t.Errorf("%+v", cfg.Target.VM)
+	record := filepath.Join(openVMs().Dir, "devbox.json")
+	good, _ := os.ReadFile(record)
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "does not describe the VM of devbox", "forget", "devbox", "--yes")
+	if err := os.WriteFile(record, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "destroy", "devbox", "--yes", "--discard-work")
+
+	// Without its config, keelbox does not guess what the VM has on it.
+	vmBox(t, "other")
+	wantRun(t, 0, "", "create", "other")
+	if err := os.Remove(boxConfigPath("other")); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := upWith(t, r, nil, "up", "other", "--provider", "vm", "--yes"); code == 0 || !strings.Contains(out, "keelbox init") || len(lima.Instances) != 1 {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// For a VM the tailnet is news and public SSH is not: nothing outside the
+// Mac reaches its sshd.
+func TestVMTailnetHint(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *'tailscale status'*) echo '{\"BackendState\":\"NeedsLogin\"}';; *) exit 1;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program for this test to run
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, c := range []struct {
+		o    options
+		want string
+	}{{options{}, "keelbox login devbox tailscale"}, {options{inUp: true}, ""}, {options{upLast: true, inUp: true}, ""}} {
+		var out bytes.Buffer
+		if code, a := closeOverTailnet(context.Background(), cfg, publicAddr(cfg, ""), c.o, &out, &out); code != 0 || a.host != "127.0.0.1" {
+			t.Errorf("exit %d at %s", code, a)
+		}
+		if got := out.String(); strings.Contains(got, "public SSH") || !strings.Contains(got, c.want) || c.want == "" && got != "" {
+			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
+		}
 	}
 }
