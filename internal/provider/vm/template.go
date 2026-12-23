@@ -75,18 +75,22 @@ Match User @ADMIN@ Address @GATEWAY@
 END
 `
 
-// systemScript lets the admin's keys in and writes the guest's SSH host
+// systemScript runs at every start, too. The first time it lets the admin's
+// keys in, in the block that apply keeps from then on, so a key taken off
+// the config does not come back. Each time it writes the guest's SSH host
 // keys to its console, which Lima keeps in a file on the Mac: keelbox pins
 // them from there, so no key is taken from the connection it vouches for.
 const systemScript = `#!/bin/sh
 set -eu
 keys=/home/@ADMIN@/.ssh/authorized_keys
 install -d -m 700 -o @ADMIN@ -g @ADMIN@ /home/@ADMIN@/.ssh
-while read -r key; do
-  grep -qxF "$key" "$keys" || printf '%s\n' "$key" >> "$keys"
-done <<'KEYS'
+if ! grep -qF '# >>> keelbox keys >>>' "$keys"; then
+  cat >> "$keys" <<'KEYS'
+# >>> keelbox keys >>>
 @KEYS@
+# <<< keelbox keys <<<
 KEYS
+fi
 for k in /etc/ssh/ssh_host_*_key.pub; do
   echo "@MARK@ $PARAM_keelbox $PARAM_box $PARAM_id $(cut -d' ' -f1,2 "$k")" > /dev/hvc0
 done

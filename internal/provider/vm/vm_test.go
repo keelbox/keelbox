@@ -135,7 +135,7 @@ func TestTemplate(t *testing.T) {
 			t.Errorf("%s script: %v\n%s", p.Mode, err, out)
 		}
 	}
-	if !strings.Contains(c.Provision[1].Script, "<<'KEYS'\n"+guest.Keys[0]+"\nKEYS\n") {
+	if !strings.Contains(c.Provision[1].Script, "<<'KEYS'\n# >>> keelbox keys >>>\n"+guest.Keys[0]+"\n# <<< keelbox keys <<<\nKEYS\n") {
 		t.Errorf("keys not quoted:\n%s", c.Provision[1].Script)
 	}
 }
