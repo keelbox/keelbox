@@ -160,10 +160,17 @@ func TestHostKeyAlias(t *testing.T) {
 		t.Error("a key was taken from the connection")
 	}
 	opts := strings.Join(a.baseOpts(), " ")
-	for _, want := range []string{"HostKeyAlias=keelbox-vm-a", "HostName=127.0.0.1", "ProxyCommand=none", "StrictHostKeyChecking=yes"} {
+	for _, want := range []string{"HostKeyAlias=keelbox-vm-a", "HostName=127.0.0.1", "ProxyCommand=none", "StrictHostKeyChecking=yes",
+		"ControlPath=none", "ForwardAgent=no", "ClearAllForwardings=yes"} {
 		if !strings.Contains(opts, want) {
 			t.Errorf("ssh options lack %s: %s", want, opts)
 		}
+	}
+	// keelbox's own connection for the run comes first, and ssh takes the
+	// first value it is given.
+	a.controlDir = "/tmp/run"
+	if opts := strings.Join(a.baseOpts(), " "); strings.Index(opts, "ControlPath=/tmp/run/") > strings.Index(opts, "ControlPath=none") {
+		t.Errorf("the run's own connection is not used: %s", opts)
 	}
 	tailnet := &SSH{Host: "devbox", Port: 22, KnownHosts: kh}
 	if err := tailnet.CopyPinsFrom(a.HostKeyAlias); err != nil || !tailnet.IsKnown() {

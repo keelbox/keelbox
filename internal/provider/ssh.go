@@ -151,7 +151,10 @@ func (s *SSH) baseOpts() []string {
 		opts = append(opts, "-o", "ControlMaster=auto", "-o", "ControlPath="+s.controlDir+"/%C", "-o", "ControlPersist=60")
 	}
 	if s.HostKeyAlias != "" {
-		opts = append(opts, "-o", "HostKeyAlias="+s.HostKeyAlias, "-o", "HostName="+s.Host, "-o", "ProxyJump=none", "-o", "ProxyCommand=none")
+		// The address is one that several machines share, so nothing the
+		// user's ssh config says about it is meant for this one.
+		opts = append(opts, "-o", "HostKeyAlias="+s.HostKeyAlias, "-o", "HostName="+s.Host, "-o", "ProxyJump=none", "-o", "ProxyCommand=none",
+			"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes")
 	}
 	if s.IdentityFile != "" {
 		opts = append(opts, "-i", config.ExpandHome(s.IdentityFile), "-o", "IdentitiesOnly=yes")

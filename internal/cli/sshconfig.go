@@ -86,7 +86,7 @@ func sshConfigText() string {
 		fmt.Fprintf(&b, "  HostName %s\n  Port %d\n  User %s\n", a.host, firstPort(a.port), cfg.Users.Agent.Name)
 		fmt.Fprintf(&b, "  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  ForwardAgent no\n", sshQuote(knownHosts(cfg)))
 		if r, _ := vmOf(cfg); r != nil {
-			fmt.Fprintf(&b, "  HostKeyAlias %s\n  ProxyJump none\n", r.Alias())
+			fmt.Fprintf(&b, "  HostKeyAlias %s\n  ProxyJump none\n  ControlPath none\n", r.Alias())
 		}
 		if f := cfg.Target.SSH.IdentityFile; f != "" {
 			fmt.Fprintf(&b, "  IdentityFile %s\n  IdentitiesOnly yes\n", sshQuote(config.ExpandHome(f)))
