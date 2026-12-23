@@ -1,4 +1,4 @@
-.PHONY: build check test snapshot test-install e2e e2e-hetzner e2e-aws e2e-digitalocean e2e-gcp
+.PHONY: build check test snapshot test-install e2e e2e-hetzner e2e-aws e2e-digitalocean e2e-gcp e2e-mac-vm
 
 build:
 	scripts/build.sh
@@ -29,6 +29,9 @@ e2e-digitalocean:
 
 e2e-gcp:
 	scripts/e2e.sh gcp
+
+e2e-mac-vm:
+	scripts/e2e.sh mac-vm
 
 .PHONY: pins pins-write
 pins: pinrefresh

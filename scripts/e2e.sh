@@ -8,6 +8,7 @@
 #                             KEELBOX_E2E_DO_REGION choose the doctl context and region)
 #   scripts/e2e.sh gcp        Google Cloud (needs gcloud, signed in; KEELBOX_E2E_GCP_PROJECT and
 #                             KEELBOX_E2E_GCP_ZONE choose the project and zone)
+#   scripts/e2e.sh mac-vm     VMs on this Apple silicon Mac, in a home directory of the test's own
 # The transcript is written to e2e-logs/<target>-<UTC time>.log (git-ignored).
 #
 # KEELBOX_E2E_JOBS=N (lxd only, default 1) runs N tests at a time, each as
@@ -27,7 +28,9 @@ if [ "${target}" != lxd ] || [ "${jobs}" -le 1 ]; then
 	log="e2e-logs/${target}-${stamp}.log"
 	export KEELBOX_E2E_LOG="${PWD}/${log}"
 	echo "e2e: target ${target}, transcript ${log}"
-	mise exec -- go test -tags e2e -count=1 -v -timeout 180m ./test/e2e/ 2>&1 | tee "${log}.gotest"
+	run=.
+	[ "${target}" != mac-vm ] || run='^TestMacVM$'
+	mise exec -- go test -tags e2e -run "${run}" -count=1 -v -timeout 180m ./test/e2e/ 2>&1 | tee "${log}.gotest"
 	exit
 fi
 
