@@ -1,0 +1,339 @@
+// Package vm runs a box as an Ubuntu VM on the user's own Apple silicon
+// Mac, through a Lima that keelbox fetches and keeps to itself
+// (docs/adr/0112-ubuntu-vm-on-a-mac.md). The VM is only reached over SSH,
+// like every other box.
+package vm
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/manifest"
+	"github.com/keelbox/keelbox/internal/provider"
+)
+
+// VMs are the boxes' VMs on this Mac. Dir holds a record per box
+// (<box>.json), limactl, and Lima's home with the VMs' disks.
+type VMs struct {
+	Dir, Cache string
+	Pins       *manifest.Manifest
+	Run        Runner
+	HTTP       *http.Client
+	Progress   Progress
+}
+
+// New returns the VMs kept in dir; downloads go through cache.
+func New(dir, cache string, pins *manifest.Manifest) *VMs {
+	return &VMs{Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient}
+}
+
+func (v *VMs) home() string                 { return filepath.Join(v.Dir, "lima") }
+func (v *VMs) instanceDir(r *Record) string { return filepath.Join(v.home(), r.Instance()) }
+func (v *VMs) recordPath(box string) string { return filepath.Join(v.Dir, box+".json") }
+
+// console is what the guest wrote to its serial console since its last
+// start.
+func (v *VMs) console(r *Record) string { return filepath.Join(v.instanceDir(r), "serialv.log") }
+
+// Record is this Mac's note of the VM it holds for a box. Only this Mac
+// has it: another computer reaches the box over the tailnet.
+type Record struct {
+	Box string `json:"box"`
+	// ID is random, and in the VM's own config too: a VM is this box's only
+	// where the two agree.
+	ID string `json:"id"`
+	// Port is the loopback port of the Mac that leads to the guest's sshd.
+	Port int `json:"port"`
+	// Created is set once the VM's disk is there. Until then a leftover
+	// holds nothing, and creating the VM starts over.
+	Created bool `json:"created"`
+}
+
+// Instance is the VM's name in Lima.
+func (r *Record) Instance() string { return "kb-" + r.ID }
+
+// Alias is the name the VM's SSH host keys are pinned under. The address
+// is the same for every VM and a port can pass from one to another.
+func (r *Record) Alias() string { return "keelbox-vm-" + r.ID }
+
+func (r *Record) params() map[string]string {
+	return map[string]string{provider.LabelManaged: "true", "box": r.Box, "id": r.ID}
+}
+
+var idRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// Load returns the record of a box's VM, or nil when this Mac has none.
+func (v *VMs) Load(box string) (*Record, error) {
+	path := v.recordPath(box)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r Record
+	if err := json.Unmarshal(data, &r); err != nil || r.Box != box || !idRe.MatchString(r.ID) || r.Port < 1 || r.Port > 65535 {
+		return nil, fmt.Errorf("%s does not describe a VM of %s; keelbox changes nothing until it does", path, box)
+	}
+	return &r, nil
+}
+
+func (v *VMs) save(r *Record) error {
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return durable.WriteFile(v.recordPath(r.Box), append(data, '\n'), 0o600)
+}
+
+// socketMax is the longest path macOS gives a Unix socket.
+const socketMax = 103
+
+// Create makes the VM of a box, without starting it, and returns its
+// record. What an interrupted Create left is made again; a VM that was
+// created is never replaced.
+func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) {
+	r, err := v.Load(box)
+	if err != nil {
+		return nil, err
+	}
+	if r != nil && r.Created {
+		return nil, fmt.Errorf("%s has a VM on this Mac already; start it: keelbox start %s", box, box)
+	}
+	if r == nil {
+		id := make([]byte, 6)
+		if _, err := rand.Read(id); err != nil {
+			return nil, err
+		}
+		r = &Record{Box: box, ID: hex.EncodeToString(id)}
+	}
+	// Lima's own sockets are ssh.sock and a 16-character suffix.
+	if n := len(v.instanceDir(r)) + len("/ssh.sock.") + 16; n > socketMax {
+		return nil, fmt.Errorf("the path %s is %d characters too long for the VM's sockets on macOS", v.instanceDir(r), n-socketMax)
+	}
+	if r.Port, err = v.freePort(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(v.home(), 0o700); err != nil {
+		return nil, err
+	}
+	// The record first: from here on, whatever is left has an owner.
+	if err := v.save(r); err != nil {
+		return nil, err
+	}
+	if err := v.ensureLima(ctx); err != nil {
+		return nil, err
+	}
+	image, err := v.ensureImage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := v.template(r, g, image)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.RemoveAll(v.instanceDir(r)); err != nil {
+		return nil, err
+	}
+	tmpl := filepath.Join(v.home(), "_"+r.Instance()+".yaml") // Lima skips names with an underscore
+	if err := os.WriteFile(tmpl, doc, 0o600); err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmpl)
+	if _, err := v.lima(ctx, 5*time.Minute, "create", "--tty=false", "--name="+r.Instance(), tmpl); err != nil {
+		return nil, err
+	}
+	if _, err := v.Inspect(ctx, r); err != nil {
+		return nil, err
+	}
+	r.Created = true
+	return r, v.save(r)
+}
+
+// Start starts the VM and returns once its sshd answers. It does nothing
+// to a VM that runs. The port changes when another program has taken it.
+func (v *VMs) Start(ctx context.Context, r *Record) error {
+	st, err := v.Inspect(ctx, r)
+	if err != nil || st.Running {
+		return err
+	}
+	// The pinned Lima from the next start on; without a network, the one
+	// that is here will do.
+	_ = v.ensureLima(ctx)
+	if !portFree(r.Port) {
+		if r.Port, err = v.freePort(); err != nil {
+			return err
+		}
+		if err := v.save(r); err != nil {
+			return err
+		}
+	}
+	if st.Port != r.Port {
+		if err := v.edit(ctx, r, fmt.Sprintf(".ssh.localPort = %d", r.Port)); err != nil {
+			return err
+		}
+	}
+	if _, err := v.lima(ctx, 10*time.Minute, "start", "--tty=false", "--timeout=9m", r.Instance()); err != nil {
+		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox start %s", r.Box, err, v.console(r), r.Box)
+	}
+	return nil
+}
+
+// Stop shuts Ubuntu down and waits until the VM is off.
+func (v *VMs) Stop(ctx context.Context, r *Record) error {
+	st, err := v.Inspect(ctx, r)
+	if err != nil || !st.Running {
+		return err
+	}
+	if _, err = v.lima(ctx, 5*time.Minute, "stop", r.Instance()); err == nil {
+		if st, err = v.Inspect(ctx, r); err == nil && st.Running {
+			err = errors.New("it is still running")
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("the VM of %s did not shut down: %w. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
+	}
+	return nil
+}
+
+// Resize changes a stopped VM. The disk only grows: Ubuntu takes the new
+// space at the next start.
+func (v *VMs) Resize(ctx context.Context, r *Record, to Size) error {
+	st, err := v.Inspect(ctx, r)
+	if err != nil {
+		return err
+	}
+	if st.Running {
+		return fmt.Errorf("the VM of %s is running; stop it first: keelbox stop %s", r.Box, r.Box)
+	}
+	if to.DiskGiB < st.Size.DiskGiB {
+		return fmt.Errorf("a disk only grows: %s has %d GB", r.Box, st.Size.DiskGiB)
+	}
+	return v.edit(ctx, r, fmt.Sprintf(".cpus = %d | .memory = %q | .disk = %q", to.CPUs, gib(to.MemoryGiB), gib(to.DiskGiB)))
+}
+
+func (v *VMs) edit(ctx context.Context, r *Record, set string) error {
+	_, err := v.lima(ctx, time.Minute, "edit", "--tty=false", "--set", set, r.Instance())
+	return err
+}
+
+// Delete removes the VM with its disk, then the record. A VM that is gone
+// already leaves only the record to remove. With the last VM go Lima, its
+// key and the image.
+func (v *VMs) Delete(ctx context.Context, r *Record) error {
+	if !r.Created {
+		if err := os.RemoveAll(v.instanceDir(r)); err != nil {
+			return err
+		}
+	} else if _, err := v.Inspect(ctx, r); err == nil {
+		if err := v.deleteInstance(ctx, r); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, ErrGone) {
+		return err
+	}
+	if err := os.Remove(v.recordPath(r.Box)); err != nil {
+		return err
+	}
+	records, _ := filepath.Glob(filepath.Join(v.Dir, "*.json"))
+	vms, _ := filepath.Glob(filepath.Join(v.home(), "kb-*"))
+	if len(records)+len(vms) > 0 {
+		return nil
+	}
+	return errors.Join(os.RemoveAll(v.Dir), v.dropImages(""))
+}
+
+func (v *VMs) deleteInstance(ctx context.Context, r *Record) error {
+	if err := v.SetAutostart(ctx, r, AutostartOff); err != nil {
+		return err
+	}
+	if _, err := v.lima(ctx, 5*time.Minute, "delete", "--force", r.Instance()); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(v.instanceDir(r)); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s is still there; run the same command again", v.instanceDir(r))
+	}
+	return nil
+}
+
+// consoleMark starts the console lines that carry the guest's host keys.
+const consoleMark = "keelbox-host-key"
+
+// HostKeys returns the SSH host keys the guest wrote to its console at its
+// last start. The VM itself writes that file, in a directory only this
+// account can open, so it vouches for them without the network.
+func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
+	data, err := os.ReadFile(v.console(r))
+	if err != nil {
+		return nil, err
+	}
+	mark := strings.Join([]string{consoleMark, "true", r.Box, r.ID, ""}, " ")
+	var lines []string
+	for line := range strings.Lines(string(data)) {
+		if key, ok := strings.CutPrefix(strings.TrimSpace(line), mark); ok {
+			lines = append(lines, key)
+		}
+	}
+	keys := provider.ParseHostKeys(strings.Join(lines, "\n"))
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("the VM of %s wrote no SSH host key to its console (%s), so keelbox cannot tell that it is talking to it; restart it: keelbox stop %s && keelbox start %s", r.Box, v.console(r), r.Box, r.Box)
+	}
+	return keys, nil
+}
+
+// Ports for the VMs, below the range macOS takes ports for outgoing
+// connections from (49152 and up).
+const firstPort, lastPort = 48200, 48999
+
+// freePort returns a loopback port nothing listens on and no other box's
+// VM is set to use.
+func (v *VMs) freePort() (int, error) {
+	taken := map[int]bool{}
+	files, _ := filepath.Glob(filepath.Join(v.Dir, "*.json"))
+	for _, f := range files {
+		if r, err := v.Load(strings.TrimSuffix(filepath.Base(f), ".json")); err == nil && r != nil {
+			taken[r.Port] = true
+		}
+	}
+	for p := firstPort; p <= lastPort; p++ {
+		if !taken[p] && portFree(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no port between %d and %d is free on 127.0.0.1", firstPort, lastPort)
+}
+
+func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
+
+func portFree(port int) bool {
+	l, err := net.Listen("tcp4", loopback(port))
+	if err != nil {
+		return false
+	}
+	return l.Close() == nil
+}
+
+// Listening reports whether anything answers on the VM's port. It is how a
+// command that only reads tells a stopped VM, without asking Lima.
+func (r *Record) Listening(ctx context.Context) bool {
+	d := net.Dialer{Timeout: 2 * time.Second}
+	c, err := d.DialContext(ctx, "tcp4", loopback(r.Port))
+	if err != nil {
+		return false
+	}
+	return c.Close() == nil
+}

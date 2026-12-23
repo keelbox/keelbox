@@ -1,0 +1,395 @@
+package vm_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/keelbox/keelbox/internal/provider/vm"
+	"github.com/keelbox/keelbox/internal/provider/vm/vmtest"
+)
+
+var guest = vm.Guest{Admin: "admin", Keys: []string{"ssh-ed25519 AAAA one's $(key)"}, Size: vm.Size{CPUs: 2, MemoryGiB: 4, DiskGiB: 64}}
+
+func create(t *testing.T, v *vm.VMs, box string) *vm.Record {
+	t.Helper()
+	r, err := v.Create(context.Background(), box, guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestLifecycle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	if got := strings.Join(v.Missing(), ", "); !strings.Contains(got, "Lima ") || !strings.Contains(got, "Ubuntu ") {
+		t.Errorf("missing before create: %s", got)
+	}
+	r := create(t, v, "devbox")
+	if len(v.Missing()) != 0 || l.Downloads != 2 {
+		t.Errorf("after create: missing %v, %d downloads", v.Missing(), l.Downloads)
+	}
+	if r.Listening(ctx) {
+		t.Error("a created VM should not run yet")
+	}
+	for range 2 { // a second start and stop change nothing
+		if err := v.Start(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, err := v.Inspect(ctx, r); err != nil || !st.Running || st.Size != guest.Size || !r.Listening(ctx) {
+		t.Fatalf("started: %+v, %v", st, err)
+	}
+	keys, err := v.HostKeys(r)
+	if err != nil || len(keys) != 1 || keys[0].Type+" "+keys[0].Blob != vmtest.HostKey {
+		t.Fatalf("host keys: %v, %v", keys, err)
+	}
+	if err := v.Resize(ctx, r, guest.Size); err == nil || !strings.Contains(err.Error(), "keelbox stop devbox") {
+		t.Errorf("resize of a running VM: %v", err)
+	}
+	for range 2 {
+		if err := v.Stop(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := vm.Size{CPUs: 4, MemoryGiB: 8, DiskGiB: 80}
+	if err := v.Resize(ctx, r, to); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := v.Inspect(ctx, r); st.Running || st.Size != to {
+		t.Errorf("resized: %+v", st)
+	}
+	if err := v.Resize(ctx, r, guest.Size); err == nil {
+		t.Error("a disk was made smaller")
+	}
+	if err := v.SetAutostart(ctx, r, vm.AutostartLogin); err != nil || r.Autostart() != vm.AutostartLogin {
+		t.Errorf("autostart: %v, %s", err, r.Autostart())
+	}
+	if err := v.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := v.Load("devbox"); again != nil || err != nil || len(l.Instances) != 0 || r.Autostart() != vm.AutostartOff {
+		t.Errorf("after delete: %+v, %v, %v", again, err, l.Instances)
+	}
+	for _, dir := range []string{v.Dir, v.Cache} {
+		if left, _ := os.ReadDir(dir); len(left) != 0 {
+			t.Errorf("left in %s: %v", dir, left)
+		}
+	}
+	want := []string{"create", "start", "stop", "edit", "autostart enable", "autostart disable", "delete"}
+	for i, c := range l.Calls {
+		if i >= len(want) || !strings.HasPrefix(c, want[i]) {
+			t.Fatalf("calls %q, want %q", l.Calls, want)
+		}
+	}
+}
+
+// The guest shares nothing of the Mac, and its keys reach the script as
+// data.
+func TestTemplate(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	var c struct {
+		Plain  bool
+		Mounts []any
+		SSH    struct {
+			LocalPort                       int  `yaml:"localPort"`
+			LoadDotSSHPubKeys, ForwardAgent bool `yaml:",omitempty"`
+		}
+		NetworkOpts       struct{ HostLoopback bool } `yaml:"networkOpts"`
+		PropagateProxyEnv bool                        `yaml:"propagateProxyEnv"`
+		PortForwards      []any                       `yaml:"portForwards"`
+		Provision         []struct{ Mode, Script string }
+	}
+	doc := l.Instances[r.Instance()].Template
+	if err := yaml.Unmarshal([]byte(doc), &c); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Plain || len(c.Mounts) != 0 || len(c.PortForwards) != 0 || c.SSH.LocalPort != r.Port {
+		t.Errorf("template: %+v", c)
+	}
+	for _, off := range []string{"loadDotSSHPubKeys: false", "forwardAgent: false", "hostLoopback: false", "propagateProxyEnv: false"} {
+		if !strings.Contains(doc, off) {
+			t.Errorf("template lacks %s:\n%s", off, doc)
+		}
+	}
+	if len(c.Provision) != 2 || c.Provision[0].Mode != "boot" || strings.Contains(doc, "@") && strings.Contains(doc, "@ADMIN@") {
+		t.Fatalf("provision: %+v", c.Provision)
+	}
+	for _, p := range c.Provision {
+		cmd := exec.Command("sh", "-n")
+		cmd.Stdin = strings.NewReader(p.Script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s script: %v\n%s", p.Mode, err, out)
+		}
+	}
+	if !strings.Contains(c.Provision[1].Script, "<<'KEYS'\n"+guest.Keys[0]+"\nKEYS\n") {
+		t.Errorf("keys not quoted:\n%s", c.Provision[1].Script)
+	}
+}
+
+func TestCreateAfterAnInterruptedCreate(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	l.Fail["create"] = context.Canceled
+	if _, err := v.Create(ctx, "devbox", guest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("create: %v", err)
+	}
+	r, err := v.Load("devbox")
+	if err != nil || r == nil || r.Created {
+		t.Fatalf("no record of the intent: %+v, %v", r, err)
+	}
+	// What was left of the VM's directory is made again under the same ID.
+	if err := os.MkdirAll(filepath.Join(v.Dir, "lima", r.Instance(), "part"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	delete(l.Fail, "create")
+	if again := create(t, v, "devbox"); again.ID != r.ID || !again.Created || l.Downloads != 2 {
+		t.Errorf("created again as %+v after %d downloads", again, l.Downloads)
+	}
+	if _, err := v.Create(ctx, "devbox", guest); err == nil || !strings.Contains(err.Error(), "keelbox start devbox") {
+		t.Errorf("a second create: %v", err)
+	}
+}
+
+// Nothing is changed or deleted unless the VM carries the record's marks.
+func TestOwnership(t *testing.T) {
+	ctx := context.Background()
+	for name, spoil := range map[string]func(v *vm.VMs, l *vmtest.Lima, r *vm.Record, dir string) error{
+		"another id": func(_ *vm.VMs, l *vmtest.Lima, r *vm.Record, _ string) error {
+			l.Instances[r.Instance()].Param["id"] = "0"
+			return nil
+		},
+		"no marks": func(_ *vm.VMs, l *vmtest.Lima, r *vm.Record, _ string) error {
+			l.Instances[r.Instance()].Param = nil
+			return nil
+		},
+		"another place": func(_ *vm.VMs, l *vmtest.Lima, r *vm.Record, _ string) error {
+			l.Instances[r.Instance()].Dir = "/tmp"
+			return nil
+		},
+		"a symlink": func(_ *vm.VMs, _ *vmtest.Lima, _ *vm.Record, dir string) error {
+			return errors.Join(os.Rename(dir, dir+".real"), os.Symlink(dir+".real", dir))
+		},
+		"a broken VM": func(_ *vm.VMs, l *vmtest.Lima, r *vm.Record, _ string) error {
+			l.Instances[r.Instance()].Status = "Broken"
+			return nil
+		},
+		"no answer": func(_ *vm.VMs, l *vmtest.Lima, _ *vm.Record, _ string) error {
+			l.Fail["list"] = context.DeadlineExceeded
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, l := vmtest.New(t)
+			r := create(t, v, "devbox")
+			if err := spoil(v, l, r, filepath.Join(v.Dir, "lima", r.Instance())); err != nil {
+				t.Fatal(err)
+			}
+			l.Calls = nil
+			for what, err := range map[string]error{
+				"start": v.Start(ctx, r), "stop": v.Stop(ctx, r), "resize": v.Resize(ctx, r, guest.Size),
+				"delete": v.Delete(ctx, r), "autostart": v.SetAutostart(ctx, r, vm.AutostartLogin),
+			} {
+				if err == nil {
+					t.Errorf("%s went ahead", what)
+				}
+			}
+			if len(l.Calls) != 0 {
+				t.Errorf("ran %q", l.Calls)
+			}
+			if again, err := v.Load("devbox"); err != nil || again == nil {
+				t.Errorf("the record is gone: %v", err)
+			}
+		})
+	}
+}
+
+// A VM that went missing is reported, never replaced; destroy clears the
+// record.
+func TestMissingVM(t *testing.T) {
+	ctx := context.Background()
+	v, _ := vmtest.New(t)
+	r := create(t, v, "devbox")
+	if err := os.RemoveAll(filepath.Join(v.Dir, "lima", r.Instance())); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Start(ctx, r); !errors.Is(err, vm.ErrGone) || !strings.Contains(err.Error(), "keelbox destroy devbox") {
+		t.Errorf("start: %v", err)
+	}
+	if err := v.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := v.Load("devbox"); again != nil || err != nil {
+		t.Errorf("record left: %+v, %v", again, err)
+	}
+}
+
+func TestDeleteThatFailsCanBeRepeated(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	other := create(t, v, "other")
+	l.Fail["delete"] = errors.New("exit status 1")
+	if err := v.Delete(ctx, r); err == nil {
+		t.Fatal("no error")
+	}
+	if again, _ := v.Load("devbox"); again == nil {
+		t.Fatal("the record went before the VM")
+	}
+	delete(l.Fail, "delete")
+	if err := v.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Inspect(ctx, other); err != nil || len(v.Missing()) != 0 {
+		t.Errorf("the other VM: %v; missing %v", err, v.Missing())
+	}
+}
+
+func TestPorts(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	a, b := create(t, v, "a"), create(t, v, "b")
+	if a.Port == b.Port || a.Alias() == b.Alias() {
+		t.Fatalf("two VMs share port %d or alias %s", a.Port, a.Alias())
+	}
+	// Another program takes the port while the VM is off.
+	squatter, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(a.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer squatter.Close()
+	was := a.Port
+	if err := v.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := v.Load("a")
+	if err != nil || saved.Port == was || saved.Port == b.Port || l.Instances[a.Instance()].Port != saved.Port {
+		t.Errorf("port %d after %d was taken, Lima has %d, %v", saved.Port, was, l.Instances[a.Instance()].Port, err)
+	}
+}
+
+func TestStopThatFailsGivesTheWayOut(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	if err := v.Start(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	l.Fail["stop"] = context.DeadlineExceeded
+	if err := v.Stop(ctx, r); err == nil || !strings.Contains(err.Error(), "stop --force "+r.Instance()) {
+		t.Errorf("stop: %v", err)
+	}
+}
+
+func TestNoHostKeyOnTheConsole(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	l.Mute = true
+	r := create(t, v, "devbox")
+	if err := v.Start(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := v.HostKeys(r); err == nil {
+		t.Errorf("keys %v from a console without any", keys)
+	}
+	// Another VM's line is not this one's.
+	line := "keelbox-host-key true devbox 000000000000 " + vmtest.HostKey + "\n"
+	if err := os.WriteFile(filepath.Join(v.Dir, "lima", r.Instance(), "serialv.log"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := v.HostKeys(r); err == nil {
+		t.Errorf("took another VM's keys: %v", keys)
+	}
+}
+
+func TestDownloads(t *testing.T) {
+	ctx := context.Background()
+	t.Run("refuses another checksum", func(t *testing.T) {
+		v, l := vmtest.New(t)
+		l.Tarball = append(bytes.Clone(l.Tarball), 'x')
+		if _, err := v.Create(ctx, "devbox", guest); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+			t.Fatalf("create: %v", err)
+		}
+		if len(l.Calls) != 0 {
+			t.Errorf("went on with %q", l.Calls)
+		}
+	})
+	t.Run("carries on where it stopped", func(t *testing.T) {
+		v, l := vmtest.New(t)
+		if err := os.MkdirAll(v.Cache, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		i := v.Pins.UbuntuImage
+		part := filepath.Join(v.Cache, "ubuntu-"+i.Ubuntu+"-server-cloudimg-arm64.img-"+i.Version+".part")
+		if err := os.WriteFile(part, l.Image[:5], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var last int64
+		v.Progress = func(what string, done, total int64) {
+			if strings.HasPrefix(what, "Ubuntu") {
+				if done <= 5 || total != int64(len(l.Image)) {
+					t.Errorf("%s: %d of %d", what, done, total)
+				}
+				last = done
+			}
+		}
+		create(t, v, "devbox")
+		if last != int64(len(l.Image)) {
+			t.Errorf("ended at %d of %d", last, len(l.Image))
+		}
+	})
+}
+
+func TestHost(t *testing.T) {
+	mac := vm.Host{OS: "darwin", Arch: "arm64", MacOS: 26, Virtualisation: true, CPUs: 10, MemoryGiB: 32, FreeGiB: 100}
+	if why := mac.Unsupported(); why != "" {
+		t.Errorf("a Mac that should do: %s", why)
+	}
+	for name, spoil := range map[string]func(*vm.Host){
+		"Linux":             func(h *vm.Host) { h.OS = "linux" },
+		"Intel":             func(h *vm.Host) { h.Arch = "amd64" },
+		"macOS 12":          func(h *vm.Host) { h.MacOS = 12 },
+		"no virtualisation": func(h *vm.Host) { h.Virtualisation = false },
+		"too little memory": func(h *vm.Host) { h.MemoryGiB = 7 },
+	} {
+		h := mac
+		spoil(&h)
+		if h.Unsupported() == "" {
+			t.Errorf("%s passes", name)
+		}
+	}
+	for _, c := range []struct {
+		cpus, mem int
+		want      vm.Size
+	}{
+		{10, 32, vm.Size{CPUs: 4, MemoryGiB: 8, DiskGiB: 64}},
+		{8, 8, vm.Size{CPUs: 4, MemoryGiB: 4, DiskGiB: 64}},
+		{2, 16, vm.Size{CPUs: 2, MemoryGiB: 4, DiskGiB: 64}},
+	} {
+		h := vm.Host{CPUs: c.cpus, MemoryGiB: c.mem}
+		if got := h.Suggested(); got != c.want || h.Fits(got) != nil {
+			t.Errorf("%d cores, %d GB: %+v, %v", c.cpus, c.mem, got, h.Fits(got))
+		}
+	}
+	if mac.Fits(vm.Size{CPUs: 11, MemoryGiB: 4}) == nil || mac.Fits(vm.Size{CPUs: 2, MemoryGiB: 29}) == nil {
+		t.Error("a VM larger than the Mac fits")
+	}
+	if mac.Room() != nil || (vm.Host{FreeGiB: 19}).Room() == nil {
+		t.Error("free disk")
+	}
+	if h := vm.ThisHost(context.Background(), "/no/such/dir"); h.CPUs == 0 {
+		t.Errorf("this host: %+v", h)
+	}
+}
