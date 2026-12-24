@@ -26,8 +26,15 @@ func onMac(t *testing.T) (*vmtest.Lima, *int) {
 	t.Helper()
 	vms, lima := vmtest.New(t)
 	applies := 0
-	oldVMs, oldHost, oldApply := openVMs, vmHost, applyVM
-	t.Cleanup(func() { openVMs, vmHost, applyVM = oldVMs, oldHost, oldApply })
+	oldVMs, oldHost, oldApply, oldOff := openVMs, vmHost, applyVM, powerOff
+	t.Cleanup(func() { openVMs, vmHost, applyVM, powerOff = oldVMs, oldHost, oldApply, oldOff })
+	powerOff = func(_ context.Context, cfg *config.Config, _ addr) error {
+		r, err := vmOf(cfg)
+		if err == nil {
+			lima.PowerOff(r.Instance())
+		}
+		return err
+	}
 	openVMs = func() *vm.VMs { return vms }
 	vmHost = func(context.Context) vm.Host {
 		return vm.Host{OS: "darwin", Arch: "arm64", MacOS: 26, Virtualisation: true, CPUs: 10, MemoryGiB: 32, FreeGiB: 200}
@@ -144,6 +151,26 @@ func TestVMLifecycle(t *testing.T) {
 		t.Errorf("ls after destroy: %+v", row)
 	}
 	wantRun(t, 1, "keelbox up devbox", "start", "devbox")
+}
+
+// Ctrl-C while the VM is off for a resize does not leave it off.
+func TestVMResizeInterrupted(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	ctx, cancel := context.WithCancel(context.Background())
+	lima.Hook = func(command string) {
+		if command == "edit" {
+			cancel()
+		}
+	}
+	var out bytes.Buffer
+	o := options{yes: true, memory: 12, set: map[string]bool{"memory": true}}
+	code, _ := vmCommand(ctx, "resize", cfg, o, prompt.New(strings.NewReader(""), &out, false), &out, &out)
+	if r, _ := vmOf(cfg); code != 0 || ctx.Err() == nil || !r.Listening(context.Background()) || lima.Instances[r.Instance()].Memory != 12 {
+		t.Errorf("exit %d\n%s", code, out.String())
+	}
 }
 
 // A VM's work is protected as a server's is: --yes does not discard what

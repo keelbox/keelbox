@@ -221,21 +221,43 @@ func (v *VMs) started(r *Record) error {
 	return v.save(r)
 }
 
-// Stop shuts Ubuntu down and waits until the VM is off.
-func (v *VMs) Stop(ctx context.Context, r *Record) error {
+// stopLimit is how long Ubuntu may take to shut down. systemd gives a
+// service 90 seconds, and some wait for others.
+const stopLimit = 5 * time.Minute
+
+// Stop shuts Ubuntu down and waits until the VM is off. powerOff has Ubuntu
+// do it. limactl stop is only for a guest that cannot be asked: it cuts the
+// VM off after 30 seconds, and calls that a stop too.
+func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
 	if err != nil || !st.Running {
 		return err
 	}
-	if _, err = v.lima(ctx, 5*time.Minute, "stop", r.Instance()); err == nil {
-		if st, err = v.Inspect(ctx, r); err == nil && st.Running {
-			err = errors.New("it is still running")
-		}
+	if powerOff(ctx) != nil {
+		_, err = v.lima(ctx, stopLimit, "stop", r.Instance())
+	}
+	if err == nil {
+		err = v.waitOff(ctx, r)
 	}
 	if err != nil {
 		return fmt.Errorf("the VM of %s did not shut down: %w. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
 	}
 	return nil
+}
+
+func (v *VMs) waitOff(ctx context.Context, r *Record) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, stopLimit, fmt.Errorf("it still runs after %s", stopLimit))
+	defer cancel()
+	for {
+		if in, err := v.owned(ctx, r); err == nil && in.Status == "Stopped" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // Resize changes a stopped VM. The disk only grows: Ubuntu takes the new

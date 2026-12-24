@@ -386,11 +386,25 @@ func (v *vmRun) stop() int {
 func (v *vmRun) shutDown(r *vm.Record) error {
 	v.view.begin("Shutting "+v.cfg.Box+" down", "")
 	v.view.say("shutting %s down", v.cfg.Box)
-	if err := v.vms.Stop(v.ctx, r); err != nil {
+	err := v.vms.Stop(v.ctx, r, func(ctx context.Context) error {
+		err := powerOff(ctx, v.cfg, loopback(r))
+		if err != nil {
+			v.view.note("%s does not take the shutdown over SSH, so its VM is cut off if it takes over 30 seconds", v.cfg.Box)
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	v.view.finished("Shut "+v.cfg.Box+" down", "")
 	return nil
+}
+
+// powerOff has Ubuntu shut itself down; tests replace it. It answers before
+// the connection goes.
+var powerOff = func(ctx context.Context, cfg *config.Config, a addr) error {
+	_, err := sshTarget(cfg, a, options{}, io.Discard, io.Discard).Output(ctx, "sudo -n systemctl --no-block poweroff")
+	return err
 }
 
 // confirm asks before what runs on the box stops; --yes answers it. cmd is
@@ -489,6 +503,9 @@ func (v *vmRun) resize() int {
 		if code := v.confirm(cmd, note, "Resize "+box+" now?"); code != 0 {
 			return code
 		}
+		// From the shutdown to the start, Ctrl-C waits: stopped in between,
+		// the box would stay off.
+		v.ctx = context.WithoutCancel(v.ctx)
 		if err := v.shutDown(r); err != nil {
 			return v.fail(err)
 		}

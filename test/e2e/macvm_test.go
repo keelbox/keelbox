@@ -238,6 +238,8 @@ want {again-43}`)
 	// Power: the files stay, and only start brings a stopped VM back.
 	h.run(0, "reboot", "kb-one", "--yes")
 	want(t, agent(0, "cat projects/demo/file"), "kept")
+	// A service that takes longer to stop than the 30 seconds Lima gives.
+	admin(`printf '[Service]\nExecStart=sleep infinity\nExecStop=sh -c "sleep 35; touch /var/lib/kb-e2e-stopped"\n' > /run/systemd/system/kb-e2e.service && systemctl start kb-e2e`)
 	h.run(0, "stop", "kb-one", "--yes")
 	h.run(0, "stop", "kb-one", "--yes")
 	for _, cmd := range []string{"status", "doctor", "plan", "attach"} {
@@ -257,6 +259,7 @@ want {again-43}`)
 	if now := vmPort(t, h, "kb-one"); now == port {
 		t.Errorf("still at port %s", port)
 	}
+	admin("test -e /var/lib/kb-e2e-stopped")
 	want(t, agent(0, "cat projects/demo/file"), "kept")
 	// The starts have not put the admin's key beside the block apply keeps,
 	// where it would outlive its removal from the config.

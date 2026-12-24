@@ -199,6 +199,9 @@ func (l *Lima) Run(ctx context.Context, _, home string, args ...string) ([]byte,
 	if args[0] != "list" && l.Hook != nil {
 		l.Hook(args[0])
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if args[0] != "list" {

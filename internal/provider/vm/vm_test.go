@@ -31,11 +31,14 @@ func create(t *testing.T, v *vm.VMs, box string) *vm.Record {
 	return r
 }
 
+// unasked is a guest that does not take a shutdown over SSH.
+func unasked(context.Context) error { return errors.New("no answer") }
+
 // used is a VM that has run, and is off.
 func used(t *testing.T, v *vm.VMs, box string) *vm.Record {
 	t.Helper()
 	r := create(t, v, box)
-	if err := errors.Join(v.Start(context.Background(), r), v.Stop(context.Background(), r)); err != nil {
+	if err := errors.Join(v.Start(context.Background(), r), v.Stop(context.Background(), r, unasked)); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -71,7 +74,7 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("resize of a running VM: %v", err)
 	}
 	for range 2 {
-		if err := v.Stop(ctx, r); err != nil {
+		if err := v.Stop(ctx, r, unasked); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,7 +241,7 @@ func TestOwnership(t *testing.T) {
 			}
 			l.Calls = nil
 			for what, err := range map[string]error{
-				"start": v.Start(ctx, r), "stop": v.Stop(ctx, r), "resize": v.Resize(ctx, r, guest.Size),
+				"start": v.Start(ctx, r), "stop": v.Stop(ctx, r, unasked), "resize": v.Resize(ctx, r, guest.Size),
 				"delete": v.Delete(ctx, r), "autostart": v.SetAutostart(ctx, r, config.AutostartLogin),
 			} {
 				if err == nil {
@@ -388,6 +391,25 @@ func TestPorts(t *testing.T) {
 	}
 }
 
+// Ubuntu gets the time it needs: limactl stop would cut it off.
+func TestStopWaitsForUbuntu(t *testing.T) {
+	ctx := context.Background()
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	if err := v.Start(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	l.Calls = nil
+	start := time.Now()
+	err := v.Stop(ctx, r, func(context.Context) error {
+		time.AfterFunc(time.Second, func() { l.PowerOff(r.Instance()) })
+		return nil
+	})
+	if st, _ := v.Inspect(ctx, r); err != nil || st.Running || time.Since(start) < time.Second || len(l.Calls) != 0 {
+		t.Errorf("stop: %v, %+v, ran %q", err, st, l.Calls)
+	}
+}
+
 func TestStopThatFailsGivesTheWayOut(t *testing.T) {
 	ctx := context.Background()
 	v, l := vmtest.New(t)
@@ -396,7 +418,7 @@ func TestStopThatFailsGivesTheWayOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Fail["stop"] = context.DeadlineExceeded
-	if err := v.Stop(ctx, r); err == nil || !strings.Contains(err.Error(), "stop --force "+r.Instance()) {
+	if err := v.Stop(ctx, r, unasked); err == nil || !strings.Contains(err.Error(), "stop --force "+r.Instance()) {
 		t.Errorf("stop: %v", err)
 	}
 }

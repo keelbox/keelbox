@@ -34,7 +34,7 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` shuts Ubuntu down and gives the memory back to macOS; the disk stays. `keelbox ls` shows which VMs are stopped. Commands that use the box, such as `attach` and `status`, do not start a stopped one: they say how to.
+`stop` waits for Ubuntu to shut down, up to five minutes, and gives the memory back to macOS; the disk stays. `keelbox ls` shows which VMs are stopped. Commands that use the box, such as `attach` and `status`, do not start a stopped one: they say how to.
 
 To have macOS start the VM when you log in, set `target.vm.autostart: login` in the box's config and run `keelbox start devbox`. `"off"`, the default, ends that.
 
