@@ -34,11 +34,12 @@ type VMs struct {
 	Run        Runner
 	HTTP       *http.Client
 	Progress   Progress
+	FirstPort  int // of the Mac's loopback, that a VM's sshd may be at
 }
 
 // New returns the VMs kept in dir; downloads go through cache.
 func New(dir, cache string, pins *manifest.Manifest) *VMs {
-	return &VMs{Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient}
+	return &VMs{Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient, FirstPort: 48200}
 }
 
 func (v *VMs) home() string                 { return filepath.Join(v.Dir, "lima") }
@@ -363,9 +364,9 @@ func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
 	return keys, nil
 }
 
-// Ports for the VMs, below the range macOS takes ports for outgoing
-// connections from (49152 and up).
-const firstPort, lastPort = 48200, 48999
+// lastPort is below the range macOS takes ports for outgoing connections
+// from (49152 and up).
+const lastPort = 48999
 
 // freePort returns a loopback port nothing listens on and no other box's
 // VM is set to use.
@@ -377,12 +378,12 @@ func (v *VMs) freePort() (int, error) {
 			taken[r.Port] = true
 		}
 	}
-	for p := firstPort; p <= lastPort; p++ {
+	for p := v.FirstPort; p <= lastPort; p++ {
 		if !taken[p] && portFree(p) {
 			return p, nil
 		}
 	}
-	return 0, fmt.Errorf("no port between %d and %d is free on 127.0.0.1", firstPort, lastPort)
+	return 0, fmt.Errorf("no port between %d and %d is free on 127.0.0.1", v.FirstPort, lastPort)
 }
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }

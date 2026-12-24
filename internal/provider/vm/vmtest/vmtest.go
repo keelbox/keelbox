@@ -105,6 +105,7 @@ func New(t *testing.T) (*vm.VMs, *Lima) {
 	})
 	v := vm.New(filepath.Join(dir, "vm"), filepath.Join(dir, "cache"), &pins)
 	v.Run, v.HTTP = l, &http.Client{Transport: l}
+	v.FirstPort += os.Getpid() * 37 % 750 // packages are tested side by side
 	return v, l
 }
 
