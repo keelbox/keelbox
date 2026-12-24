@@ -141,7 +141,35 @@ func (in *Instance) off() {
 	in.Status = "Stopped"
 }
 
+// ensureDisk makes a missing disk from the image the template names, as Lima
+// does at any start.
+func (in *Instance) ensureDisk() error {
+	disk := filepath.Join(in.Dir, "disk")
+	if _, err := os.Stat(disk); err == nil {
+		return nil
+	}
+	var c struct{ Images []struct{ Location string } }
+	if err := yaml.Unmarshal([]byte(in.Template), &c); err != nil {
+		return err
+	}
+	image, err := os.ReadFile(c.Images[0].Location)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(disk, image, 0o600) //nolint:gosec // G703: in the test's own directory
+}
+
+// PowerOff is the guest shutting itself down.
+func (l *Lima) PowerOff(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Instances[name].off()
+}
+
 func (in *Instance) on(mute bool) error {
+	if err := in.ensureDisk(); err != nil {
+		return err
+	}
 	l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(in.Port))
 	if err != nil {
 		return err
@@ -159,9 +187,6 @@ func (in *Instance) on(mute bool) error {
 	console := "[    0.000000] Booting Linux\r\n"
 	if !mute {
 		console += fmt.Sprintf("keelbox-host-key true %s %s %s\r\n", in.Param["box"], in.Param["id"], HostKey)
-	}
-	if err := os.WriteFile(filepath.Join(in.Dir, "disk"), nil, 0o600); err != nil {
-		return err
 	}
 	return os.WriteFile(filepath.Join(in.Dir, "serialv.log"), []byte(console), 0o600)
 }

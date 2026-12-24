@@ -269,7 +269,8 @@ func TestBrokenVM(t *testing.T) {
 	}
 }
 
-// Lima would start a VM whose disk is missing with an empty one.
+// Lima would start a VM whose disk is missing with an empty one. keelbox does
+// not start it, and leaves Lima nothing to make one from when launchd does.
 func TestMissingDisk(t *testing.T) {
 	ctx := context.Background()
 	v, l := vmtest.New(t)
@@ -281,6 +282,12 @@ func TestMissingDisk(t *testing.T) {
 	l.Calls = nil
 	if err := v.Start(ctx, r); err == nil || !strings.Contains(err.Error(), disk) || len(l.Calls) != 0 {
 		t.Errorf("start: %v, ran %q", err, l.Calls)
+	}
+	if _, err := l.Run(ctx, "", filepath.Join(v.Dir, "lima"), "start", r.Instance()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("started by launchd: %v", err)
+	}
+	if _, err := os.Stat(disk); err == nil || strings.Contains(strings.Join(v.Missing(), " "), "Ubuntu") {
+		t.Errorf("an empty disk was made (%v), or the image is gone for the next VM: %v", err, v.Missing())
 	}
 	if err := errors.Join(os.Rename(disk+".moved", disk), v.Start(ctx, r)); err != nil {
 		t.Errorf("with its disk back: %v", err)

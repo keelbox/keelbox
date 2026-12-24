@@ -23,13 +23,13 @@ type obj = map[string]any
 // template is the Lima config of a box's VM: Lima's plain mode, with
 // nothing of the Mac shared with the guest and one forward, from a loopback
 // port of the Mac to the guest's sshd.
-func (v *VMs) template(r *Record, g Guest, image string) ([]byte, error) {
+func (v *VMs) template(r *Record, g Guest) ([]byte, error) {
 	return yaml.Marshal(obj{
 		"minimumLimaVersion": "2.3.0",
 		"vmType":             "vz",
 		"arch":               "aarch64",
 		"plain":              true,
-		"images":             []obj{{"location": image, "arch": "aarch64", "digest": "sha256:" + v.Pins.UbuntuImage.SHA256[arch]}},
+		"images":             []obj{{"location": v.seed(r), "arch": "aarch64", "digest": "sha256:" + v.Pins.UbuntuImage.SHA256[arch]}},
 		"cpus":               g.Size.CPUs,
 		"memory":             gib(g.Size.MemoryGiB),
 		"disk":               gib(g.Size.DiskGiB),

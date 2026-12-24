@@ -278,7 +278,9 @@ want {again-43}`)
 	h.run(0, "stop", "kb-one", "--yes")
 	time.Sleep(15 * time.Second) // launchd waits 10 before it starts a job again
 	want(t, h.run(1, "status", "kb-one"), "keelbox start kb-one")
+	job.withoutDisk(t, h)
 	h.run(0, "start", "kb-one")
+	want(t, agent(0, "cat projects/demo/file"), "kept")
 
 	// Another box, stopped twice on its way. Each is held to its own host
 	// keys.
@@ -328,6 +330,32 @@ type loginJob struct{ name, file string }
 func (j loginJob) state() string {
 	out, _ := exec.Command("launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), j.name)).Output()
 	return string(out)
+}
+
+// withoutDisk runs the job as a login does, with the VM's disk moved away:
+// it does not make an empty one.
+func (j loginJob) withoutDisk(t *testing.T, h macHome) {
+	t.Helper()
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	disk := filepath.Join(h.dir, ".config/keelbox/vm/lima", strings.TrimPrefix(j.name, "io.lima-vm.autostart."), "disk")
+	if err := os.Rename(disk, disk+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	_ = exec.Command("launchctl", "bootout", domain+"/"+j.name).Run()
+	if out, err := exec.Command("launchctl", "bootstrap", domain, j.file).CombinedOutput(); err != nil {
+		t.Errorf("bootstrap %s: %v %s", j.name, err, out)
+	}
+	for range 20 {
+		if time.Sleep(time.Second); strings.Contains(j.state(), "last exit code = 1") {
+			break
+		}
+	}
+	if _, err := os.Stat(disk); err == nil || !strings.Contains(j.state(), "last exit code = 1") {
+		t.Errorf("a start without the disk: disk %v, job %s", err, j.state())
+	}
+	if err := os.Rename(disk+".moved", disk); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startAtLogin has the box's VM start at login.

@@ -49,6 +49,12 @@ func (v *VMs) recordPath(box string) string { return filepath.Join(v.Dir, box+".
 // start.
 func (v *VMs) console(r *Record) string { return filepath.Join(v.instanceDir(r), "serialv.log") }
 
+// seed is the VM's own name for the Ubuntu image, which its first start
+// makes the disk from. Lima would make another, empty, whenever it starts a
+// VM whose disk is missing, also when launchd has it do so: with the seed
+// gone after the first start, it cannot.
+func (v *VMs) seed(r *Record) string { return filepath.Join(v.Cache, r.Instance()+".img") }
+
 // Record is this Mac's note of the VM it holds for a box. Only this Mac
 // has it: another computer reaches the box over the tailnet.
 type Record struct {
@@ -148,11 +154,15 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if err != nil {
 		return nil, err
 	}
-	doc, err := v.template(r, g, image)
+	doc, err := v.template(r, g)
 	if err != nil {
 		return nil, err
 	}
 	if err := v.clear(ctx, r); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(v.seed(r)) // of an attempt that did not get to the end
+	if err := os.Link(image, v.seed(r)); err != nil {
 		return nil, err
 	}
 	tmpl := filepath.Join(v.home(), "_"+r.Instance()+".yaml") // Lima skips names with an underscore
@@ -177,10 +187,9 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 	if st.Running {
 		return v.started(r)
 	}
-	// Lima would make an empty disk in place of a missing one.
 	disk := filepath.Join(v.instanceDir(r), "disk")
 	if fi, err := os.Lstat(disk); r.Created && (err != nil || !fi.Mode().IsRegular()) {
-		return fmt.Errorf("the disk of %s is not at %s, and starting the VM would make an empty one. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
+		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
 	}
 	// The pinned Lima from the next start on; without a network, the one
 	// that is here will do.
@@ -206,6 +215,9 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 
 func (v *VMs) started(r *Record) error {
 	r.Created = true
+	if err := os.Remove(v.seed(r)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return v.save(r)
 }
 
@@ -262,6 +274,7 @@ func (v *VMs) Delete(ctx context.Context, r *Record) error {
 	if err != nil {
 		return err
 	}
+	_ = os.Remove(v.seed(r)) // of a VM that never started
 	if err := os.Remove(v.recordPath(r.Box)); err != nil {
 		return err
 	}
