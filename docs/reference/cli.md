@@ -19,12 +19,13 @@ Set up:
   agent-skill install|remove
       teach Claude Code and Codex on this computer to use keelbox
   init [path]               write a commented config to edit by hand
-  create [box]              create the Hetzner, AWS, DigitalOcean or Google Cloud server, then apply
-  resize [box]              change the size of the box's cloud server, up or down
+  create [box]              create the box's cloud server or its VM on this Mac, then apply
+  resize [box]              change the size of the box's cloud server or VM
+  start [box]               start the box's VM on this Mac
+  stop [box]                shut the box's VM on this Mac down; its disk is kept
   park [box]                stop paying for the server while the box is not needed; the disk is kept
   resume [box]              bring a parked box back on a new server, from its snapshot
-  destroy [box]             delete the Hetzner, AWS, DigitalOcean or Google Cloud server keelbox
-                            created
+  destroy [box]             delete the cloud server or the VM keelbox created, with its disk
   forget <box>              stop managing a box from here; the machine is not touched
 
 Use:
@@ -125,9 +126,9 @@ Examples:
   keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key SHA256:... --yes
 
 Flags:
-  --provider WHERE          ssh (an existing server), local (this machine), hetzner, aws,
-                            digitalocean or gcp (a new server) or cloud-init (one you create from
-                            the printed cloud-config)
+  --provider WHERE          ssh (an existing server), local (this machine), vm (an Ubuntu VM on this
+                            Mac), hetzner, aws, digitalocean or gcp (a new server) or cloud-init
+                            (one you create from the printed cloud-config)
   --name NAME               the box name (or give it as the argument)
   --yes                     go ahead without asking
   --host ADDRESS            ssh, cloud-init: the server's address; without --provider, ssh
@@ -151,6 +152,10 @@ Flags:
                             instead of storing the token
   --hcloud-context NAME     hetzner: read the API token from this context of the hcloud CLI each
                             time; keelbox keeps no copy
+  --cpus N                  vm: its CPUs (default half the Mac's, 2 to 4)
+  --memory GB               vm: its memory (default a quarter of the Mac's, 4 to 8)
+  --disk GB                 vm: the most its disk grows to (default 64)
+  --autostart WHEN          vm: start it at login, or off (default)
   --ssh-key PATH            your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)
   --agents LIST             claude-code, codex, both comma-separated (default) or none
   --agent-permissions MODE  what the agent may change: auto (default; it installs Ubuntu packages
@@ -231,8 +236,8 @@ Examples:
 
 Flags:
   --box NAME       the box name
-  --provider NAME  the target block to write: local (default), ssh, hetzner, aws, digitalocean or
-                   gcp
+  --provider NAME  the target block to write: local (default), ssh, hetzner, aws, digitalocean, gcp
+                   or vm
   --force          overwrite an existing file
 ```
 <!-- keelbox init --help: end -->
@@ -402,7 +407,7 @@ Flags:
 
 <!-- keelbox create --help: begin -->
 ```text
-keelbox create [box]: create the Hetzner, AWS, DigitalOcean or Google Cloud server, then apply.
+keelbox create [box]: create the box's cloud server or its VM on this Mac, then apply.
 
 Examples:
   keelbox create acme
@@ -421,19 +426,24 @@ Flags:
 
 <!-- keelbox resize --help: begin -->
 ```text
-keelbox resize [box]: change the size of the box's cloud server, up or down.
+keelbox resize [box]: change the size of the box's cloud server or VM.
 Lists the sizes the server can change to, with estimated prices where the cloud gives them,
 and asks. The box restarts, so running sessions stop; everything on its disk stays, then
 keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a
 box can only grow: the instance is replaced by a larger one and cannot shrink again.
+A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.
 
 Examples:
-  keelbox resize acme                     list the sizes with prices, then ask
-  keelbox resize acme --size cpx32 --yes  without a terminal
+  keelbox resize acme                           list the sizes with prices, then ask
+  keelbox resize acme --size cpx32 --yes        without a terminal
+  keelbox resize devbox --memory 12 --disk 100  a VM on this Mac
 
 Flags:
   --size SIZE    the size to change to, as the cloud names it: the server type, bundle, Droplet size
                  or machine type
+  --cpus N       a VM's CPUs
+  --memory GB    a VM's memory
+  --disk GB      the most a VM's disk grows to
   --yes          restart the box without asking
   --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
                  same release, downloaded and verified)
@@ -448,6 +458,35 @@ Flags:
 - On AWS, if both the new plan and the old one fail, the box is left parked: `keelbox resume acme`.
 
 What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#resize).
+
+### start
+
+<!-- keelbox start --help: begin -->
+```text
+keelbox start [box]: start the box's VM on this Mac.
+Also puts target.vm.autostart in force. The tmux sessions saved at the stop come back.
+
+Examples:
+  keelbox start devbox
+```
+<!-- keelbox start --help: end -->
+
+### stop
+
+<!-- keelbox stop --help: begin -->
+```text
+keelbox stop [box]: shut the box's VM on this Mac down; its disk is kept.
+
+Examples:
+  keelbox stop devbox  asks first
+
+Flags:
+  --yes  stop it without asking
+```
+<!-- keelbox stop --help: end -->
+
+- `create`, `start` and `up` are the only commands that boot a VM; any other says it is stopped, exit 1.
+- On a box that is not in a VM on this Mac, both exit 2.
 
 ### park
 
@@ -507,7 +546,7 @@ The new address and the tailnet: [resume](../guides/resize-park-resume.md#resume
 
 <!-- keelbox destroy --help: begin -->
 ```text
-keelbox destroy [box]: delete the Hetzner, AWS, DigitalOcean or Google Cloud server keelbox created.
+keelbox destroy [box]: delete the cloud server or the VM keelbox created, with its disk.
 First reads the agent's projects on the box. Where one is not a git repository, has
 uncommitted changes, commits not pushed or no remote, or the box does not answer,
 destroy lists what it found and asks, No by default; without a terminal it refuses.
@@ -549,7 +588,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. A VM stays too. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 
@@ -1119,9 +1158,12 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--impact` | `plan` | What apply would change on a machine in use. |
 | `--json` | `plan --impact`, `status`, `ls`, `sessions` | JSON output. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
+| `--cpus N` | `up`, `resize` | A VM's CPUs. |
+| `--memory GB` | `up`, `resize` | A VM's memory. |
+| `--disk GB` | `up`, `resize` | The most a VM's disk grows to. |
 | `--provider NAME` | `up`, `init` | `up`: where the box runs. `init`: the `target` block to write. |
 | `--force` | `init`, `login` | `init`: overwrite the file. `login`: sign in again. |
 | `--api` | `login`, `add` | With `claude-code` or `codex`: the sign-in for API billing. |

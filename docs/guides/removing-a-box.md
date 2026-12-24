@@ -36,7 +36,7 @@ Afterwards the config stays, and `keelbox ls` shows `server destroyed`. `keelbox
 
 ## Forget a box
 
-`keelbox forget acme` removes the box's config, what keelbox noted beside it, and its pinned host keys, after asking (`--yes` skips the question). It does not contact the machine. For a machine keelbox did not create, delete or wipe it at its provider yourself.
+`keelbox forget acme` removes the box's config, what keelbox noted beside it, and its pinned host keys, after asking (`--yes` skips the question). It does not contact the machine. For a machine keelbox did not create, delete or wipe it at its provider yourself. A [VM on this Mac](mac-vm.md) stays with its disk and its config, and forget prints the `keelbox up` command that takes it up again.
 
 For a cloud box, run `keelbox destroy acme` first if the server is to go. forget removes what destroy needs to find it, and afterwards only the cloud's console can delete it. forget says what stays billed and preselects keeping the box.
 

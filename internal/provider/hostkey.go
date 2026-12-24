@@ -66,15 +66,23 @@ func knownHostsName(host string, port int) string {
 	return "[" + host + "]:" + strconv.Itoa(port)
 }
 
+// pinName is the name this target's host keys are pinned under.
+func (s *SSH) pinName() string {
+	if s.HostKeyAlias != "" {
+		return s.HostKeyAlias
+	}
+	return knownHostsName(s.Host, s.Port)
+}
+
 // IsKnown reports whether known_hosts already pins the host.
 func (s *SSH) IsKnown() bool {
-	err := exec.Command("ssh-keygen", "-F", knownHostsName(s.Host, s.Port), "-f", s.knownHosts()).Run()
+	err := exec.Command("ssh-keygen", "-F", s.pinName(), "-f", s.knownHosts()).Run()
 	return err == nil
 }
 
 // Pin replaces whatever known_hosts holds for the host with keys.
 func (s *SSH) Pin(keys []HostKey) error {
-	ForgetHost(s.knownHosts(), knownHostsName(s.Host, s.Port))
+	ForgetHost(s.knownHosts(), s.pinName())
 	kh := s.knownHosts()
 	if err := os.MkdirAll(filepath.Dir(kh), 0o700); err != nil {
 		return err
@@ -83,7 +91,7 @@ func (s *SSH) Pin(keys []HostKey) error {
 	if err != nil {
 		return err
 	}
-	name := knownHostsName(s.Host, s.Port)
+	name := s.pinName()
 	for _, k := range keys {
 		if _, err := fmt.Fprintf(f, "%s %s %s\n", name, k.Type, k.Blob); err != nil {
 			f.Close()
@@ -132,6 +140,9 @@ func (e *HostKeyError) Fingerprints() string { return fingerprints(e.Offered) }
 func (s *SSH) TrustHost(ctx context.Context) error {
 	if s.IsKnown() {
 		return nil
+	}
+	if s.HostKeyAlias != "" {
+		return fmt.Errorf("no host key is pinned for %s at %s", s.HostKeyAlias, knownHostsName(s.Host, s.Port))
 	}
 	r := RouteTo(ctx, s.User, s.Host, s.Port)
 	if !strings.EqualFold(r.Host, s.Host) || r.Alias != "" {
@@ -306,10 +317,16 @@ func GenerateHostKey(ctx context.Context, comment string) (private, public strin
 // nothing pinned for the other name, this name's pins stay as they are and
 // TrustHost asks as for any new host.
 func (s *SSH) CopyPins(from string, fromPort int) error {
-	if knownHostsName(from, fromPort) == knownHostsName(s.Host, s.Port) {
+	return s.CopyPinsFrom(knownHostsName(from, fromPort))
+}
+
+// CopyPinsFrom is CopyPins from a name in known_hosts, such as another
+// target's HostKeyAlias.
+func (s *SSH) CopyPinsFrom(name string) error {
+	if name == s.pinName() {
 		return nil
 	}
-	out, err := exec.Command("ssh-keygen", "-F", knownHostsName(from, fromPort), "-f", s.knownHosts()).Output()
+	out, err := exec.Command("ssh-keygen", "-F", name, "-f", s.knownHosts()).Output()
 	if err != nil {
 		return nil
 	}

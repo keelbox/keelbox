@@ -1,0 +1,240 @@
+package vm
+
+import (
+	"archive/tar"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/keelbox/keelbox/internal/durable"
+)
+
+// What keelbox fetches for a VM: Lima's limactl, kept in Dir, and the
+// Ubuntu image, kept in Cache. Both are pinned in the release manifest and
+// checked against its SHA-256 before they are used.
+
+const arch = "arm64"
+
+// Progress is told how much of a download is here.
+type Progress func(what string, done, total int64)
+
+func (v *VMs) limactl() string { return filepath.Join(v.Dir, "limactl") }
+
+// limaStamp holds the checksum of the release limactl was taken from.
+func (v *VMs) limaStamp() string { return filepath.Join(v.Dir, "limactl.sha256") }
+
+func (v *VMs) imagePath() string {
+	return filepath.Join(v.Cache, filepath.Base(v.Pins.UbuntuImageURL(arch))+"-"+v.Pins.UbuntuImage.Version)
+}
+
+// Missing says what Create would download, such as "Lima 2.3.1".
+func (v *VMs) Missing() []string {
+	var out []string
+	if !v.limaCurrent() {
+		out = append(out, "Lima "+v.Pins.Lima.Version)
+	}
+	if _, err := os.Stat(v.imagePath()); err != nil {
+		out = append(out, "Ubuntu "+v.Pins.UbuntuImage.Ubuntu)
+	}
+	return out
+}
+
+func (v *VMs) limaCurrent() bool {
+	stamp, err := os.ReadFile(v.limaStamp())
+	if err != nil || strings.TrimSpace(string(stamp)) != v.Pins.Lima.SHA256[arch] {
+		return false
+	}
+	_, err = os.Stat(v.limactl())
+	return err == nil
+}
+
+// ensureLima fetches limactl unless the pinned one is there. The path stays
+// the same across versions, because a login item names it.
+func (v *VMs) ensureLima(ctx context.Context) error {
+	if v.limaCurrent() {
+		return nil
+	}
+	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+		return err
+	}
+	tgz := filepath.Join(v.Cache, filepath.Base(v.Pins.LimaURL(arch)))
+	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(arch), v.Pins.Lima.SHA256[arch], tgz); err != nil {
+		return err
+	}
+	defer os.Remove(tgz)
+	if err := extract(tgz, "bin/limactl", v.limactl()); err != nil {
+		return fmt.Errorf("unpack Lima: %w", err)
+	}
+	return durable.WriteFile(v.limaStamp(), []byte(v.Pins.Lima.SHA256[arch]+"\n"), 0o600)
+}
+
+// anyLima makes sure there is a limactl to run. An older one will do to
+// look at a VM or stop it, so that needs no network.
+func (v *VMs) anyLima(ctx context.Context) error {
+	if _, err := os.Stat(v.limactl()); err == nil {
+		return nil
+	}
+	return v.ensureLima(ctx)
+}
+
+// ensureImage returns the Ubuntu image's path, fetched if it is not there.
+func (v *VMs) ensureImage(ctx context.Context) (string, error) {
+	path := v.imagePath()
+	i := v.Pins.UbuntuImage
+	if err := v.download(ctx, "Ubuntu "+i.Ubuntu, v.Pins.UbuntuImageURL(arch), i.SHA256[arch], path); err != nil {
+		return "", err
+	}
+	return path, v.dropImages(path)
+}
+
+// dropImages removes the images in the cache other than keep.
+func (v *VMs) dropImages(keep string) error {
+	images, err := filepath.Glob(filepath.Join(v.Cache, "ubuntu-*-cloudimg-"+arch+".img-*"))
+	for _, path := range images {
+		if path != keep {
+			err = errors.Join(err, os.Remove(path))
+		}
+	}
+	return err
+}
+
+// extract writes one executable out of a release's tarball.
+func extract(tgz, name, dest string) error {
+	f, err := os.Open(tgz)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if strings.TrimPrefix(h.Name, "./") == name && h.Typeflag == tar.TypeReg {
+			return durable.Write(dest, 0o700, func(out *os.File) error {
+				_, err := io.Copy(out, tr) //nolint:gosec // G110: the tarball matched its pinned checksum
+				return err
+			})
+		}
+	}
+}
+
+// stall is how long a download may go without a byte.
+const stall = time.Minute
+
+// download makes dest hold what url serves, once its SHA-256 is sum. A
+// download that was cut off goes on from where it stopped.
+func (v *VMs) download(ctx context.Context, what, url, sum, dest string) error {
+	if got, err := fileSum(dest); err == nil && got == sum {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	part := dest + ".part"
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another keelbox is downloading %s; try again when it is done", what)
+	}
+	if err := v.fetch(ctx, what, url, f); err != nil {
+		return fmt.Errorf("download %s from %s: %w. Run the same command again to carry on from there", what, url, err)
+	}
+	got, err := fileSum(part)
+	if err != nil {
+		return err
+	}
+	if got != sum {
+		_ = os.Remove(part)
+		return fmt.Errorf("%s from %s has SHA-256 %s, and keelbox expects %s; nothing was installed. Run the same command again, and report it if it repeats", what, url, got, sum)
+	}
+	return durable.Rename(part, dest)
+}
+
+func (v *VMs) fetch(ctx context.Context, what, url string, f *os.File) error {
+	have, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(stall, func() { cancel(fmt.Errorf("nothing arrived for %s", stall)) })
+	defer idle.Stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
+	resp, err := v.HTTP.Do(req)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+	case http.StatusRequestedRangeNotSatisfiable:
+		return nil // all of it is here already; the checksum decides
+	case http.StatusOK:
+		have = 0
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("HTTP %s", resp.Status)
+	}
+	total := have + resp.ContentLength
+	buf := make([]byte, 256<<10)
+	for {
+		n, err := resp.Body.Read(buf)
+		idle.Reset(stall)
+		if _, werr := f.Write(buf[:n]); werr != nil {
+			return werr
+		}
+		have += int64(n)
+		if v.Progress != nil {
+			v.Progress(what, have, total)
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return cmp.Or(context.Cause(ctx), err)
+		}
+	}
+}
+
+func fileSum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}

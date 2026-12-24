@@ -57,7 +57,31 @@ type Target struct {
 	DigitalOcean DigitalOcean `yaml:"digitalocean,omitempty"`
 	// GCP is the block for provider gcp.
 	GCP GCP `yaml:"gcp,omitempty"`
+	// VM is the block for provider vm.
+	VM VM `yaml:"vm,omitempty"`
 }
+
+// VM configures an Ubuntu VM on the Apple silicon Mac keelbox runs on
+// (docs/adr/0112-ubuntu-vm-on-a-mac.md).
+type VM struct {
+	CPUs      int `yaml:"cpus,omitempty"`
+	MemoryGiB int `yaml:"memory_gib,omitempty"`
+	// DiskGiB is the most the disk grows to; the Mac gives it the space as
+	// the guest fills it.
+	DiskGiB int `yaml:"disk_gib,omitempty"`
+	// Autostart is when macOS starts the VM by itself: off or login.
+	Autostart string `yaml:"autostart,omitempty"`
+}
+
+// The least a box in a VM is given, and when it may start by itself.
+const (
+	MinVMCPUs      = 2
+	MinVMMemoryGiB = 4
+	MinVMDiskGiB   = 20
+
+	AutostartOff   = "off"
+	AutostartLogin = "login"
+)
 
 // SSH is how keelbox connects to the box. For the cloud providers (hetzner, aws,
 // digitalocean, gcp), Host is
@@ -307,6 +331,8 @@ const (
 	ProviderDigitalOcean = "digitalocean"
 	// ProviderGCP creates a Compute Engine VM through the user's gcloud CLI.
 	ProviderGCP = "gcp"
+	// ProviderVM creates an Ubuntu VM on this Mac.
+	ProviderVM = "vm"
 )
 
 // On reports a tri-state option, applying its default.
@@ -354,6 +380,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Target.Provider == ProviderGCP && c.Target.GCP.DiskGB == 0 {
 		c.Target.GCP.DiskGB = DefaultGCPDiskGB
+	}
+	if c.Target.Provider == ProviderVM {
+		c.defaultVM()
 	}
 	if c.Host.Hostname == "" {
 		c.Host.Hostname = c.Box
@@ -717,8 +746,10 @@ func (c *Config) Validate() error {
 		if c.Box != "" && !gcpNameRe.MatchString(c.Box) {
 			add("box: %q cannot name a Google Cloud VM: start with a letter and use at most 49 characters", c.Box)
 		}
+	case ProviderVM:
+		c.validateVM(add)
 	default:
-		add("target.provider: %q is not one of local, ssh, hetzner, aws, digitalocean, gcp (keelbox init --provider ssh writes an example)", c.Target.Provider)
+		add("target.provider: %q is not one of local, ssh, hetzner, aws, digitalocean, gcp, vm (keelbox init --provider ssh writes an example)", c.Target.Provider)
 	}
 	if k := c.Target.SSH.HostKey; k != "" && !hostKeyRe.MatchString(k) {
 		add("target.ssh.host_key: %q is not a SHA256 fingerprint (SHA256: and 43 base64 characters, as ssh-keygen -l prints)", k)

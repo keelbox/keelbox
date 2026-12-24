@@ -40,7 +40,7 @@ func TestExampleIsValid(t *testing.T) {
 }
 
 func TestStarterForEveryProvider(t *testing.T) {
-	for _, p := range []string{ProviderLocal, ProviderSSH, ProviderHetzner, ProviderAWS, ProviderDigitalOcean, ProviderGCP} {
+	for _, p := range []string{ProviderLocal, ProviderSSH, ProviderHetzner, ProviderAWS, ProviderDigitalOcean, ProviderGCP, ProviderVM} {
 		out, err := StarterFor("acme", p).Render()
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)

@@ -60,7 +60,7 @@ var commands = []cmdDoc{
 			{"keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key " + hostKeyPlaceholder + " --yes", ""},
 		},
 		flags: []flagDoc{
-			{"--provider WHERE", "ssh (an existing server), local (this machine), hetzner, aws, digitalocean or gcp (a new server) or cloud-init (one you create from the printed cloud-config)"},
+			{"--provider WHERE", "ssh (an existing server), local (this machine), vm (an Ubuntu VM on this Mac), hetzner, aws, digitalocean or gcp (a new server) or cloud-init (one you create from the printed cloud-config)"},
 			{"--name NAME", "the box name (or give it as the argument)"},
 			{"--yes", "go ahead without asking"},
 			{"--host ADDRESS", "ssh, cloud-init: the server's address; without --provider, ssh"},
@@ -74,6 +74,10 @@ var commands = []cmdDoc{
 			{"--gcp-project ID", "gcp: the Google Cloud project the server is created in (default: gcloud's own)"},
 			{"--token-file PATH", "hetzner: a mode 600 file with the API token, written to the config instead of storing the token"},
 			{"--hcloud-context NAME", "hetzner: read the API token from this context of the hcloud CLI each time; keelbox keeps no copy"},
+			{"--cpus N", "vm: its CPUs (default half the Mac's, 2 to 4)"},
+			{"--memory GB", "vm: its memory (default a quarter of the Mac's, 4 to 8)"},
+			{"--disk GB", "vm: the most its disk grows to (default 64)"},
+			{"--autostart WHEN", "vm: start it at login, or off (default)"},
 			{"--ssh-key PATH", "your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)"},
 			{"--agents LIST", "claude-code, codex, both comma-separated (default) or none"},
 			{"--agent-permissions MODE", "what the agent may change: auto (default; it installs Ubuntu packages with keelbox install), manual (it asks first) or full (sudo)"},
@@ -116,34 +120,49 @@ var commands = []cmdDoc{
 		},
 		flags: []flagDoc{
 			{"--box NAME", "the box name"},
-			{"--provider NAME", "the target block to write: local (default), ssh, hetzner, aws, digitalocean or gcp"},
+			{"--provider NAME", "the target block to write: local (default), ssh, hetzner, aws, digitalocean, gcp or vm"},
 			{"--force", "overwrite an existing file"},
 		},
 	},
 	{
 		name: "create", args: "[box]", group: "Set up",
-		summary:  "create the Hetzner, AWS, DigitalOcean or Google Cloud server, then apply",
+		summary:  "create the box's cloud server or its VM on this Mac, then apply",
 		examples: []example{{"keelbox create acme", ""}},
 		flags:    []flagDoc{fBinary, fVerbose, {"--adopt", "replace conflicting software on the box"}},
 	},
 	{
 		name: "resize", args: "[box]", group: "Set up",
-		summary: "change the size of the box's cloud server, up or down",
+		summary: "change the size of the box's cloud server or VM",
 		about: []string{
 			"Lists the sizes the server can change to, with estimated prices where the cloud gives them,",
 			"and asks. The box restarts, so running sessions stop; everything on its disk stays, then",
 			"keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a",
 			"box can only grow: the instance is replaced by a larger one and cannot shrink again.",
+			"A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.",
 		},
 		examples: []example{
 			{"keelbox resize acme", "list the sizes with prices, then ask"},
 			{"keelbox resize acme --size cpx32 --yes", "without a terminal"},
+			{"keelbox resize devbox --memory 12 --disk 100", "a VM on this Mac"},
 		},
 		flags: []flagDoc{
 			{"--size SIZE", "the size to change to, as the cloud names it: the server type, bundle, Droplet size or machine type"},
+			{"--cpus N", "a VM's CPUs"}, {"--memory GB", "a VM's memory"}, {"--disk GB", "the most a VM's disk grows to"},
 			{"--yes", "restart the box without asking"},
 			fBinary, fVerbose,
 		},
+	},
+	{
+		name: "start", args: "[box]", group: "Set up",
+		summary:  "start the box's VM on this Mac",
+		about:    []string{"Also puts target.vm.autostart in force. The tmux sessions saved at the stop come back."},
+		examples: []example{{"keelbox start devbox", ""}},
+	},
+	{
+		name: "stop", args: "[box]", group: "Set up",
+		summary:  "shut the box's VM on this Mac down; its disk is kept",
+		examples: []example{{"keelbox stop devbox", "asks first"}},
+		flags:    []flagDoc{{"--yes", "stop it without asking"}},
 	},
 	{
 		name: "park", args: "[box]", group: "Set up",
@@ -170,7 +189,7 @@ var commands = []cmdDoc{
 	},
 	{
 		name: "destroy", args: "[box]", group: "Set up",
-		summary: "delete the Hetzner, AWS, DigitalOcean or Google Cloud server keelbox created",
+		summary: "delete the cloud server or the VM keelbox created, with its disk",
 		about: []string{
 			"First reads the agent's projects on the box. Where one is not a git repository, has",
 			"uncommitted changes, commits not pushed or no remote, or the box does not answer,",

@@ -33,6 +33,8 @@ type options struct {
 	inUp                                                                 bool   // run by keelbox up, which prints its own next steps
 	upLast                                                               bool   // up's closing apply, after the sign-ins: up says what is left
 	askSudo                                                              bool   // the SSH account's sudo asks for a password: run under sudo on the terminal
+	cpus, memory, disk                                                   int    // the size of a VM on this Mac, --memory and --disk in GB
+	autostart                                                            string // when a VM on this Mac starts by itself
 	publicIP                                                             string // a cloud box's public address, from its provider: the box is told it (outsideAddrs)
 	list, overwrite                                                      bool
 	impact, all, json                                                    bool     // plan --impact, status --all; --json with either
@@ -93,6 +95,10 @@ func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.removeUnreadable, "remove-unreadable", "", "")
 	fs.BoolVar(&o.all, "all", false, "")
 	fs.StringVar(&o.size, "size", "", "")
+	fs.IntVar(&o.cpus, "cpus", 0, "")
+	fs.IntVar(&o.memory, "memory", 0, "")
+	fs.IntVar(&o.disk, "disk", 0, "")
+	fs.StringVar(&o.autostart, "autostart", "", "")
 	fs.StringVar(&o.location, "location", "", "")
 	fs.StringVar(&o.agents, "agents", "", "")
 	fs.StringVar(&o.host, "host", "", "")
@@ -259,7 +265,7 @@ func editDistance(a, b string) int {
 var styledCommands = map[string]bool{
 	"up": true, "ls": true, "boxes": true, "status": true, "doctor": true, "help": true, "-h": true, "--help": true,
 	"plan": true, "apply": true, "create": true, "destroy": true, "rollback": true, "forget": true,
-	"resize": true, "park": true, "resume": true, "add": true, "update": true,
+	"resize": true, "park": true, "resume": true, "start": true, "stop": true, "add": true, "update": true,
 }
 
 // Main runs the CLI and returns the exit code.
@@ -370,7 +376,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		defer r.Close()
 		stdout = r
 	}
-	ctx, stop := interruptible(stderr, cmd == "apply" || cmd == "update" || cmd == "up" || cmd == "create" || cmd == "rollback" || cmd == "resize" || cmd == "park" || cmd == "resume")
+	ctx, stop := interruptible(stderr, cmd == "apply" || cmd == "update" || cmd == "up" || cmd == "create" || cmd == "rollback" || cmd == "resize" || cmd == "park" || cmd == "resume" || cmd == "start" || cmd == "stop")
 	defer stop()
 	commandCtx.Store(&ctx)
 
@@ -448,7 +454,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		if o.all {
 			return cmdStatusAll(ctx, o, pos, stdout, stderr)
 		}
-	case "plan", "apply", "doctor", "create", "destroy", "resize", "park", "resume", "rollback", "attach", "sessions", "skills", "ssh", "previews-sync", "reports", "requests":
+	case "plan", "apply", "doctor", "create", "destroy", "resize", "start", "stop", "park", "resume", "rollback", "attach", "sessions", "skills", "ssh", "previews-sync", "reports", "requests":
 	}
 
 	path, err := resolveConfig(cmd, pos, boxPrompt(ctx, asked, style))
@@ -460,7 +466,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	o.configFile = path
-	cfg, err := config.Load(path)
+	cfg, err := loadConfig(path)
 	if errors.Is(err, os.ErrPermission) && os.Geteuid() != 0 {
 		// The box's own config is root's: run the command as root.
 		return asRoot(cmd, path, o, stdout, stderr)
@@ -476,6 +482,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if o.local {
 		provider = config.ProviderLocal
 		cfg.Target.Provider = config.ProviderLocal
+	}
+	if isVM := provider == config.ProviderVM; cmd == "resize" && (isVM && o.set["size"] || !isVM && (o.set["cpus"] || o.set["memory"] || o.set["disk"])) {
+		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this Mac; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
+		return 2
+	}
+	if provider == config.ProviderVM {
+		if code, done := vmCommand(ctx, cmd, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr); done {
+			return code
+		}
 	}
 	switch cmd {
 	case "login":
@@ -503,10 +518,12 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return cmdReboot(ctx, cfg, o, path, provider, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
 	}
 	switch {
+	case cmd == "start" || cmd == "stop":
+		return needsVM(cmd, cfg, stderr)
 	case (cmd == "resize" || cmd == "park" || cmd == "resume") && !isCloud(provider):
 		return needsCloudBox(cmd, cfg, stderr)
 	case cmd == "create" && !isCloud(provider):
-		failf(stderr, "create makes a new server and needs provider hetzner, aws, digitalocean or gcp; %s is provider %s, so converge it: keelbox apply %s; or, for a new server on hetzner, aws, digitalocean or gcp: keelbox up NAME --provider hetzner\n", cfg.Box, provider, cfg.Box)
+		failf(stderr, "create makes a new server or VM and needs provider hetzner, aws, digitalocean, gcp or vm; %s is provider %s, so converge it: keelbox apply %s; or, for a new server on hetzner, aws, digitalocean or gcp: keelbox up NAME --provider hetzner\n", cfg.Box, provider, cfg.Box)
 		return 2
 	case cmd == "destroy" && !isCloud(provider):
 		failf(stderr, "destroy deletes a Hetzner, AWS, DigitalOcean or Google Cloud server keelbox created; %s is a machine you have (provider %s), so keelbox leaves it as it is. "+
@@ -561,8 +578,8 @@ func runProvider(ctx context.Context, cmd string, cfg *config.Config, o options,
 			return asRoot(cmd, path, o, stdout, stderr), true
 		}
 		code = runLocal(ctx, cmd, cfg, o, stdout, stderr)
-	case config.ProviderSSH:
-		public := addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}
+	case config.ProviderSSH, config.ProviderVM:
+		public := publicAddr(cfg, "")
 		if cmd == "apply" {
 			if code, _ = applyBox(ctx, cfg, public, o, stdout, stderr); code == 0 && o.sshUser != "" && !o.inUp {
 				printNextSteps(stdout, cfg, boxRef(cfg, o.configFile))
@@ -643,9 +660,9 @@ func cmdInit(o options, pos []string, stdout, stderr io.Writer) int {
 	switch provider {
 	case "":
 		provider = config.ProviderLocal
-	case config.ProviderLocal, config.ProviderSSH, config.ProviderHetzner, config.ProviderAWS, config.ProviderDigitalOcean, config.ProviderGCP:
+	case config.ProviderLocal, config.ProviderSSH, config.ProviderHetzner, config.ProviderAWS, config.ProviderDigitalOcean, config.ProviderGCP, config.ProviderVM:
 	default:
-		failf(stderr, "init --provider %q: use local, ssh, hetzner, aws, digitalocean or gcp, for example: keelbox init --provider hetzner\n", provider)
+		failf(stderr, "init --provider %q: use local, ssh, hetzner, aws, digitalocean, gcp or vm, for example: keelbox init --provider hetzner\n", provider)
 		return 2
 	}
 	if _, err := os.Stat(path); err == nil && !o.force {
@@ -668,6 +685,7 @@ func cmdInit(o options, pos []string, stdout, stderr io.Writer) int {
 		config.ProviderAWS:          "Set target.aws.region and bundle, sign in to the AWS CLI (aws login), then: keelbox create " + path,
 		config.ProviderDigitalOcean: "Set target.digitalocean.region and size, sign in to doctl (doctl auth login), then: keelbox create " + path,
 		config.ProviderGCP:          "Set target.gcp.zone and machine_type, sign in to gcloud (gcloud auth login), then: keelbox create " + path,
+		config.ProviderVM:           "Set the size under target.vm, then, on an Apple silicon Mac: keelbox create " + path,
 	}[provider]
 	fmt.Fprintf(stdout, "Wrote %s. %s\n", path, next)
 	return 0

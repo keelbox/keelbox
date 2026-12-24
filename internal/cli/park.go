@@ -178,6 +178,16 @@ func needsCloudBox(cmd string, cfg *config.Config, stderr io.Writer) int {
 	return 2
 }
 
+// needsVM is what start and stop say about a box that is not in a VM.
+func needsVM(cmd string, cfg *config.Config, stderr io.Writer) int {
+	other := "to restart it: keelbox reboot " + cfg.Box
+	if isCloud(cfg.Target.Provider) {
+		other = "to stop paying for its server and keep the disk: keelbox park " + cfg.Box + "; to bring it back: keelbox resume " + cfg.Box
+	}
+	failf(stderr, "%s is for a box in a VM on your Mac, and %s is provider %s; %s", cmd, cfg.Box, cfg.Target.Provider, other)
+	return 2
+}
+
 // boxComesBack waits until the box's sshd takes a command as the admin
 // after its server started, over the tailnet when this computer reaches
 // it there and otherwise at its public address; tests replace it.

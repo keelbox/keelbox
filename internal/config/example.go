@@ -25,7 +25,7 @@ var starter = template.Must(template.New("config").Funcs(template.FuncMap{
 // the documented defaults.
 type Starter struct {
 	Box      string
-	Provider string // local, ssh, hetzner, aws, digitalocean or gcp
+	Provider string // local, ssh, hetzner, aws, digitalocean, gcp or vm
 
 	// Provider ssh.
 	SSHHost         string
@@ -43,6 +43,9 @@ type Starter struct {
 	Project     string
 	Zone        string
 	MachineType string
+
+	// Provider vm.
+	VM VM
 
 	// Provider aws; Region also for digitalocean.
 	Region    string
@@ -136,6 +139,8 @@ func StarterFor(box, provider string) Starter {
 		s.Region, s.Size, s.Image = "fra1", "s-2vcpu-4gb", DefaultDigitalOceanImage
 	case ProviderGCP:
 		s.Zone, s.MachineType = "europe-west3-a", "e2-medium"
+	case ProviderVM:
+		s.VM = VM{CPUs: 4, MemoryGiB: 8, DiskGiB: 64, Autostart: AutostartOff}
 	}
 	return s
 }
@@ -153,6 +158,9 @@ func (s Starter) Render() (string, error) {
 	}
 	if s.PublicSSH == "" {
 		s.PublicSSH = "auto"
+		if s.Provider == ProviderVM {
+			s.PublicSSH = string(PublicSSHLAN)
+		}
 	}
 	if s.Timezone == "" {
 		s.Timezone = "UTC"

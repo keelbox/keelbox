@@ -28,7 +28,7 @@ import (
 var checkCommands = map[string]bool{
 	"up": true, "ls": true, "boxes": true, "status": true, "doctor": true, "plan": true, "apply": true,
 	"create": true, "destroy": true, "rollback": true, "forget": true, "resize": true, "park": true,
-	"resume": true, "add": true, "version": true, "init": true,
+	"resume": true, "start": true, "stop": true, "add": true, "version": true, "init": true,
 }
 
 // checkEvery is how often the index is read, and how often a newer

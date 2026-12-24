@@ -8,7 +8,7 @@ keelbox is a command-line tool that turns an Ubuntu machine into a workstation f
 
 The agents run as their own account, without sudo by default, in tmux sessions that keep running when you disconnect. You sign in to each agent yourself: keelbox never sees, stores or relays those sign-ins. It holds only what you give it: a Hetzner token in your OS credential store, and root-only copies on the box of the backup and notification secrets you configure ([credentials](docs/guides/credentials.md)).
 
-keelbox is pre-1.0. It runs on macOS and Linux, and sets up Ubuntu 24.04 and 26.04 on amd64 or arm64. It creates servers on Hetzner, AWS (Lightsail), DigitalOcean and Google Cloud, or sets up one you already have.
+keelbox is pre-1.0. It runs on macOS and Linux, and sets up Ubuntu 24.04 and 26.04 on amd64 or arm64. It creates servers on Hetzner, AWS (Lightsail), DigitalOcean and Google Cloud, makes an Ubuntu VM on an Apple silicon Mac, or sets up a machine you already have.
 
 ## Install
 

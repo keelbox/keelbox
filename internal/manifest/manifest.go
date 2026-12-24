@@ -31,6 +31,25 @@ type Manifest struct {
 	Tmux      Tmux   `yaml:"tmux"`
 	Caddy     Caddy  `yaml:"caddy"`
 	Restic    Restic `yaml:"restic"`
+	// Lima and UbuntuImage are fetched on a Mac that runs a box in a VM,
+	// never on a box.
+	Lima        Lima        `yaml:"lima"`
+	UbuntuImage UbuntuImage `yaml:"ubuntu_image"`
+}
+
+// Lima pins the Lima release that runs a box's VM on a Mac, and its macOS
+// tarball's checksum per Mac architecture.
+type Lima struct {
+	Version string            `yaml:"version"`
+	SHA256  map[string]string `yaml:"sha256"`
+}
+
+// UbuntuImage pins the Ubuntu cloud image a box's VM starts from.
+type UbuntuImage struct {
+	Ubuntu   string            `yaml:"ubuntu"`   // 24.04
+	Codename string            `yaml:"codename"` // noble
+	Version  string            `yaml:"version"`  // the image's serial, 20261213
+	SHA256   map[string]string `yaml:"sha256"`
 }
 
 // Caddy pins the Caddy release used for previews and its tarball checksums
@@ -81,6 +100,7 @@ var (
 	commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sha512Re = regexp.MustCompile(`^[0-9a-f]{128}$`)
 	fprRe    = regexp.MustCompile(`^[0-9A-F]{40}$`)
+	serialRe = regexp.MustCompile(`^20[0-9]{6}(\.[0-9]+)?$`)
 )
 
 // Parse decodes and validates a manifest.
@@ -120,6 +140,12 @@ func (m *Manifest) Validate() error {
 		check(sha512Re.MatchString(m.Caddy.SHA512[arch]), "caddy.sha512."+arch+": 128 hex characters")
 		check(shaRe.MatchString(m.Restic.SHA256[arch]), "restic.sha256."+arch+": 64 hex characters")
 	}
+	check(semverRe.MatchString(m.Lima.Version), "lima.version: exact x.y.z")
+	check(shaRe.MatchString(m.Lima.SHA256["arm64"]), "lima.sha256.arm64: 64 hex characters")
+	check(m.Supports(m.UbuntuImage.Ubuntu, "arm64"), "ubuntu_image.ubuntu: one of os.ubuntu")
+	check(regexp.MustCompile(`^[a-z]+$`).MatchString(m.UbuntuImage.Codename), "ubuntu_image.codename: such as noble")
+	check(serialRe.MatchString(m.UbuntuImage.Version), "ubuntu_image.version: a serial like 20261213")
+	check(shaRe.MatchString(m.UbuntuImage.SHA256["arm64"]), "ubuntu_image.sha256.arm64: 64 hex characters")
 	check(semverRe.MatchString(m.Node), "node: exact x.y.z")
 	check(semverRe.MatchString(m.Pnpm), "pnpm: exact x.y.z")
 	check(commitRe.MatchString(m.Tmux.Resurrect), "tmux.resurrect: full commit SHA")
@@ -167,6 +193,17 @@ func (m *Manifest) CaddyURL(dpkgArch string) string {
 func (m *Manifest) ResticURL(dpkgArch string) string {
 	return fmt.Sprintf("https://github.com/restic/restic/releases/download/v%s/restic_%s_linux_%s.bz2",
 		m.Restic.Version, m.Restic.Version, dpkgArch)
+}
+
+// LimaURL is Lima's release tarball for a Mac architecture.
+func (m *Manifest) LimaURL(arch string) string {
+	return fmt.Sprintf("https://github.com/lima-vm/lima/releases/download/v%s/lima-%s-Darwin-%s.tar.gz", m.Lima.Version, m.Lima.Version, arch)
+}
+
+// UbuntuImageURL is the dated Ubuntu server cloud image for an architecture.
+func (m *Manifest) UbuntuImageURL(arch string) string {
+	i := m.UbuntuImage
+	return fmt.Sprintf("https://cloud-images.ubuntu.com/releases/%s/release-%s/ubuntu-%s-server-cloudimg-%s.img", i.Codename, i.Version, i.Ubuntu, arch)
 }
 
 // CompareReleases orders release ids such as "2026.11.0" field by field,

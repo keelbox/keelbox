@@ -169,12 +169,13 @@ A development build, whose `version` shows a git description or `dev`, never dow
 | `caddy.version`, `caddy.sha512` | exact | Installs that Caddy for previews from the release tarball, checked against the SHA-512. |
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
 | `tmux.resurrect`, `tmux.continuum` | exact | Only Resurrect is installed. |
+| `lima`, `ubuntu_image` | exact | Fetched on a Mac for a box in a VM. |
 
 Only the [release check](../maintaining.md#release) reads `# pin-waiver:` comments. Each gives the `pin`, current or proposed `version` and `reason`. The `expires` date is inclusive in UTC and at most 30 days ahead. The optional `advisories` list holds the waived IDs or `[node]`.
 
 Apply upgrades or downgrades to each exact pin. Claude Code and Codex install the current release in the agent's home and [update themselves](../guides/upgrades.md#the-agent-clis).
 
-Vendors publish the key fingerprints and [signed checksums](../security-model.md#tampered-downloads) for mise, Caddy and restic.
+Vendors publish the key fingerprints and [signed checksums](../security-model.md#tampered-downloads) for these downloads.
 
 ## Updates between applies
 

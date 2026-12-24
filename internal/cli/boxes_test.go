@@ -148,3 +148,49 @@ func init() {
 	}
 	sudoNeedsPassword = func() bool { return false }
 }
+
+// A config copied to a new name still names the first box, and commands for
+// the one do not act on the other.
+func TestCopiedConfigDoesNotReachTheOtherBox(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	data, err := os.ReadFile(boxConfigPath("blue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boxConfigPath("green"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(lima.Calls)
+	for _, args := range [][]string{{"stop", "green", "--yes"}, {"destroy", "green", "--yes", "--discard-work"}, {"stop", boxConfigPath("green"), "--yes"},
+		{"up", "green", "--yes"}, {"forget", "green", "--yes"}} {
+		if code, out := keelboxRun(args...); code == 0 || !strings.Contains(out, "it says box: blue. For a new box, set box: green") {
+			t.Errorf("%q: exit %d\n%s", args, code, out)
+		}
+	}
+	if len(lima.Calls) != calls || !isRegistered("blue") {
+		t.Errorf("ran %q", lima.Calls[calls:])
+	}
+	if row := listRow("green"); row.state != stateBroken {
+		t.Errorf("ls: %+v", row)
+	}
+	if text := sshConfigText(); !strings.Contains(text, "# green: its config does not load") {
+		t.Errorf("ssh-config:\n%s", text)
+	}
+	if row := fetchStatusAllRow(t.Context(), "green"); row.Reach != reachError {
+		t.Errorf("status --all: %+v", row)
+	}
+	// A config kept elsewhere may have any file name.
+	other := filepath.Join(t.TempDir(), "green.yaml")
+	if err := os.WriteFile(other, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "stop", other, "--yes")
+	// So may the only config of a box, as after mv.
+	if err := os.Remove(boxConfigPath("blue")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "start", "green")
+}

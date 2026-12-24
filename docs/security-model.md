@@ -314,6 +314,16 @@ With `full`, or `users.agent.sudo: true`, the agent has sudo, and none of the ag
 
 keelbox deletes the server only once the snapshot is complete, and touches only servers and snapshots labelled for the box, snapshots only with the `keelbox-parked` marker. A resume adds no usable login: a key the cloud requires goes to root, which sshd refuses, or on AWS to the locked `ubuntu`. The resumed server keeps its host keys, hostname and accounts, and gets the box's firewall before `resume` goes on. On AWS that relies on `/etc/cloud/cloud.cfg.d/99-keelbox.cfg` on the disk, and `resize` and `park` stop before any change without it. Checked by tests against a fake of each cloud and the end-to-end test on each cloud.
 
+### A VM on your Mac
+
+The VM has no folder of the Mac, no SSH agent and no proxy settings. One loopback port of the Mac leads to its sshd, and any program on the Mac can connect to that port and meets sshd's key check. The end-to-end test on a Mac checks that the VM has no mount of the Mac's, cannot reach a listener on the Mac's `127.0.0.1`, and that a dev server in the VM is not on the Mac's.
+
+- **The VM reaches what the Mac reaches**: the internet, your LAN, and your tailnet's addresses while the Mac is on a tailnet, with the Mac's identity there. The [agent's network rule](#the-agents-network-rule) refuses it SSH to the box and cloud metadata, not your LAN.
+- **The VM reaches the Mac's own services** that listen on every network, at the Mac's LAN address: Remote Login, file sharing, a dev server on `0.0.0.0`. They see the connection come from the Mac itself. Bind to `127.0.0.1` what the agent is not to reach.
+- **There is no public SSH to close**: outside your tailnet, only the Mac's loopback port leads to the VM's sshd. Doctor says "open (to the Mac it runs on)".
+- **Whoever can read your files on the Mac** can read the VM's disk and Lima's key to the admin account, both under `~/.config/keelbox/vm`. The disk is encrypted only if FileVault is on.
+- **Host keys** come from the VM's console each time keelbox starts it, before it connects, and are pinned to the VM, not to its port. Root in the VM chooses what the console says.
+
 ### The cloud's firewall on a new server
 
 Neither DigitalOcean nor AWS takes a firewall when a server is created. DigitalOcean applies one seconds after the Droplet is active; at `keelbox resume` keelbox adds the Droplet by ID and waits until it is applied. A new Lightsail instance has ports 22 and 80 open until Lightsail accepts the box's rules, at `keelbox create`, `resume` and `resize`; keelbox sends them straight away, but how long that takes is not measured. Until then, UFW and sshd on the disk stand in front of the box.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,22 @@ func TestForgetCloudBoxWithoutAServer(t *testing.T) {
 		t.Fatalf("destroyed, Enter: exit %d\n%s", code, out)
 	}
 	wantAll(t, "destroyed", out, "the server    none: keelbox destroy deleted it on "+day(time.Now())+"\n", "Forget gamma? [y/N] ", "Nothing changed.\n")
+}
+
+// A box whose config was renamed is known by its own name all the same: what
+// keelbox noted under it is read, and goes.
+func TestForgetARenamedConfig(t *testing.T) {
+	gammaBox(t, upState{Via: viaHetzner, Stage: stageReady})
+	if err := saveParkMark("gamma", parkMark{Since: time.Now(), Snapshot: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(boxConfigPath("gamma"), boxConfigPath("delta")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "the snapshot of its disk stays in the cloud and is billed", "forget", "delta", "--yes")
+	if left, _ := os.ReadDir(boxesDir()); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
 }
 
 // A box that waits for its server has no config: forget names the files it

@@ -36,6 +36,8 @@ func parseWaivers(data []byte, pins []pin, now time.Time) (map[string]waiver, er
 		valid := version.MatchString(w.Version)
 		if strings.HasPrefix(w.Pin, "tmux.") {
 			valid = commit.MatchString(w.Version)
+		} else if w.Pin == imagePin {
+			valid = serial.MatchString(w.Version)
 		}
 		for _, id := range w.Advisories {
 			valid = valid && ((w.Pin == "node" && id == "node") || (w.Pin != "node" && advisoryID.MatchString(id)))
@@ -95,10 +97,9 @@ func rewrite(file string, data []byte, m *manifest.Manifest, pins []pin, now tim
 			continue
 		}
 		key := p.Name
-		switch key {
-		case "mise", "restic", "caddy":
-			if p.sums["amd64"] == "" || p.sums["arm64"] == "" || len(p.sums) != 2 || len(m.OS.Arch) != 2 {
-				return errors.New("expected checksums for amd64 and arm64")
+		if p.currentSums != nil {
+			if len(p.sums) != len(p.arches()) {
+				return errors.New("expected checksums for " + strings.Join(p.arches(), " and "))
 			}
 			field := ".sha256."
 			if key == "caddy" {

@@ -6,7 +6,7 @@ Runbooks for releases, triage and repository settings. They are written so an ag
 
 ## Release
 
-**Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Each run checks the current and proposed mise, Caddy and restic checksums for both architectures against signed vendor lists. Resolve any fetch, signature or checksum error and rerun.
+**Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Each run checks the current and proposed mise, Caddy, restic, Lima and Ubuntu image checksums against signed vendor lists. Resolve any fetch, signature or checksum error and rerun.
 
 The tool proposes the newest suitable stable release or first-parent plugin commit at least 72 hours old. Node gives only a date, so the wait starts at midnight UTC. The report shows when a held update qualifies. An ordinary update blocks once the oldest missed update in that line is over 30 UTC calendar days old.
 

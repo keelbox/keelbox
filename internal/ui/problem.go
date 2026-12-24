@@ -329,7 +329,7 @@ func markInline(p string) string {
 // Commands are keelbox's own commands, as a message names them after
 // "keelbox": the package that defines them keeps this list in step.
 var Commands = []string{
-	"up", "ls", "boxes", "init", "create", "resize", "park", "resume", "destroy", "forget", "attach", "ssh", "ssh-config", "agent-skill", "sessions", "skills",
+	"up", "ls", "boxes", "init", "create", "resize", "start", "stop", "park", "resume", "destroy", "forget", "attach", "ssh", "ssh-config", "agent-skill", "sessions", "skills",
 	"login", "expose", "report", "plan", "apply", "doctor", "status", "reports", "notify", "agents", "rollback", "reboot", "backup",
 	"restore", "install", "add", "update", "requests", "approve", "deny", "forget-token", "completion", "self-update", "version", "help",
 }
