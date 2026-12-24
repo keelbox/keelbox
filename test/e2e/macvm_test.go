@@ -201,7 +201,7 @@ func TestMacVM(t *testing.T) {
 		t.Fatalf("the VM was replaced:\n%s\n%s", record, now)
 	}
 	want(t, h.run(0, "plan", "kb-one"), "No changes.")
-	h.run(0, "doctor", "kb-one")
+	want(t, h.run(0, "doctor", "kb-one"), "open (to the Mac it runs on)")
 	h.run(0, "status", "kb-one")
 
 	agent := func(code int, script string) string { return h.run(code, "ssh", "kb-one", "--", "sh", "-c", script) }

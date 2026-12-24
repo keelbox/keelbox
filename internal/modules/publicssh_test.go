@@ -219,14 +219,28 @@ func TestPublicSSHOpenModeNeverCloses(t *testing.T) {
 		if s.publicSSHClosed(t) {
 			t.Fatalf("public_ssh: %s closed public SSH", v)
 		}
-		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK {
+		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open (LAN and internet)") {
 			t.Errorf("doctor with public_ssh: %s: %+v", v, f)
 		}
-		if err := s.WriteFile(sshdVM, nil, 0o644, "root", "root"); err != nil {
-			t.Fatal(err)
+	}
+}
+
+// In a VM on a Mac there is no public SSH: nothing to close, to warn of, or
+// to undo when the Mac comes back over its own port.
+func TestPublicSSHInAVM(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	if err := s.WriteFile(sshdVM, nil, 0o644, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	e := simEnv(t, s, testConfig(t, "host:\n  firewall:\n    public_ssh: lan\n"))
+	for _, from := range []string{overTailnet, "192.168.5.2 50000 192.168.5.15 22"} {
+		applyVia(t, e, from, "admin")
+		if s.publicSSHClosed(t) {
+			t.Fatalf("closed by an apply over %q", from)
 		}
-		if f := publicSSHFinding(e, "public-ssh"); !strings.Contains(f.Detail, "to the Mac it runs on") {
-			t.Errorf("doctor in a VM: %+v", f)
+		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open (to the Mac it runs on)") {
+			t.Errorf("doctor: %+v", f)
 		}
 	}
 }
