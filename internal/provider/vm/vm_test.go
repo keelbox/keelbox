@@ -339,6 +339,13 @@ func TestDeleteThatFailsCanBeRepeated(t *testing.T) {
 	if _, err := v.Inspect(ctx, other); err != nil || len(v.Missing()) != 0 {
 		t.Errorf("the other VM: %v; missing %v", err, v.Missing())
 	}
+	// One that never started leaves no image of its own.
+	if err := v.Delete(ctx, create(t, v, "devbox")); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(v.Cache, "kb-*")); len(left) != 0 || len(v.Missing()) != 0 {
+		t.Errorf("left %q, missing %v", left, v.Missing())
+	}
 }
 
 // With the last VM go keelbox's own files, and nobody else's.
@@ -407,6 +414,45 @@ func TestStopWaitsForUbuntu(t *testing.T) {
 	})
 	if st, _ := v.Inspect(ctx, r); err != nil || st.Running || time.Since(start) < time.Second || len(l.Calls) != 0 {
 		t.Errorf("stop: %v, %+v, ran %q", err, st, l.Calls)
+	}
+}
+
+// An Ubuntu that is shutting down no longer takes SSH. An interrupt, a second
+// stop or a start must not cut it off.
+func TestStopInterrupted(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	if err := v.Start(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	l.Calls = nil
+	interrupt := func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		err := v.Stop(ctx, r, func(asking context.Context) error {
+			cancel()
+			return asking.Err()
+		})
+		if err == nil || strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), "keelbox ls") {
+			t.Errorf("interrupted: %v", err)
+		}
+		if r, err = v.Load("devbox"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	interrupt()
+	time.AfterFunc(time.Second, func() { l.PowerOff(r.Instance()) })
+	if err := v.Stop(context.Background(), r, unasked); err != nil || len(l.Calls) != 0 {
+		t.Errorf("second stop: %v, ran %q", err, l.Calls)
+	}
+	if err := v.Start(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	interrupt()
+	l.Calls = nil
+	time.AfterFunc(time.Second, func() { l.PowerOff(r.Instance()) })
+	if err := v.Start(context.Background(), r); err != nil || r.Stopping || len(l.Calls) != 1 || !strings.HasPrefix(l.Calls[0], "start ") {
+		t.Errorf("start: %v, %+v, ran %q", err, r, l.Calls)
 	}
 }
 

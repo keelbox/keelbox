@@ -240,7 +240,10 @@ want {again-43}`)
 	want(t, agent(0, "cat projects/demo/file"), "kept")
 	// A service that takes longer to stop than the 30 seconds Lima gives.
 	admin(`printf '[Service]\nExecStart=sleep infinity\nExecStop=sh -c "sleep 35; touch /var/lib/kb-e2e-stopped"\n' > /run/systemd/system/kb-e2e.service && systemctl start kb-e2e`)
-	h.run(0, "stop", "kb-one", "--yes")
+	h.interrupted("shutting kb-one down", "stop", "kb-one", "--yes")
+	if out := h.run(0, "stop", "kb-one", "--yes"); strings.Contains(out, "cut off") || strings.Contains(out, "stopped already") {
+		t.Errorf("stopped again while it shuts down:\n%s", out)
+	}
 	h.run(0, "stop", "kb-one", "--yes")
 	for _, cmd := range []string{"status", "doctor", "plan", "attach"} {
 		want(t, h.run(1, cmd, "kb-one"), "keelbox start kb-one")

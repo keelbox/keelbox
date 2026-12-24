@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -151,6 +152,25 @@ func TestVMLifecycle(t *testing.T) {
 		t.Errorf("ls after destroy: %+v", row)
 	}
 	wantRun(t, 1, "keelbox up devbox", "start", "devbox")
+}
+
+// Ubuntu is asked over an ssh that the terminal's Ctrl-C does not reach.
+func TestAskPowerOff(t *testing.T) {
+	isolate(t)
+	bin := t.TempDir()
+	script := "#!/bin/sh\nps -o pgid= -p $$ > " + bin + "/group\necho \"$*\" > " + bin + "/args\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := askPowerOff(context.Background(), &config.Config{}, addr{"127.0.0.1", 48200}); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := os.ReadFile(filepath.Join(bin, "group"))
+	args, _ := os.ReadFile(filepath.Join(bin, "args"))
+	if g, err := strconv.Atoi(strings.TrimSpace(string(group))); err != nil || g == syscall.Getpgrp() || !strings.HasSuffix(string(args), "sudo -n systemctl --no-block poweroff\n") {
+		t.Errorf("process group %q, ssh %s", group, args)
+	}
 }
 
 // Ctrl-C while the VM is off for a resize does not leave it off.

@@ -68,6 +68,9 @@ type Record struct {
 	// Created is set once the VM has started. Until then a leftover holds
 	// nothing, and creating the VM starts over.
 	Created bool `json:"created"`
+	// Stopping is set while Ubuntu shuts down because keelbox asked it to.
+	// It takes no SSH then, and must not be cut off for that.
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 // Instance is the VM's name in Lima.
@@ -185,7 +188,10 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 	if err != nil {
 		return err
 	}
-	if st.Running {
+	if st.Running && (!r.Stopping || v.waitOff(ctx, r) != nil) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return v.started(r)
 	}
 	disk := filepath.Join(v.instanceDir(r), "disk")
@@ -215,7 +221,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 }
 
 func (v *VMs) started(r *Record) error {
-	r.Created = true
+	r.Created, r.Stopping = true, false
 	if err := os.Remove(v.seed(r)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -226,24 +232,34 @@ func (v *VMs) started(r *Record) error {
 // service 90 seconds, and some wait for others.
 const stopLimit = 5 * time.Minute
 
-// Stop shuts Ubuntu down and waits until the VM is off. powerOff has Ubuntu
-// do it. limactl stop is only for a guest that cannot be asked: it cuts the
-// VM off after 30 seconds, and calls that a stop too.
+// Stop shuts Ubuntu down and waits until the VM is off. powerOff asks Ubuntu
+// to, and an interrupt waits for its answer. limactl stop is only for a guest
+// that cannot be asked: it cuts the VM off after 30 seconds, and calls that a
+// stop too.
 func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
 	if err != nil || !st.Running {
 		return err
 	}
-	if powerOff(ctx) != nil {
+	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if powerOff(asking) == nil {
+		r.Stopping = true
+		err = v.save(r)
+	} else if !r.Stopping {
 		_, err = v.lima(ctx, stopLimit, "stop", r.Instance())
 	}
 	if err == nil {
 		err = v.waitOff(ctx, r)
 	}
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
+	}
 	if err != nil {
 		return fmt.Errorf("the VM of %s did not shut down: %w. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
 	}
-	return nil
+	r.Stopping = false
+	return v.save(r)
 }
 
 func (v *VMs) waitOff(ctx context.Context, r *Record) error {

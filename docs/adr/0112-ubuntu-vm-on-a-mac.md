@@ -16,7 +16,7 @@ We tried Lima 2.3.1 with Apple's Virtualization framework on macOS 26 with a dis
 - Two scripts run in the guest at every start, before keelbox can log in. One lets the admin's keys in the first time, in the block that apply keeps from then on, so a key taken off the config stays out. The other writes the sshd drop-in described below.
 - `public_ssh` is `lan` for these boxes, and `auto` and `closed` are refused. A forwarded connection reaches the guest from 192.168.5.2, so closing SSH to private addresses would also stop Lima, which logs in at every start. No address outside the Mac but the tailnet's leads to that sshd, so apply closes nothing there and doctor does not warn that it is open.
 - Reading commands never start a VM. `keelbox start` and `stop` do, and `keelbox up` starts a stopped one.
-- keelbox asks Ubuntu to shut down over SSH and waits up to five minutes. `limactl stop` cuts the VM off after 30 seconds and reports success, so it is only for a guest that does not answer.
+- keelbox asks Ubuntu to shut down over SSH and waits up to five minutes. `limactl stop` cuts the VM off after 30 seconds and reports success, so it is only for a guest that does not answer. Once Ubuntu has taken the shutdown it is only waited for: it refuses SSH by then.
 - Starting at login is a launchd job Lima writes for the owner's account. It is off unless chosen, and does not start the VM again when it ends: Lima's option for that is turned off, so a stop stays a stop.
 
 ## Alternatives

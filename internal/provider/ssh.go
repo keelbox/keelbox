@@ -109,6 +109,9 @@ type SSH struct {
 	// on the box and read back afterwards, so nothing typed passes through
 	// keelbox.
 	AskSudo bool
+	// Shielded keeps the terminal's Ctrl-C from the ssh of Output, for a
+	// command whose outcome keelbox has to know.
+	Shielded bool
 	// Outside are the box's other known addresses besides Host: where it
 	// is reached outside the tailnet, from the config or the cloud's API,
 	// when Host is its tailnet address. The box is told them with Host
@@ -190,6 +193,9 @@ func (s *SSH) Output(ctx context.Context, remote string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ssh", s.sshArgs(remote)...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	if s.Shielded {
+		cmd.SysProcAttr = followAttr()
+	}
 	if err := cmd.Run(); err != nil {
 		if e := strings.TrimSpace(errb.String()); e != "" {
 			return out.String(), fmt.Errorf("ssh %s: %w: %s", s.dest(), err, e)
