@@ -102,6 +102,9 @@ func TestBoxRef(t *testing.T) {
 	if got := boxRef(cfg, "boxes/elsewhere.yaml"); got != "boxes/elsewhere.yaml" {
 		t.Errorf("other path: %q", got)
 	}
+	if got := boxRef(cfg, "Sam's box.yaml"); got != `'Sam'\''s box.yaml'` {
+		t.Errorf("quoted path: %q", got)
+	}
 }
 
 func TestList(t *testing.T) {

@@ -75,12 +75,13 @@ Docs: https://keelbox.dev/docs
 ```
 <!-- keelbox help: end -->
 
-A flag the command does not take is an error, exit 2, and the message suggests the nearest flag. `--yes` and `--verbose` are accepted by every command.
+For an unsupported flag, keelbox suggests the nearest match and exits 2. Every command accepts `--yes` and `--verbose`.
 
 ## Conventions
 
-- With several boxes and none named, a command asks `Which box?`. Enter takes the box last used, else the first one set up. Without a terminal it lists the boxes and exits 2. A mistyped name gets a suggestion.
-- The config is checked before anything runs. Every problem is listed with its key path, and the command exits 2.
+- With several boxes and none named, keelbox asks `Which box?`. Enter picks the last used or first created. Without a terminal, keelbox lists them and exits 2. A mistyped name gets a suggestion.
+- Quote config paths with spaces, as in `keelbox start 'my box.yaml'`.
+- keelbox checks the config first. Errors list each problem and key path (exit 2).
 - The agent account on a box may run `expose`, `install`, `report`, `status`, `version`, `init` and `completion`. Any other command tells the agent who runs it.
 
 Where a command runs depends on `target.provider` in the box's [config](config.md#target):
@@ -89,6 +90,7 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 |---|---|
 | `local` | On this machine. A command that needs root runs itself again with `sudo`. |
 | `ssh` | On `target.ssh.host`. keelbox uploads itself and the config, and runs the same command there with `sudo -n`. |
+| `vm` | In Ubuntu over SSH. Only the host Mac manages the VM. |
 | `hetzner` | On the server named after the box, found through the Hetzner Cloud API, then as for `ssh`. |
 | `aws`, `digitalocean`, `gcp` | On the box's server, found with your AWS CLI, doctl or gcloud, then as for `ssh`. The command checks that CLI's sign-in first. |
 

@@ -165,8 +165,8 @@ func localBox() string {
 	return ""
 }
 
-// boxRef is how messages name a box in commands: its name when its config
-// is the registry's, otherwise the config path.
+// boxRef names a box in printed commands. Use the registered name or the
+// config path quoted as one shell argument.
 func boxRef(cfg *config.Config, path string) string {
 	if path == "" {
 		return cfg.Box
@@ -176,7 +176,7 @@ func boxRef(cfg *config.Config, path string) string {
 			return cfg.Box
 		}
 	}
-	return path
+	return shellWords([]string{path})
 }
 
 // boxRow is one line of keelbox ls.

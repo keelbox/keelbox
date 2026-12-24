@@ -333,13 +333,18 @@ func TestVMFromAnotherComputer(t *testing.T) {
 func TestVMStandaloneConfig(t *testing.T) {
 	isolate(t)
 	onMac(t)
-	vmBox(t, "devbox")
+	cfg := vmBox(t, "devbox")
 	const path = "my box.yaml"
 	if err := os.Rename(boxConfigPath("devbox"), path); err != nil {
 		t.Fatal(err)
 	}
 	wantRun(t, 1, "keelbox create 'my box.yaml'", "start", path)
 	wantRun(t, 0, "creating the VM", "create", path)
+	wantRun(t, 0, "", "stop", path, "--yes")
+	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
+	wantRun(t, 0, "keelbox attach 'my box.yaml'", "start", path)
+	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
+	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
 }
 
 func TestVMCommandsOnOtherBoxes(t *testing.T) {

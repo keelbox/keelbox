@@ -151,7 +151,7 @@ func noVMHere(cfg *config.Config, ref string) error {
 	again := "keelbox up " + ref
 	if ref != cfg.Box || !isRegistered(ref) {
 		// Only create takes a config path. up and forget take box names.
-		again = "keelbox create " + shellWords([]string{ref})
+		again = "keelbox create " + ref
 	} else if err := noServerNoted(cfg, ref); err != nil {
 		return err
 	} else if st, ok := loadUpState(cfg); ok && st.done(stageServer) {
