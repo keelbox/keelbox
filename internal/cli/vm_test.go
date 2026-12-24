@@ -229,6 +229,12 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 	if err := s.CopyPinsFrom(pinnedAs(a, publicAddr(a, ""))); err != nil || !s.IsKnown() {
 		t.Errorf("pins did not follow to the tailnet: %v", err)
 	}
+	// This Mac uses the VM's own port all the same, also when the tailnet
+	// address answers.
+	a.Target.SSH.TailnetHost = loopback(rb).String()
+	if got := reach(context.Background(), a, publicAddr(a, ""), io.Discard); got != loopback(ra) {
+		t.Errorf("reached at %s", got)
+	}
 
 	// A pin that no longer fits is replaced from the console at a start,
 	// and the error says so.
@@ -421,15 +427,17 @@ func TestVMTailnetHint(t *testing.T) {
 	cfg := vmBox(t, "devbox")
 	wantRun(t, 0, "", "create", "devbox")
 	bin := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *'tailscale status'*) echo '{\"BackendState\":\"NeedsLogin\"}';; *) exit 1;; esac\n"
+	script := "#!/bin/sh\ncase \"$*\" in *'tailscale status'*) echo \"{\\\"BackendState\\\":\\\"$STATE\\\"}\";; *) exit 1;; esac\n"
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program for this test to run
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	for _, c := range []struct {
-		o    options
-		want string
-	}{{options{}, "keelbox login devbox tailscale"}, {options{inUp: true}, ""}, {options{upLast: true, inUp: true}, ""}} {
+		state string
+		o     options
+		want  string
+	}{{"NeedsLogin", options{}, "keelbox login devbox tailscale"}, {"NeedsLogin", options{inUp: true}, ""}, {"Running", options{}, ""}} {
+		t.Setenv("STATE", c.state)
 		var out bytes.Buffer
 		if code, a := closeOverTailnet(context.Background(), cfg, publicAddr(cfg, ""), c.o, &out, &out); code != 0 || a.host != "127.0.0.1" {
 			t.Errorf("exit %d at %s", code, a)

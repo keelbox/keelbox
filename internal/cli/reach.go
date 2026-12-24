@@ -62,7 +62,11 @@ func forgetRecord(cfg *config.Config) { _ = os.Remove(recordPath(cfg)) }
 
 // tailnetAddr is where to try the box over the tailnet: the configured
 // target.ssh.tailnet_host, or the address this laptop last reached it at.
+// A VM on this Mac is always reached at its own port.
 func tailnetAddr(cfg *config.Config) (addr, bool) {
+	if r, _ := vmOf(cfg); r != nil {
+		return addr{}, false
+	}
 	if h, p := cfg.TailnetHostPort(); h != "" {
 		return addr{h, p}, true
 	}
@@ -112,17 +116,9 @@ func reach(ctx context.Context, cfg *config.Config, public addr, stderr io.Write
 	if !s.IsKnown() && public.host != "" {
 		return public // never ask the user to trust a key for the tailnet name
 	}
-	wait := 8 * time.Second
-	here, _ := vmOf(cfg)
-	if here != nil {
-		wait = 2 * time.Second // its own port is there either way
-	}
-	err := dialable(ctx, t, wait)
+	err := dialable(ctx, t, 8*time.Second)
 	if err == nil || public.host == "" {
 		return t
-	}
-	if here != nil {
-		return public
 	}
 	notef(stderr, "no answer over the tailnet at %s (%v); trying the public address %s", t, err, public)
 	return public
@@ -156,29 +152,29 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	if st, err := boxPublicSSH(ctx, cfg, public); err == nil && st.State == "closed" {
 		return 0, public
 	}
-	// No address outside the Mac leads to a VM's sshd, so there it is no
-	// news that the guest's own firewall still admits it.
-	isVM := cfg.Target.Provider == config.ProviderVM
 	open := func(why string) (int, addr) {
-		if !isVM {
-			say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
-		}
+		say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
 		return 0, public
 	}
 	admin := o
 	admin.sshUser, admin.askSudo = "", false
 	pub := sshTarget(cfg, public, admin, io.Discard, io.Discard)
 	out, err := pub.Output(ctx, "tailscale status --json 2>/dev/null || true")
+	self := modules.ParseTailnetSelf(out)
+	if cfg.Target.Provider == config.ProviderVM {
+		// Nothing outside the Mac leads to a VM's sshd: there is nothing to
+		// close, and only the tailnet is news.
+		if err == nil && self.BackendState != "Running" && !o.inUp {
+			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this Mac reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
+		}
+		return 0, public
+	}
 	if err != nil {
 		return open(fmt.Sprintf("could not read the box's tailnet state: %v", err))
 	}
-	self := modules.ParseTailnetSelf(out)
 	if self.BackendState != "Running" {
 		if o.upLast {
 			return 0, public // the Tailscale sign-in was skipped; Ready says so
-		}
-		if isVM && !o.inUp {
-			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this Mac reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
 		}
 		next := fmt.Sprintf(" Run keelbox login %s, then keelbox apply %s.", cfg.Box, cfg.Box)
 		if o.inUp {

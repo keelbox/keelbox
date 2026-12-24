@@ -46,11 +46,7 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
 			return nil, err
 		}
-		a := publicAddr(cfg, "")
-		if r, _ := vmOf(cfg); r == nil { // a VM on this Mac is nearest at its own port
-			a = reach(ctx, cfg, a, stderr)
-		}
-		return &shell{ssh: sshTarget(cfg, a, o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
 		cl, err := openCloudKnown(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), boxRef(cfg, o.configFile), stdout)
