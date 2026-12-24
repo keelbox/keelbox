@@ -144,7 +144,7 @@ func noVMHere(cfg *config.Config, ref string) error {
 	}
 	again := "keelbox up " + ref
 	if st, ok := loadUpState(cfg); ok && st.done(stageServer) {
-		again = "keelbox forget " + ref + ", then " + again // it had one
+		again = "keelbox forget " + ref + ", then keelbox up " + cfg.Box // it had one
 	}
 	return fmt.Errorf("this computer has no VM of %s. To create one here: %s. If it is on another Mac, start, stop, resize and destroy it there; to reach it from here, set target.ssh.tailnet_host to its name on your tailnet", cfg.Box, again)
 }
