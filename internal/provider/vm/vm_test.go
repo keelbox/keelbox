@@ -149,8 +149,31 @@ func TestTemplate(t *testing.T) {
 			t.Errorf("%s script: %v\n%s", p.Mode, err, out)
 		}
 	}
-	if !strings.Contains(c.Provision[1].Script, "<<'KEYS'\n# >>> keelbox keys >>>\n"+guest.Keys[0]+"\n# <<< keelbox keys <<<\nKEYS\n") {
-		t.Errorf("keys not quoted:\n%s", c.Provision[1].Script)
+	_, body, ok := strings.Cut(c.Provision[1].Script, "runuser -u admin -- /bin/sh -eu <<'ADMIN_KEYS'\n")
+	script, root, end := strings.Cut(body, "\nADMIN_KEYS\n")
+	if !ok || !end || !strings.Contains(root, "/dev/hvc0") {
+		t.Fatalf("admin and console scripts: %s", c.Provision[1].Script)
+	}
+	// Run the admin's part twice with Lima's key already in place.
+	home := t.TempDir()
+	keys := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := os.Mkdir(filepath.Dir(keys), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keys, []byte("lima-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		cmd := exec.Command("sh", "-eu")
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("admin keys: %v\n%s", err, out)
+		}
+	}
+	want := "lima-key\n# >>> keelbox keys >>>\n" + guest.Keys[0] + "\n# <<< keelbox keys <<<\n"
+	if text, err := os.ReadFile(keys); err != nil || string(text) != want {
+		t.Errorf("admin keys: %q, %v", text, err)
 	}
 }
 

@@ -82,8 +82,11 @@ END
 // them from there, so no key is taken from the connection it vouches for.
 const systemScript = `#!/bin/sh
 set -eu
-keys=/home/@ADMIN@/.ssh/authorized_keys
-install -d -m 700 -o @ADMIN@ -g @ADMIN@ /home/@ADMIN@/.ssh
+# Only the admin touches files in the admin's home.
+runuser -u @ADMIN@ -- /bin/sh -eu <<'ADMIN_KEYS'
+umask 077
+keys="$HOME/.ssh/authorized_keys"
+install -d -m 700 "$HOME/.ssh"
 if ! grep -qF '# >>> keelbox keys >>>' "$keys"; then
   cat >> "$keys" <<'KEYS'
 # >>> keelbox keys >>>
@@ -91,6 +94,7 @@ if ! grep -qF '# >>> keelbox keys >>>' "$keys"; then
 # <<< keelbox keys <<<
 KEYS
 fi
+ADMIN_KEYS
 for k in /etc/ssh/ssh_host_*_key.pub; do
   echo "@MARK@ $PARAM_keelbox $PARAM_box $PARAM_id $(cut -d' ' -f1,2 "$k")" > /dev/hvc0
 done

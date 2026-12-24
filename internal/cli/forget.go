@@ -16,7 +16,7 @@ import (
 
 // cmdForget is keelbox forget BOX: this machine stops managing the box. It
 // removes the box from the registry with what keelbox keeps beside it (up's
-// progress, the lock, the tailnet record, a saved cloud-config, the parked
+// progress, the tailnet record, a saved cloud-config, the parked
 // and destroyed notes) and the box's pinned host keys. The machine itself
 // is not touched.
 //
@@ -47,6 +47,14 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 		if err != nil {
 			failf(stderr, "%v\nForget it anyway: rm %s\n", err, boxConfigPath(box))
 			return 2
+		}
+		if c.Target.Provider == config.ProviderVM {
+			unlock, err := lockBox(c.Box, "keelbox forget "+box)
+			if err != nil {
+				fail(stderr, err)
+				return 1
+			}
+			defer unlock()
 		}
 		if _, err := vmOf(c); err != nil {
 			fail(stderr, err) // whether a VM needs the config is not known
@@ -88,7 +96,11 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 	}
 	files := []string{boxConfigPath(box)}
 	for _, n := range []string{box, name} {
-		files = append(files, appliedNotePath(n), upStatePath(n), cloudConfigPath(n), parkMarkPath(n), destroyedMarkPath(n), requestsNotePath(n), filepath.Join(boxesDir(), n+".lock"))
+		files = append(files, appliedNotePath(n), upStatePath(n), cloudConfigPath(n), parkMarkPath(n), destroyedMarkPath(n), requestsNotePath(n))
+		// A forgotten VM stays. Keep using the same lock file to recover it.
+		if cfg == nil || cfg.Target.Provider != config.ProviderVM {
+			files = append(files, filepath.Join(boxesDir(), n+".lock"))
+		}
 	}
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {

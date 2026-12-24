@@ -234,6 +234,9 @@ func TestPublicSSHInAVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := simEnv(t, s, testConfig(t, "host:\n  firewall:\n    public_ssh: lan\n"))
+	if primer := RenderPrimer(e); !strings.Contains(primer, "testbox.keelbox") || !strings.Contains(primer, "keelbox ssh-config") || strings.Contains(primer, "then SSH only there") {
+		t.Error("the VM primer must give the Mac's SSH route")
+	}
 	for _, from := range []string{overTailnet, "192.168.5.2 50000 192.168.5.15 22"} {
 		applyVia(t, e, from, "admin")
 		if s.publicSSHClosed(t) {

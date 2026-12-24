@@ -190,6 +190,16 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	return r, err
 }
 
+// CheckDisk checks the local disk without starting or downloading Lima.
+// A missing VM must not look like one that was deliberately stopped.
+func (v *VMs) CheckDisk(r *Record) error {
+	disk := filepath.Join(v.instanceDir(r), "disk")
+	if fi, err := os.Lstat(disk); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
+	}
+	return nil
+}
+
 // Start starts the VM and returns once its sshd answers. It does nothing
 // to a VM that runs. The port changes when another program has taken it.
 func (v *VMs) Start(ctx context.Context, r *Record) error {
@@ -205,9 +215,10 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return v.notOff(ctx, r, err)
 		}
 	}
-	disk := filepath.Join(v.instanceDir(r), "disk")
-	if fi, err := os.Lstat(disk); r.Created && (err != nil || !fi.Mode().IsRegular()) {
-		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
+	if r.Created {
+		if err := v.CheckDisk(r); err != nil {
+			return err
+		}
 	}
 	// The pinned Lima from the next start on; without a network, the one
 	// that is here will do.

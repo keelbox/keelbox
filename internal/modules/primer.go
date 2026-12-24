@@ -54,11 +54,14 @@ Run heavy jobs a few at a time.
 
 ## Rules
 - **Bind every service to 127.0.0.1**, never 0.0.0.0. In Compose:
-  ` + "`ports: [\"127.0.0.1:3000:3000\"]`" + `. The firewall admits only SSH{{if .Tailscale}} (until the
+  ` + "`ports: [\"127.0.0.1:3000:3000\"]`" + `.{{if .MacVM}} The Mac reaches this VM over a local
+  SSH port{{if .Tailscale}}, even after the box joins the tailnet{{end}}.
+- To forward a service, have the human run ` + "`keelbox ssh-config`" + ` on the Mac, then
+  ` + "`ssh -L 3000:127.0.0.1:3000 {{.Box}}.keelbox`" + `.{{else}} The firewall admits only SSH{{if .Tailscale}} (until the
   box is reached over the tailnet, then SSH only there) and the tailnet{{end}}{{if .Allow}}, and
   from the LAN only the ports the human opened ({{.Allow}}){{end}}, but a loopback bind does not depend on the firewall being right.
 - Reach services from a laptop over SSH forwarding
-  (` + "`ssh -L 3000:127.0.0.1:3000 {{.Agent}}@{{.Box}}`" + `){{if .Tailscale}} or the tailnet{{end}}, not by opening ports.
+  (` + "`ssh -L 3000:127.0.0.1:3000 {{.Agent}}@{{.Box}}`" + `){{if .Tailscale}} or the tailnet{{end}}, not by opening ports.{{end}}
 {{- if .Previews}}
 - To show the human a dev server, run ` + "`keelbox expose PORT`" + ` (no sudo). It publishes
   127.0.0.1:PORT at an HTTPS URL on the tailnet only, never on a public
@@ -275,6 +278,7 @@ func RenderPrimer(e *engine.Env) string {
 	}
 	var b bytes.Buffer
 	_ = primerTmpl.Execute(&b, map[string]any{
+		"MacVM":     inVM(e.X),
 		"MemoryMax": memMax, "MemoryHigh": memHigh,
 		"Box": c.Box, "OS": e.Facts.OSVersion, "Agent": c.Users.Agent.Name, "Sudo": c.AgentSudo(), "Permissions": c.AgentPermissions(),
 		"Tailscale": c.Tailscale(), "Allow": config.AllowSummary(c.Host.Firewall.Allow), "Node": c.Node(), "NodeVersion": e.M.Node, "PnpmVersion": e.M.Pnpm,

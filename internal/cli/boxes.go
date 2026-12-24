@@ -235,7 +235,11 @@ func listRow(name string) boxRow {
 		}
 	}
 	if mine != nil && row.state == "" && !mine.Listening(context.Background()) {
-		row.status, row.state = stateStopped+": keelbox start "+name, stateStopped
+		if err := openVMs().CheckDisk(mine); err != nil {
+			row.status, row.state = stateUnreachable+": "+err.Error(), stateUnreachable
+		} else {
+			row.status, row.state = stateStopped+": keelbox start "+name, stateStopped
+		}
 	}
 	if m, ok := loadDestroyedMark(name); ok && makesMachine(cfg.Target.Provider) {
 		// keelbox destroy deleted the server and kept the config.

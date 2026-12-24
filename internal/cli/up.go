@@ -609,7 +609,7 @@ func suggestName(s string) string {
 // existing loads a box up already knows: its config in the registry, or
 // the answers of a cloud-config box whose server does not exist yet.
 func (w *wizard) existing(name string) (upState, *config.Config, bool, error) {
-	if err := takeUpVM(name); err != nil {
+	if err := w.takeUpVM(name); err != nil {
 		return upState{}, nil, false, err
 	}
 	path := boxConfigPath(name)

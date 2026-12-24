@@ -132,6 +132,13 @@ func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
 	return in, nil
 }
 
+// CheckOwnership checks the VM's marks before commands that can also
+// operate on a broken VM. ErrGone means only local cleanup is possible.
+func (v *VMs) CheckOwnership(ctx context.Context, r *Record) error {
+	_, err := v.owned(ctx, r)
+	return err
+}
+
 // Inspect returns the state of the VM a record names, if it is keelbox's
 // and in a state to be used.
 func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {

@@ -258,7 +258,7 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads files on this computer only. The address shown is the box's tailnet address once keelbox has reached it there, else the public one.
+`ls` reads local files and checks each local VM's SSH port on the Mac. It shows the last known tailnet address, otherwise the public address or `this Mac`.
 
 | Status | Means | Command |
 |---|---|---|
@@ -271,6 +271,8 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
+| `VM stopped` | The disk is present but the Mac's SSH port does not answer. | `keelbox start acme` |
+| `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
 | `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
@@ -398,7 +400,7 @@ Flags:
 | `ok` | Reached, and the snapshot is under 10 minutes old. |
 | `stale (HH:MM)` | The snapshot is older: the box's watch run has stopped. |
 | `unreachable` | ssh did not reach the box. The reason is under the table. |
-| `parked`, `server destroyed` | As in [ls](#ls). Neither makes the exit code 1. |
+| `parked`, `server destroyed`, `VM stopped` | As in [ls](#ls). All allow exit 0. A stopped VM has `"reach":"stopped"` in JSON. |
 | `no status` | The box gave no snapshot. The reason is under the table. |
 
 `--all` exits 0 when no box is stale, unreachable or without status, and no box's last scheduled doctor found a failure. `--all --json` prints an array of `{box, reach, error, parked, destroyed, status}`.
@@ -1188,26 +1190,28 @@ Every flag except those only `up` takes, which are in [its help](#up).
 
 ## Files on this computer
 
-All are under `~/.config/keelbox/`. Two hold a secret: `credentials/`, and a `.cloud-config` with its single-use host key. `keelbox forget` removes a box's files except `<box>.run.json`.
+Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima keys. `forget` keeps the run note, local VM, config beside it, lock and login job.
 
-| Path | What |
+| Path | Contents |
 |---|---|
-| `boxes/<box>.yaml` | The box's config, written by `up`. |
-| `up-draft.json` | `up`'s answers, until it writes the config. |
-| `boxes/<box>.up.json` | How far `up` got, the sign-ins left for later, and the answers until the cloud server exists. |
-| `boxes/<box>.cloud-config` | The cloud-config `up` printed. Deleted once keelbox has replaced its single-use host key. |
-| `boxes/<box>.run.json` | An apply this computer started on the box and has not seen end. |
-| `boxes/<box>.json` | The tailnet address keelbox last reached the box at. |
-| `boxes/<box>.parked.json` | A note that the box is parked: the date, its old address and the snapshot. The snapshot's labels in the cloud are the authority. |
-| `boxes/<box>.destroyed.json` | A note that `destroy` deleted the server. Removed when `up` or `create` makes the server again. |
-| `boxes/<box>.requests.json` | How many package requests waited when this computer last heard from the box. |
-| `boxes/<box>.applied.json` | The keelbox this computer last applied to the box with, and when. |
-| `last-box` | The box a command last used. |
-| `ssh_config` | From `ssh-config`; `~/.ssh/config` includes it after a yes. |
-| `known_hosts` | The host keys keelbox has pinned. |
-| `credentials/` | Hetzner tokens, one mode 600 file each, used only where there is no Keychain or Secret Service. |
+| `boxes/<box>.yaml` | Config from `up`. |
+| `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
+| `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
+| `up-draft.json` | Answers until `up` writes the config. |
+| `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
+| `boxes/<box>.cloud-config` | Cloud-config from `up`, deleted after its single-use host key is replaced. |
+| `boxes/<box>.run.json` | Apply with no recorded finish. |
+| `boxes/<box>.json` | Last working tailnet address. |
+| `boxes/<box>.parked.json` | Date, former address and snapshot. Cloud labels take precedence. |
+| `boxes/<box>.destroyed.json` | Deletion date, removed when the server is created again. |
+| `boxes/<box>.requests.json` | Last known count of pending package requests. |
+| `boxes/<box>.applied.json` | Last apply version and date. |
+| `last-box` | Last box used. |
+| `ssh_config` | Aliases for inclusion in `~/.ssh/config`. |
+| `known_hosts` | Pinned host keys. |
+| `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
-The [update check](../guides/upgrades.md#the-update-check) keeps its last result in `update-check.json` in the user cache directory: `~/.cache/keelbox/` on Linux, `~/Library/Caches/keelbox/` on macOS.
+The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Mac caches Ubuntu there too. Login jobs live in `~/Library/LaunchAgents/`.
 
 ## Environment
 

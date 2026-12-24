@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/prompt"
@@ -491,5 +492,110 @@ func TestVMTailnetHint(t *testing.T) {
 		if got := out.String(); strings.Contains(got, "public SSH") || !strings.Contains(got, c.want) || c.want == "" && got != "" {
 			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
 		}
+	}
+}
+
+// A reachable guest can still have lost its marks. No command should run
+// on it, even when the owner has waived the work check.
+func TestVMDestroyVerifiesBeforeSignOut(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	r, _ := vmOf(cfg)
+	lima.Instances[r.Instance()].Param = nil
+	oldProbe, oldSignOut := boxProjects, signOutTailscale
+	t.Cleanup(func() { boxProjects, signOutTailscale = oldProbe, oldSignOut })
+	boxProjects = func(context.Context, *config.Config, string, options) (*snapshot.Projects, error) {
+		t.Error("checked projects before verifying ownership")
+		return &snapshot.Projects{}, nil
+	}
+	signOutTailscale = func(context.Context, *config.Config, string, options) error {
+		t.Error("signed an unmarked VM out of Tailscale")
+		return nil
+	}
+	wantRun(t, 1, "does not carry the marks", "destroy", "devbox", "--yes")
+	wantRun(t, 1, "does not carry the marks", "destroy", "devbox", "--yes", "--discard-work")
+}
+
+func TestVMLockCoversForgetAndRecovery(t *testing.T) {
+	for _, op := range []string{"forget", "up"} {
+		t.Run(op, func(t *testing.T) {
+			isolate(t)
+			onMac(t)
+			vmBox(t, "blue")
+			wantRun(t, 0, "", "create", "blue")
+			if err := os.Rename(boxConfigPath("blue"), boxConfigPath("green")); err != nil {
+				t.Fatal(err)
+			}
+			name := "green"
+			if op == "up" {
+				wantRun(t, 0, "", "forget", name, "--yes")
+				name = "blue"
+			}
+			unlock, err := lockBox("blue", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			code, out := keelboxRun(op, name, "--yes")
+			if code == 0 || !strings.Contains(out, "another keelbox command is working on blue") {
+				t.Errorf("%s accepted a locked box: %s", op, out)
+			}
+			_, saved := os.Stat(vmConfig("blue"))
+			if isRegistered("blue") || isRegistered("green") != (op == "forget") || (saved == nil) != (op == "up") {
+				t.Error("the config moved under a lock")
+			}
+			if u, err := lockBox("blue", ""); err == nil {
+				u()
+				t.Error("the lock was removed")
+			}
+		})
+	}
+}
+
+func TestVMPendingStartRefreshesHostKeys(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	r, _ := vmOf(cfg)
+	s := sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard)
+	if err := s.Pin([]provider.HostKey{{Type: "ssh-ed25519", Blob: "AAAAC3NzaC1lZDI1NTE5AAAAIStale"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := openVMs().Stop(ctx, r, func(context.Context) error { cancel(); return nil }); err == nil || !r.Stopping {
+		t.Fatalf("interrupted stop: %v", err)
+	}
+	timer := time.AfterFunc(100*time.Millisecond, func() { lima.PowerOff(r.Instance()) })
+	defer timer.Stop()
+	wantRun(t, 0, "", "start", "devbox")
+	if known, err := os.ReadFile(knownHosts(cfg)); err != nil || strings.Contains(string(known), "Stale") || !s.IsKnown() {
+		t.Errorf("pins after a pending shutdown: %s, %v", known, err)
+	}
+}
+
+func TestVMMissingDiskIsNotAStoppedBox(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	wantRun(t, 0, "", "stop", "devbox", "--yes")
+	r, _ := vmOf(cfg)
+	dir := lima.Instances[r.Instance()].Dir
+	lima.Calls = nil
+	for _, path := range []string{filepath.Join(dir, "disk"), dir} {
+		if err := os.Rename(path, path+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		row := fetchStatusAllRow(t.Context(), "devbox")
+		if row.Reach != reachUnreachable || statusAllExit([]statusAllRow{row}) != 1 || listRow("devbox").state == stateStopped {
+			t.Errorf("missing %s: %+v", filepath.Base(path), row)
+		}
+	}
+	if len(lima.Calls) != 0 {
+		t.Errorf("read-only commands ran %q", lima.Calls)
 	}
 }

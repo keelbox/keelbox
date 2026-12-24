@@ -90,13 +90,19 @@ func pinnedAs(cfg *config.Config, a addr) string {
 func vmConfig(box string) string { return filepath.Join(openVMs().Dir, box+".yaml") }
 
 // takeUpVM puts the config of a VM's forgotten box back, for keelbox up.
-func takeUpVM(box string) error {
+func (w *wizard) takeUpVM(box string) error {
 	if isRegistered(box) {
 		return nil
 	}
 	r, err := openVMs().Load(box)
 	if err != nil || r == nil || !r.Created {
 		return err
+	}
+	if err := w.lock(box); err != nil {
+		return err
+	}
+	if isRegistered(box) {
+		return nil // another up put it back before we took the lock
 	}
 	err = os.Rename(vmConfig(box), boxConfigPath(box))
 	if errors.Is(err, os.ErrNotExist) {
@@ -125,6 +131,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 	}
 	if r != nil {
 		if !r.Listening(ctx) {
+			if err := openVMs().CheckDisk(r); err != nil {
+				return err
+			}
 			return vmStopped{cfg.Box, ref}
 		}
 		if !sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard).IsKnown() {
@@ -301,7 +310,8 @@ func (v *vmRun) boot(r *vm.Record) error {
 	if err != nil {
 		return err
 	}
-	if !st.Running {
+	startingVM := !st.Running || r.Stopping
+	if startingVM {
 		const starting = "Starting the VM"
 		v.view.begin(starting, "")
 		v.showDownloads(starting) // a new release may pin a newer Lima
@@ -314,7 +324,7 @@ func (v *vmRun) boot(r *vm.Record) error {
 		return fmt.Errorf("the VM of %s runs, and its SSH does not answer; turn it off and on: keelbox stop %s, then keelbox start %s", v.cfg.Box, v.ref, v.ref)
 	}
 	s := sshTarget(v.cfg, publicAddr(v.cfg, ""), options{}, io.Discard, io.Discard)
-	if known := s.IsKnown(); !st.Running || !known {
+	if known := s.IsKnown(); startingVM || !known {
 		keys, err := v.vms.HostKeys(r)
 		if err != nil {
 			return err
@@ -552,7 +562,12 @@ func (v *vmRun) destroy() int {
 	}
 	signedOut := false
 	if r.Created { // else nothing was ever on it
-		if !v.o.discardWork {
+		err := v.vms.CheckOwnership(v.ctx, r)
+		gone := errors.Is(err, vm.ErrGone)
+		if err != nil && !gone {
+			return v.fail(err)
+		}
+		if !gone && !v.o.discardWork {
 			if code := destroyWorkCheck(v.ctx, v.cfg, "", v.o, v.p, v.stdout, v.stderr); code != 0 {
 				return code
 			}
@@ -566,7 +581,7 @@ func (v *vmRun) destroy() int {
 				return declined(v.stdout, typed, v.cfg.Box)
 			}
 		}
-		signedOut = vmDown(v.ctx, v.cfg, v.ref) == nil && destroySignOut(v.ctx, v.cfg, "", v.o, v.stdout)
+		signedOut = !gone && vmDown(v.ctx, v.cfg, v.ref) == nil && destroySignOut(v.ctx, v.cfg, "", v.o, v.stdout)
 	}
 	v.view.begin("Deleting the VM and its disk", "")
 	if err := v.vms.Delete(v.ctx, r); err != nil {
