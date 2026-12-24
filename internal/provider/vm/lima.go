@@ -110,16 +110,24 @@ func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
 	if err := v.anyLima(ctx); err != nil {
 		return instance{}, err
 	}
-	out, err := v.lima(ctx, 30*time.Second, "list", "--json", r.Instance())
-	if err != nil {
-		return instance{}, err
-	}
+	// The marks are in the instance's lima.yaml. Lima does not list one
+	// without it.
 	var in instance
-	if err := json.Unmarshal(out, &in); err != nil {
-		return instance{}, fmt.Errorf("limactl list: unexpected answer for %s: %w", r.Instance(), err)
+	if _, err := os.Lstat(filepath.Join(dir, "lima.yaml")); !errors.Is(err, os.ErrNotExist) {
+		out, err := v.lima(ctx, 30*time.Second, "list", "--json", r.Instance())
+		if err != nil {
+			return instance{}, err
+		}
+		if err := json.Unmarshal(out, &in); err != nil {
+			return instance{}, fmt.Errorf("limactl list: unexpected answer for %s: %w", r.Instance(), err)
+		}
 	}
 	if in.Name != r.Instance() || !sameDir(in.Dir, dir) || !sameParams(in.Param, r.params()) {
-		return instance{}, fmt.Errorf("%s does not carry the marks of the VM keelbox created for %s, so keelbox leaves it alone. Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, r.Box, dir, r.Box)
+		wayOut := fmt.Sprintf("Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, r.Box)
+		if !r.Created {
+			wayOut = fmt.Sprintf("If it holds nothing you need: rm -rf '%s', then run the same command again", dir)
+		}
+		return instance{}, fmt.Errorf("%s does not carry the marks of the VM keelbox created for %s, so keelbox leaves it alone. %s", dir, r.Box, wayOut)
 	}
 	return in, nil
 }

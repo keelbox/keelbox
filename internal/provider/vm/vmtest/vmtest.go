@@ -275,5 +275,5 @@ func (l *Lima) create(home string, args []string) error {
 	}
 	in.Dir = filepath.Join(home, in.Name)
 	l.Instances[in.Name] = in
-	return os.Mkdir(in.Dir, 0o700)
+	return errors.Join(os.Mkdir(in.Dir, 0o700), os.WriteFile(filepath.Join(in.Dir, "lima.yaml"), doc, 0o600)) //nolint:gosec // G703: in the test's own directory
 }

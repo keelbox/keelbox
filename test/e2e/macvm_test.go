@@ -287,10 +287,34 @@ want {again-43}`)
 	job.withoutDisk(t, h)
 	h.run(0, "start", "kb-one")
 	want(t, agent(0, "cat projects/demo/file"), "kept")
+	// Started by launchd after a stop that nobody waited for, it has no
+	// shutdown left to wait for.
+	h.interrupted("shutting kb-one down", "stop", "kb-one", "--yes")
+	soon(t, "kb-one off", func() bool { return strings.Contains(h.run(0, "ls"), "VM stopped") })
+	job.login(t)
+	soon(t, "kb-one up by launchd", func() bool { return h.command("ssh", "kb-one", "--", "true").Run() == nil })
+	begin := time.Now()
+	h.run(0, "start", "kb-one")
+	if took := time.Since(begin); took > time.Minute {
+		t.Errorf("start of a VM that runs took %s", took)
+	}
 
-	// Another box, stopped twice on its way. Each is held to its own host
-	// keys.
+	// Another box, stopped twice on its way. Without its marks its VM is not
+	// keelbox's to delete.
 	h.interrupted("starting the VM", up("kb-two")...)
+	limaYAML := filepath.Join(dir, ".config/keelbox/vm/lima", vmName(t, h, "kb-two"), "lima.yaml")
+	marked, err := os.ReadFile(limaYAML)
+	if err != nil || !strings.Contains(string(marked), "box: kb-two") {
+		t.Fatalf("no marks in %s: %v", limaYAML, err)
+	}
+	if err := os.WriteFile(limaYAML, []byte(strings.Replace(string(marked), "box: kb-two", "box: other", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, h.run(1, "destroy", "kb-two", "--yes", "--discard-work"), "does not carry the marks")
+	if err := os.WriteFile(limaYAML, marked, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Each box is held to its own host keys.
 	h.interrupted("keelbox apply: kb-two", "up", "kb-two", "--yes", "--skip-sign-in")
 	known := filepath.Join(dir, ".config/keelbox/known_hosts")
 	good, err := os.ReadFile(known)
@@ -338,19 +362,35 @@ func (j loginJob) state() string {
 	return string(out)
 }
 
-// withoutDisk runs the job as a login does, with the VM's disk moved away:
-// it does not make an empty one.
-func (j loginJob) withoutDisk(t *testing.T, h macHome) {
+// soon waits up to two minutes for ok.
+func soon(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Minute); !ok(); time.Sleep(2 * time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within two minutes: %s", what)
+		}
+	}
+}
+
+// login has launchd load and run the job, as it does at a login.
+func (j loginJob) login(t *testing.T) {
 	t.Helper()
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	disk := filepath.Join(h.dir, ".config/keelbox/vm/lima", strings.TrimPrefix(j.name, "io.lima-vm.autostart."), "disk")
-	if err := os.Rename(disk, disk+".moved"); err != nil {
-		t.Fatal(err)
-	}
 	_ = exec.Command("launchctl", "bootout", domain+"/"+j.name).Run()
 	if out, err := exec.Command("launchctl", "bootstrap", domain, j.file).CombinedOutput(); err != nil {
 		t.Errorf("bootstrap %s: %v %s", j.name, err, out)
 	}
+}
+
+// withoutDisk runs the job with the VM's disk moved away: it does not make
+// an empty one.
+func (j loginJob) withoutDisk(t *testing.T, h macHome) {
+	t.Helper()
+	disk := filepath.Join(h.dir, ".config/keelbox/vm/lima", strings.TrimPrefix(j.name, "io.lima-vm.autostart."), "disk")
+	if err := os.Rename(disk, disk+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	j.login(t)
 	for range 20 {
 		if time.Sleep(time.Second); strings.Contains(j.state(), "last exit code = 1") {
 			break
@@ -376,12 +416,18 @@ func startAtLogin(t *testing.T, h macHome, box string) loginJob {
 		t.Fatal(err)
 	}
 	want(t, h.run(0, "start", box), "it starts when you log in to this Mac")
+	name := "io.lima-vm.autostart." + vmName(t, h, box)
+	return loginJob{name, filepath.Join(h.dir, "Library/LaunchAgents", name+".plist")}
+}
+
+// vmName is the name of the box's VM in Lima.
+func vmName(t *testing.T, h macHome, box string) string {
+	t.Helper()
 	var record struct{ ID string }
 	if err := json.Unmarshal([]byte(h.file("vm/"+box+".json")), &record); err != nil {
 		t.Fatal(err)
 	}
-	name := "io.lima-vm.autostart.kb-" + record.ID
-	return loginJob{name, filepath.Join(h.dir, "Library/LaunchAgents", name+".plist")}
+	return "kb-" + record.ID
 }
 
 func vmPort(t *testing.T, h macHome, box string) string {

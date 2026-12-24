@@ -167,11 +167,44 @@ func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 	if err != nil || r == nil || r.Created {
 		t.Fatalf("no record of the intent: %+v, %v", r, err)
 	}
-	// What was left of the VM's directory is made again under the same ID.
-	if err := os.MkdirAll(filepath.Join(v.Dir, "lima", r.Instance(), "part"), 0o700); err != nil {
+	delete(l.Fail, "create")
+	// Whatever is in the VM's directory without its marks stays, and is said.
+	dir := filepath.Join(v.Dir, "lima", r.Instance())
+	part := filepath.Join(dir, "part")
+	if err := os.MkdirAll(part, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	delete(l.Fail, "create")
+	l.Calls = nil
+	_, err = v.Create(ctx, "devbox", guest)
+	for what, err := range map[string]error{"create": err, "delete": v.Delete(ctx, r)} {
+		if err == nil || !strings.Contains(err.Error(), "rm -rf '"+dir+"', then run the same command again") {
+			t.Errorf("%s over an unknown directory: %v", what, err)
+		}
+	}
+	if saved, err := v.Load("devbox"); err != nil || saved == nil || *saved != *r || len(l.Calls) != 0 {
+		t.Errorf("record %+v, was %+v (%v); ran %q", saved, r, err, l.Calls)
+	}
+	// So does a link in its place, with what it leads to.
+	if err := os.Rename(dir, dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+".moved", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Delete(ctx, r); err == nil {
+		t.Error("deleted a link keelbox did not make")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "part")); err != nil {
+		t.Errorf("not kept: %v", err)
+	}
+	if err := errors.Join(os.Remove(dir), os.RemoveAll(dir+".moved")); err != nil {
+		t.Fatal(err)
+	}
+	// An empty directory is what limactl create starts with. The VM is made
+	// under the same ID.
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	again := create(t, v, "devbox")
 	if again.ID != r.ID || l.Downloads != 2 {
 		t.Errorf("created again as %+v after %d downloads", again, l.Downloads)
@@ -453,6 +486,41 @@ func TestStopInterrupted(t *testing.T) {
 	time.AfterFunc(time.Second, func() { l.PowerOff(r.Instance()) })
 	if err := v.Start(context.Background(), r); err != nil || r.Stopping || len(l.Calls) != 1 || !strings.HasPrefix(l.Calls[0], "start ") {
 		t.Errorf("start: %v, %+v, ran %q", err, r, l.Calls)
+	}
+}
+
+// The VM went off after an interrupted stop, and launchd started it at a
+// login: that is no shutdown to wait for.
+func TestStartedSinceTheStop(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := create(t, v, "devbox")
+	if err := v.Start(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := v.Stop(ctx, r, func(context.Context) error { cancel(); return nil }); err == nil {
+		t.Fatal("not interrupted")
+	}
+	agent := filepath.Join(v.Dir, "lima", r.Instance(), "ha.pid")
+	for _, c := range []struct {
+		started  time.Duration // against the stop
+		stopping bool
+	}{{-time.Minute, true}, {time.Minute, false}} {
+		if err := os.WriteFile(agent, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(c.started)
+		if err := os.Chtimes(agent, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := v.Load("devbox"); err != nil || saved.Stopping != c.stopping {
+			t.Errorf("started %v after the stop: %+v, %v", c.started, saved, err)
+		}
+	}
+	l.Calls = nil
+	saved, _ := v.Load("devbox")
+	if err := v.Start(t.Context(), saved); err != nil || len(l.Calls) != 0 {
+		t.Errorf("start: %v, ran %q", err, l.Calls)
 	}
 }
 

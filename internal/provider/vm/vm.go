@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -105,6 +106,13 @@ func (v *VMs) Load(box string) (*Record, error) {
 	if _, err := os.Lstat(v.console(&r)); err == nil {
 		r.Created = true
 	}
+	// One that was started since, as launchd does at a login, is past the
+	// shutdown the record tells of.
+	if r.Stopping {
+		noted, err := os.Stat(path)
+		agent, aerr := os.Stat(filepath.Join(v.instanceDir(&r), "ha.pid")) // Lima writes it at each start
+		r.Stopping = err != nil || aerr != nil || !agent.ModTime().After(noted.ModTime())
+	}
 	return &r, nil
 }
 
@@ -120,8 +128,8 @@ func (v *VMs) save(r *Record) error {
 const socketMax = 103
 
 // Create makes the VM of a box, without starting it, and returns its
-// record. A VM that never started is made again; one that did is never
-// replaced.
+// record. A VM that never started is made again, if it carries its marks;
+// one that did start is never replaced.
 func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) {
 	r, err := v.Load(box)
 	if err != nil {
@@ -130,7 +138,11 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if r != nil && r.Created {
 		return nil, fmt.Errorf("%s has a VM on this Mac already; start it: keelbox start %s", box, box)
 	}
-	if r == nil {
+	if r != nil {
+		if err := v.remove(ctx, r); err != nil {
+			return nil, err
+		}
+	} else {
 		id := make([]byte, 6)
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
@@ -162,9 +174,6 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := v.clear(ctx, r); err != nil {
-		return nil, err
-	}
 	_ = os.Remove(v.seed(r)) // of an attempt that did not get to the end
 	if err := os.Link(image, v.seed(r)); err != nil {
 		return nil, err
@@ -188,11 +197,13 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 	if err != nil {
 		return err
 	}
-	if st.Running && (!r.Stopping || v.waitOff(ctx, r) != nil) {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	if st.Running && !r.Stopping {
 		return v.started(r)
+	}
+	if st.Running {
+		if err := v.waitOff(ctx, r); err != nil {
+			return v.notOff(ctx, r, err)
+		}
 	}
 	disk := filepath.Join(v.instanceDir(r), "disk")
 	if fi, err := os.Lstat(disk); r.Created && (err != nil || !fi.Mode().IsRegular()) {
@@ -252,14 +263,19 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 	if err == nil {
 		err = v.waitOff(ctx, r)
 	}
-	if err != nil && ctx.Err() != nil {
-		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
-	}
 	if err != nil {
-		return fmt.Errorf("the VM of %s did not shut down: %w. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
+		return v.notOff(ctx, r, err)
 	}
 	r.Stopping = false
 	return v.save(r)
+}
+
+// notOff is the error for a VM that err kept from being seen off.
+func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
+	}
+	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
 }
 
 func (v *VMs) waitOff(ctx context.Context, r *Record) error {
@@ -302,15 +318,7 @@ func (v *VMs) edit(ctx context.Context, r *Record, set string) error {
 // already leaves only the record and what starts it to remove. With the
 // last VM go Lima, its key and the image.
 func (v *VMs) Delete(ctx context.Context, r *Record) error {
-	var err error
-	if !r.Created {
-		err = v.clear(ctx, r)
-	} else if _, err = v.owned(ctx, r); err == nil {
-		err = v.deleteInstance(ctx, r)
-	} else if errors.Is(err, ErrGone) {
-		err = r.dropJob(ctx)
-	}
-	if err != nil {
+	if err := v.remove(ctx, r); err != nil {
 		return err
 	}
 	_ = os.Remove(v.seed(r)) // of a VM that never started
@@ -332,16 +340,19 @@ func (v *VMs) Delete(ctx context.Context, r *Record) error {
 	return nil
 }
 
-// clear removes what is left of a VM that never started, and ends what an
-// interrupted start may still have running.
-func (v *VMs) clear(ctx context.Context, r *Record) error {
-	if _, err := os.Lstat(v.instanceDir(r)); err == nil {
-		_, _ = v.lima(ctx, time.Minute, "delete", "--force", r.Instance())
+// remove deletes the instance, with what an interrupted start may still have
+// running. One without its marks stays as it is, and is an error.
+func (v *VMs) remove(ctx context.Context, r *Record) error {
+	if !r.Created {
+		// limactl create starts with the directory. rmdir takes an empty one
+		// only, so nothing goes that somebody put there.
+		_ = syscall.Rmdir(v.instanceDir(r))
 	}
-	return os.RemoveAll(v.instanceDir(r))
-}
-
-func (v *VMs) deleteInstance(ctx context.Context, r *Record) error {
+	if _, err := v.owned(ctx, r); errors.Is(err, ErrGone) {
+		return r.dropJob(ctx)
+	} else if err != nil {
+		return err
+	}
 	if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
 		return err
 	}
