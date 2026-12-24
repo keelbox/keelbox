@@ -331,8 +331,6 @@ func (v *vmRun) boot(r *vm.Record) error {
 	return nil
 }
 
-const macOSAsks = "macOS asks for your password to change what starts with this Mac; keelbox never sees it."
-
 // autostart puts target.vm.autostart in force. The box works without it,
 // so what stops it is said and is no error.
 func (v *vmRun) autostart(r *vm.Record) {
@@ -340,25 +338,13 @@ func (v *vmRun) autostart(r *vm.Record) {
 	if r.Autostart() == mode {
 		return
 	}
-	var err error
-	switch {
-	case !r.NeedsPassword(mode):
-	case stdinIsTerminal():
-		fmt.Fprintln(v.stdout, macOSAsks)
-	default:
-		err = errors.New("macOS asks for your password, and there is no terminal to ask on")
-	}
-	if err == nil {
-		err = v.vms.SetAutostart(v.ctx, r, mode)
-	}
-	if err != nil {
-		notef(v.stderr, "%s does not start as target.vm.autostart: %s says: %v. In a terminal: keelbox start %s", v.cfg.Box, mode, err, v.ref)
+	if err := v.vms.SetAutostart(v.ctx, r, mode); err != nil {
+		notef(v.stderr, "%s does not start as target.vm.autostart: %s says: %v. To try again: keelbox start %s", v.cfg.Box, mode, err, v.ref)
 		return
 	}
 	v.view.did("%s", map[string]string{
 		config.AutostartOff:   "it no longer starts by itself",
 		config.AutostartLogin: "it starts when you log in to this Mac",
-		config.AutostartBoot:  "it starts when this Mac does",
 	}[mode])
 }
 
@@ -542,9 +528,6 @@ func (v *vmRun) destroy() int {
 	if r == nil {
 		return v.fail(noVMHere(v.cfg, v.ref))
 	}
-	if r.NeedsPassword(config.AutostartOff) && !stdinIsTerminal() {
-		return v.fail(fmt.Errorf("%s starts with this Mac, and macOS asks for your password to end that; run it in a terminal: keelbox destroy %s", v.cfg.Box, v.ref))
-	}
 	signedOut := false
 	if r.Created { // else nothing was ever on it
 		if !v.o.discardWork {
@@ -563,11 +546,7 @@ func (v *vmRun) destroy() int {
 		}
 		signedOut = vmDown(v.ctx, v.cfg, v.ref) == nil && destroySignOut(v.ctx, v.cfg, "", v.o, v.stdout)
 	}
-	if r.NeedsPassword(config.AutostartOff) {
-		fmt.Fprintln(v.stdout, macOSAsks)
-	} else {
-		v.view.begin("Deleting the VM and its disk", "")
-	}
+	v.view.begin("Deleting the VM and its disk", "")
 	if err := v.vms.Delete(v.ctx, r); err != nil {
 		return v.fail(err)
 	}

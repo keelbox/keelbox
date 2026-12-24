@@ -155,7 +155,7 @@ Flags:
   --cpus N                  vm: its CPUs (default half the Mac's, 2 to 4)
   --memory GB               vm: its memory (default a quarter of the Mac's, 4 to 8)
   --disk GB                 vm: the most its disk grows to (default 64)
-  --autostart WHEN          vm: start it at login or boot, or off (default)
+  --autostart WHEN          vm: start it at login, or off (default)
   --ssh-key PATH            your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)
   --agents LIST             claude-code, codex, both comma-separated (default) or none
   --agent-permissions MODE  what the agent may change: auto (default; it installs Ubuntu packages

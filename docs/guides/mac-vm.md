@@ -36,15 +36,7 @@ keelbox start devbox
 
 `stop` shuts Ubuntu down and gives the memory back to macOS; the disk stays. `keelbox ls` shows which VMs are stopped. Commands that use the box, such as `attach` and `status`, do not start a stopped one: they say how to.
 
-To have macOS start the VM, set `target.vm.autostart` in the box's config and run `keelbox start devbox`:
-
-| Value | Starts |
-|---|---|
-| `"off"` | when you run `keelbox start` |
-| `login` | when you log in to the Mac |
-| `boot` | when the Mac starts, before anyone logs in. macOS asks for your password to set this and to end it |
-
-With FileVault on, a restarted Mac waits for someone to unlock its disk, and `boot` waits with it.
+To have macOS start the VM when you log in, set `target.vm.autostart: login` in the box's config and run `keelbox start devbox`. `"off"`, the default, ends that.
 
 ## Sleep
 

@@ -169,7 +169,7 @@ func (in *Instance) on(mute bool) error {
 var editRe = regexp.MustCompile(`\.([a-zA-Z.]+) = "?([0-9]+)`)
 
 // Run implements vm.Runner.
-func (l *Lima) Run(_ context.Context, _, home string, _ bool, args ...string) ([]byte, error) {
+func (l *Lima) Run(ctx context.Context, _, home string, args ...string) ([]byte, error) {
 	name := args[len(args)-1]
 	if args[0] != "list" && l.Hook != nil {
 		l.Hook(args[0])

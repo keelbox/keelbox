@@ -300,7 +300,7 @@ Boxes in VMs on this Mac, from nothing to deleted (`TestMacVM`). It builds the M
 
 It checks: setup interrupted and carried on with on the same VM, a second apply without changes, doctor, rootless Docker, no mount or SSH agent of the Mac's, the Mac's loopback closed to the VM and the VM's dev server closed to the Mac, attach, detach and attach again, files kept over a reboot and a stop, no command but `start` booting a stopped VM, a taken port, the job of `autostart: login` (started through launchd, not by a new login), another VM's host keys refused, resize, and uncommitted work stopping `destroy`. Other Lima VMs are out of its reach by construction: keelbox gives `limactl` a home of its own.
 
-Not covered, and to try by hand when `internal/provider/vm` changes: sign-ins, Tailscale and a second computer, sleep and wake, a new login, and `autostart: boot`, which asks for your password.
+Not covered, and to try by hand when `internal/provider/vm` changes: sign-ins, Tailscale and a second computer, sleep and wake, and a new login.
 
 `internal/provider/vm` and `internal/cli` are also tested on any machine, against `vmtest`: a fake `limactl` that serves the pinned downloads, keeps VMs in memory and listens on their ports.
 

@@ -101,7 +101,7 @@ target:
     {{pad 35 (print "cpus: " .VM.CPUs)}}# change these three with keelbox resize {{.Box}}
     memory_gib: {{.VM.MemoryGiB}}
     {{pad 35 (print "disk_gib: " .VM.DiskGiB)}}# the most the disk grows to; projects are on it
-    {{pad 35 (print "autostart: " (q .VM.Autostart))}}# off, or start the VM at login or boot; then keelbox start {{.Box}}
+    {{pad 35 (print "autostart: " (q .VM.Autostart))}}# off, or start the VM at login; then keelbox start {{.Box}}
   {{- if .IdentityFile}}
   ssh:
     identity_file: {{q .IdentityFile}}

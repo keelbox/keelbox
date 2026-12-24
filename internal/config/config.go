@@ -69,7 +69,7 @@ type VM struct {
 	// DiskGiB is the most the disk grows to; the Mac gives it the space as
 	// the guest fills it.
 	DiskGiB int `yaml:"disk_gib,omitempty"`
-	// Autostart is when macOS starts the VM by itself: off, login or boot.
+	// Autostart is when macOS starts the VM by itself: off or login.
 	Autostart string `yaml:"autostart,omitempty"`
 }
 
@@ -81,7 +81,6 @@ const (
 
 	AutostartOff   = "off"
 	AutostartLogin = "login"
-	AutostartBoot  = "boot"
 )
 
 // SSH is how keelbox connects to the box. For the cloud providers (hetzner, aws,

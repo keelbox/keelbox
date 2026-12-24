@@ -31,9 +31,9 @@ func (c *Config) validateVM(add func(string, ...any)) {
 		}
 	}
 	switch v.Autostart {
-	case AutostartOff, AutostartLogin, AutostartBoot:
+	case AutostartOff, AutostartLogin:
 	default:
-		add("target.vm.autostart: %q must be off, login or boot", v.Autostart)
+		add("target.vm.autostart: %q must be off or login", v.Autostart)
 	}
 	// keelbox knows the VM's address, port and host key from making it.
 	if s.Host != "" {

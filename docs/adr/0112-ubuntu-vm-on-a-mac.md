@@ -22,6 +22,7 @@ We tried Lima 2.3.1 with Apple's Virtualization framework on macOS 26 with a dis
 - **vfkit** drives the same framework with less around it. keelbox would then convert the image, find the guest's address and keep the process alive itself. A NAT address can also bring macOS's Local Network prompt.
 - **Asking the owner to install Lima** (`brew install lima`) puts another tool's setup before the first question and leaves its version open.
 - **A key made on the Mac and handed to the guest**, as on the clouds (ADR 0007), needs a rotation on the first connection. The console already carries the guest's own key.
+- **Starting at boot**, before anyone logs in, is a system job in Lima, which needs the owner's password. Ending it also ends the VM it runs, and nobody has tried it on a Mac yet, so keelbox does not offer it.
 
 ## Consequences
 - Lima's own key stays in the admin's `authorized_keys`, and Lima adds it again at each start. Its private half is in `~/.config/keelbox/vm/lima/_config` and goes when the last VM is destroyed, with Lima and the image. Whoever can read the owner's files on the Mac already controls the disk.
@@ -30,4 +31,4 @@ We tried Lima 2.3.1 with Apple's Virtualization framework on macOS 26 with a dis
 - Any program on the Mac can connect to the forwarded port. It gets as far as sshd's key check.
 - The VM stops while the Mac sleeps, and the projects are on the VM's disk only.
 - Another computer reaches the box at its tailnet address. Only this Mac can start, stop, resize or destroy it.
-- Not tried yet: starting at boot, a Mac with FileVault off, and Intel or Linux hosts, which are refused.
+- Not tried yet: a new login. Intel and Linux hosts are refused.

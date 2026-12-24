@@ -346,8 +346,7 @@ func TestUpVMRefusals(t *testing.T) {
 		{"2 to 10 CPUs", []string{"--cpus", "1"}},
 		{"4 to 28 GB of memory", []string{"--memory", "64"}},
 		{"20 GB or more", []string{"--disk", "10"}},
-		{"use off, login or boot", []string{"--autostart", "always"}},
-		{"macOS asks for your password", []string{"--autostart", "boot"}},
+		{"use off or login", []string{"--autostart", "boot"}},
 		{"public_ssh: lan", []string{"--public-ssh", "closed"}},
 	} {
 		code, out := upWith(t, r, nil, append([]string{"up", "devbox", "--provider", "vm", "--yes"}, tt.args...)...)

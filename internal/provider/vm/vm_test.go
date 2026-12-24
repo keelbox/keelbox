@@ -197,7 +197,7 @@ func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 
 type nonsense struct{}
 
-func (nonsense) Run(context.Context, string, string, bool, ...string) ([]byte, error) {
+func (nonsense) Run(context.Context, string, string, ...string) ([]byte, error) {
 	return []byte("level=fatal"), nil
 }
 
@@ -424,7 +424,7 @@ func TestLimactlThatHangs(t *testing.T) {
 	ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, errors.New("no answer within its limit"))
 	defer cancel()
 	start := time.Now()
-	if _, err := (vm.Exec{}).Run(ctx, limactl, t.TempDir(), false, "list"); err == nil || !strings.Contains(err.Error(), "limactl list: no answer within its limit") {
+	if _, err := (vm.Exec{}).Run(ctx, limactl, t.TempDir(), "list"); err == nil || !strings.Contains(err.Error(), "limactl list: no answer within its limit") {
 		t.Errorf("error: %v", err)
 	}
 	if took := time.Since(start); took > 10*time.Second {

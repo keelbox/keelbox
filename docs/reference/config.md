@@ -68,7 +68,7 @@ Where the box runs and how keelbox reaches it.
 | `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
 | `target.vm.memory_gib` | int | `4` | At least 4. The Mac keeps 4 GB. |
 | `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
-| `target.vm.autostart` | string | `off` | `login` or `boot` has macOS start the VM. `keelbox start` puts a change in force. |
+| `target.vm.autostart` | string | `off` | `login` has macOS start the VM when you log in. `keelbox start` puts a change in force. |
 
 With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` defaults to `lan`, and `auto` and `closed` are errors: this Mac reaches its VM from a private address.
 

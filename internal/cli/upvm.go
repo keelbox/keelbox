@@ -51,7 +51,6 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 	modes := []prompt.Choice{
 		{Key: config.AutostartOff, Label: "Never", Detail: "you start it: keelbox start " + s.Box},
 		{Key: config.AutostartLogin, Label: "When you log in to this Mac"},
-		{Key: config.AutostartBoot, Label: "When this Mac starts", Detail: "before anyone logs in; macOS asks for your password"},
 	}
 	if w.p.Interactive() && w.o.autostart == "" {
 		i, err := w.p.Choose("When should macOS start the VM?", modes, 0)
@@ -60,11 +59,8 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 		}
 		mode = modes[i].Key
 	}
-	switch {
-	case mode != config.AutostartOff && mode != config.AutostartLogin && mode != config.AutostartBoot:
-		return fmt.Errorf("--autostart %q: use off, login or boot", mode)
-	case mode == config.AutostartBoot && !w.p.Interactive():
-		return fmt.Errorf("--autostart boot: macOS asks for your password, and there is no terminal to ask on. Leave it out, and afterwards set target.vm.autostart: boot in %s and run keelbox start %s in a terminal", tildePath(boxConfigPath(s.Box)), s.Box)
+	if mode != config.AutostartOff && mode != config.AutostartLogin {
+		return fmt.Errorf("--autostart %q: use off or login", mode)
 	}
 	w.remember("autostart", mode)
 	s.VM = config.VM{CPUs: size.CPUs, MemoryGiB: size.MemoryGiB, DiskGiB: size.DiskGiB, Autostart: mode}
@@ -78,11 +74,8 @@ func vmRows(st ui.Style, a *answers) []ui.Line {
 		rows = append(rows, ui.Row("downloads", strings.Join(missing, " and ")+", up to 650 MB, which keelbox checks and keeps to itself; you install nothing"))
 	}
 	runs := "until " + st.Cmd("keelbox stop "+a.starter.Box) + "; " + st.Cmd("keelbox start "+a.starter.Box) + " turns it on again"
-	switch a.starter.VM.Autostart {
-	case config.AutostartLogin:
+	if a.starter.VM.Autostart == config.AutostartLogin {
 		runs = "now, and whenever you log in to this Mac"
-	case config.AutostartBoot:
-		runs = "now, and whenever this Mac starts"
 	}
 	return append(rows,
 		ui.Row("runs", runs+". It pauses while the Mac sleeps"),

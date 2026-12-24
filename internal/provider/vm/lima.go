@@ -14,10 +14,9 @@ import (
 	"time"
 )
 
-// Runner runs limactl. tty gives it the terminal, for the one command that
-// lets macOS ask for the owner's password there.
+// Runner runs limactl.
 type Runner interface {
-	Run(ctx context.Context, limactl, home string, tty bool, args ...string) (stdout []byte, err error)
+	Run(ctx context.Context, limactl, home string, args ...string) (stdout []byte, err error)
 }
 
 // Exec is the Runner that runs the real limactl.
@@ -25,7 +24,7 @@ type Exec struct{}
 
 // Run implements Runner. An interrupt reaches limactl as Ctrl-C would, so
 // that it can stop cleanly.
-func (Exec) Run(ctx context.Context, limactl, home string, tty bool, args ...string) ([]byte, error) {
+func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, limactl, args...)
 	// A login item copies PATH from here, and Lima reads LIMA_* settings
 	// and proxies: none of the user's own reach it.
@@ -37,11 +36,7 @@ func (Exec) Run(ctx context.Context, limactl, home string, tty bool, args ...str
 	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if tty {
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	} else {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 20 * time.Second
 	err := cmd.Run()
@@ -72,7 +67,7 @@ func lastMessage(log string) string {
 func (v *VMs) lima(ctx context.Context, limit time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %s", limit))
 	defer cancel()
-	return v.Run.Run(ctx, v.limactl(), v.home(), false, args...)
+	return v.Run.Run(ctx, v.limactl(), v.home(), args...)
 }
 
 // State is a VM as Lima reports it.
