@@ -40,7 +40,7 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 	}
 	var cfg *config.Config
 	if isRegistered(box) {
-		c, err := config.Load(boxConfigPath(box))
+		c, err := loadConfig(boxConfigPath(box))
 		if err != nil {
 			failf(stderr, "%v\nForget it anyway: rm %s\n", err, boxConfigPath(box))
 			return 2

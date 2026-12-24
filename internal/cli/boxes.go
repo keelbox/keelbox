@@ -68,6 +68,21 @@ func isRegistered(box string) bool {
 	return err == nil
 }
 
+// loadConfig loads a box's config. One in the registry has to carry the
+// name of its file: a copy that still names another box would have commands
+// for the one stop or destroy the other.
+func loadConfig(path string) (*config.Config, error) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(path)
+	if name := strings.TrimSuffix(filepath.Base(path), ".yaml"); err == nil && name != cfg.Box && abs == boxConfigPath(name) {
+		return nil, fmt.Errorf("%s is the config of a box named %s, and it says box: %s. For a new box, set box: %s in it; a copy you do not need, remove: rm '%s'", tildePath(path), name, cfg.Box, name, path)
+	}
+	return cfg, nil
+}
+
 // resolveConfig finds the config a command means. An argument is a config
 // file if one exists at that path, else a box name in the registry. With
 // no argument: the applied config on a box, ./keelbox.yaml, or the only
@@ -179,7 +194,7 @@ func listRow(name string) boxRow {
 		row.provider, row.status, row.state = "ssh (cloud-init)", st.describe(name), st.what(name)
 		return row
 	}
-	cfg, err := config.Load(boxConfigPath(name))
+	cfg, err := loadConfig(boxConfigPath(name))
 	if err != nil {
 		row.status, row.state = stateBroken+": keelbox plan "+name, stateBroken
 		return row

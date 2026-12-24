@@ -614,7 +614,7 @@ func (w *wizard) existing(name string) (upState, *config.Config, bool, error) {
 	}
 	path := boxConfigPath(name)
 	if _, err := os.Stat(path); err == nil {
-		cfg, err := config.Load(path)
+		cfg, err := loadConfig(path)
 		if err != nil {
 			return upState{}, nil, false, fmt.Errorf("%w\nFix %s, then run keelbox up %s again", err, path, name)
 		}

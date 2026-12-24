@@ -52,7 +52,7 @@ func sshConfigText() string {
 		"# move a box write it again, so changes made here do not last.\n" +
 		"# Each box is BOX.keelbox, as its agent account: ssh acme.keelbox\n")
 	for _, box := range registeredBoxes() {
-		cfg, err := config.Load(boxConfigPath(box))
+		cfg, err := loadConfig(boxConfigPath(box))
 		if err != nil {
 			fmt.Fprintf(&b, "\n# %s: its config does not load; keelbox doctor %s says why\n", box, box)
 			continue

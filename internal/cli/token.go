@@ -175,7 +175,7 @@ func cmdForgetToken(ctx context.Context, pos []string, stdout, stderr io.Writer)
 			fail(stderr, err)
 			return 2
 		}
-		cfg, err := config.Load(path)
+		cfg, err := loadConfig(path)
 		if err != nil {
 			fail(stderr, err)
 			return 2

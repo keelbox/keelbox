@@ -148,7 +148,7 @@ func statusAllExit(rows []statusAllRow) int {
 }
 
 func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
-	cfg, err := config.Load(boxConfigPath(box))
+	cfg, err := loadConfig(boxConfigPath(box))
 	if err != nil {
 		return statusAllRow{Reach: reachError, Error: "the config does not load: keelbox plan " + box}
 	}

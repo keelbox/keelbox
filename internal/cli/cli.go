@@ -466,7 +466,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	o.configFile = path
-	cfg, err := config.Load(path)
+	cfg, err := loadConfig(path)
 	if errors.Is(err, os.ErrPermission) && os.Geteuid() != 0 {
 		// The box's own config is root's: run the command as root.
 		return asRoot(cmd, path, o, stdout, stderr)
