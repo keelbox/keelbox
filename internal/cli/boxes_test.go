@@ -176,10 +176,21 @@ func TestCopiedConfigDoesNotReachTheOtherBox(t *testing.T) {
 	if row := listRow("green"); row.state != stateBroken {
 		t.Errorf("ls: %+v", row)
 	}
+	if text := sshConfigText(); !strings.Contains(text, "# green: its config does not load") {
+		t.Errorf("ssh-config:\n%s", text)
+	}
+	if row := fetchStatusAllRow(t.Context(), "green"); row.Reach != reachError {
+		t.Errorf("status --all: %+v", row)
+	}
 	// A config kept elsewhere may have any file name.
 	other := filepath.Join(t.TempDir(), "green.yaml")
 	if err := os.WriteFile(other, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wantRun(t, 0, "", "stop", other, "--yes")
+	// So may the only config of a box, as after mv.
+	if err := os.Remove(boxConfigPath("blue")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "start", "green")
 }

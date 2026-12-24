@@ -68,16 +68,16 @@ func isRegistered(box string) bool {
 	return err == nil
 }
 
-// loadConfig loads a box's config. One in the registry has to carry the
-// name of its file: a copy that still names another box would have commands
-// for the one stop or destroy the other.
+// loadConfig loads a box's config. A copy in the registry that still names
+// the box it was copied from is refused: commands for the one would stop or
+// destroy the other.
 func loadConfig(path string) (*config.Config, error) {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return nil, err
 	}
 	abs, err := filepath.Abs(path)
-	if name := strings.TrimSuffix(filepath.Base(path), ".yaml"); err == nil && name != cfg.Box && abs == boxConfigPath(name) {
+	if name := strings.TrimSuffix(filepath.Base(path), ".yaml"); err == nil && name != cfg.Box && abs == boxConfigPath(name) && isRegistered(cfg.Box) {
 		return nil, fmt.Errorf("%s is the config of a box named %s, and it says box: %s. For a new box, set box: %s in it; a copy you do not need, remove: rm '%s'", tildePath(path), name, cfg.Box, name, path)
 	}
 	return cfg, nil
