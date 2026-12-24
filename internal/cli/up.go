@@ -2234,8 +2234,14 @@ func (st upState) boxName(cfg *config.Config) string {
 // ignoredFlags warns that choices given for a box already configured do
 // not change it.
 func (w *wizard) ignoredFlags(box string) {
+	flags := []string{"provider", "size", "location", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"}
+	if w.via == viaVM {
+		w.ignoredVMFlags(firstNonEmpty(w.box, box))
+	} else {
+		flags = append(flags, "cpus", "memory", "disk", "autostart")
+	}
 	var ignored []string
-	for _, f := range []string{"provider", "size", "location", "cpus", "memory", "disk", "autostart", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"} {
+	for _, f := range flags {
 		if w.o.set[f] {
 			ignored = append(ignored, "--"+f)
 		}

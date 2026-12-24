@@ -148,11 +148,13 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 }
 
 func noVMHere(cfg *config.Config, ref string) error {
-	if err := noServerNoted(cfg, ref); err != nil {
-		return err
-	}
 	again := "keelbox up " + ref
-	if st, ok := loadUpState(cfg); ok && st.done(stageServer) {
+	if ref != cfg.Box || !isRegistered(ref) {
+		// Only create takes a config path. up and forget take box names.
+		again = "keelbox create " + shellWords([]string{ref})
+	} else if err := noServerNoted(cfg, ref); err != nil {
+		return err
+	} else if st, ok := loadUpState(cfg); ok && st.done(stageServer) {
 		again = "keelbox forget " + ref + ", then keelbox up " + cfg.Box // it had one
 	}
 	return fmt.Errorf("this computer has no VM of %s. To create one here: %s. If it is on another Mac, start, stop, resize and destroy it there; to reach it from here, set target.ssh.tailnet_host to its name on your tailnet", cfg.Box, again)
@@ -166,6 +168,11 @@ func vmCommand(ctx context.Context, cmd string, cfg *config.Config, o options, p
 		"create": (*vmRun).create, "start": (*vmRun).start, "stop": (*vmRun).stop, "resize": (*vmRun).resize, "destroy": (*vmRun).destroy,
 	}[cmd]
 	if run == nil {
+		if cmd == "ssh" {
+			// boxShell checks vmDown after validating the command. For
+			// ssh BOX -- CMD, runOnBox reports a failed login as 255.
+			return 0, false
+		}
 		if cmd == "park" || cmd == "resume" {
 			failf(stderr, "%s is for a server that is billed; %s is a VM on your Mac. Turn it off and on, with its disk kept: keelbox stop %s, keelbox start %s", cmd, cfg.Box, ref, ref)
 			return 2, true

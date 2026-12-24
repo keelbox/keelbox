@@ -86,7 +86,7 @@ var commands = []cmdDoc{
 			{"--gh=false", "leave out the GitHub CLI and its sign-in"},
 			{"--git-name NAME", "the name on the agent's git commits; with --git-email (asked on a terminal, offering this computer's)"},
 			{"--git-email ADDRESS", "the email on the agent's git commits"},
-			{"--tailscale=false", "no Tailscale: the box is reached over public SSH only"},
+			{"--tailscale=false", "skip Tailscale (a VM is then reachable only from its Mac)"},
 			{"--public-ssh MODE", "when SSH closes: auto (outside the tailnet, the LAN included), lan (the LAN keeps it; the default on a LAN), open or closed"},
 			{"--lan-ports LIST", "ssh, local: services found listening to keep open to the LAN: all, none, or known services and ports such as unifi,8081"},
 			{"--limits PCT", "ssh, local: cap the agent's CPU and memory at PCT, such as 75%, or none (default 75% where other services run)"},
@@ -138,7 +138,8 @@ var commands = []cmdDoc{
 			"and asks. The box restarts, so running sessions stop; everything on its disk stays, then",
 			"keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a",
 			"box can only grow: the instance is replaced by a larger one and cannot shrink again.",
-			"A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.",
+			"On this Mac, a running VM restarts and a stopped VM stays off. Its disk can only grow.",
+			"Use --cpus, --memory or --disk for a VM. Resize updates the config without running apply.",
 		},
 		examples: []example{
 			{"keelbox resize acme", "list the sizes with prices, then ask"},

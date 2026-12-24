@@ -67,6 +67,25 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 	return nil
 }
 
+// ignoredVMFlags points to the commands that change an existing VM.
+func (w *wizard) ignoredVMFlags(box string) {
+	var size []string
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"cpus", w.o.cpus}, {"memory", w.o.memory}, {"disk", w.o.disk}} {
+		if w.o.set[f.name] {
+			size = append(size, "--"+f.name, strconv.Itoa(f.n))
+		}
+	}
+	if len(size) > 0 {
+		fmt.Fprintf(w.out, "keelbox up leaves the VM's size unchanged. To resize it, run keelbox resize %s %s\n", box, strings.Join(size, " "))
+	}
+	if w.o.set["autostart"] {
+		fmt.Fprintf(w.out, "keelbox up ignores --autostart on an existing VM. Set target.vm.autostart to login or off in %s and run keelbox start %s\n", tildePath(boxConfigPath(box)), box)
+	}
+}
+
 // vmRows are the review's rows about the VM.
 func vmRows(st ui.Style, a *answers) []ui.Line {
 	rows := []ui.Line{ui.Row("where", "a new Ubuntu 24.04 VM on this Mac, with "+vmSize(a.starter.VM).String())}

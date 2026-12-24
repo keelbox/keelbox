@@ -143,21 +143,15 @@ func TestMacVM(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Fatal("mac-vm needs an Apple silicon Mac")
 	}
-	workDir = t.TempDir()
-	keelbox = filepath.Join(workDir, "keelbox")
-	for goos, name := range map[string]string{"darwin": "keelbox", "linux": "keelbox-linux-arm64"} {
-		cmd := exec.Command("go", "build", "-o", filepath.Join(workDir, name), "../../cmd/keelbox")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=arm64", "GOOS="+goos)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build: %v %s", err, out)
-		}
-	}
 	// A short path: a socket's path has a limit of 104 bytes.
 	dir, err := os.MkdirTemp("/private/tmp", "kbe2e-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := macHome{t, dir}
+	// A kept home needs the same client and guest binary after the test.
+	bin := filepath.Join(dir, "bin")
+	keelbox = filepath.Join(bin, "keelbox")
 	t.Cleanup(func() {
 		if os.Getenv("KEELBOX_E2E_KEEP") == "1" {
 			t.Logf("kept: HOME=%s %s ls", dir, keelbox)
@@ -172,6 +166,13 @@ func TestMacVM(t *testing.T) {
 		}
 		_ = os.RemoveAll(dir)
 	})
+	for goos, name := range map[string]string{"darwin": "keelbox", "linux": "keelbox-linux-arm64"} {
+		cmd := exec.Command("go", "build", "-o", filepath.Join(bin, name), "../../cmd/keelbox")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=arm64", "GOOS="+goos)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+	}
 	key := filepath.Join(dir, ".ssh/kb-e2e")
 	if err := os.Mkdir(filepath.Dir(key), 0o700); err != nil {
 		t.Fatal(err)
@@ -248,6 +249,7 @@ want {again-43}`)
 	for _, cmd := range []string{"status", "doctor", "plan", "attach"} {
 		want(t, h.run(1, cmd, "kb-one"), "keelbox start kb-one")
 	}
+	want(t, h.run(255, "ssh", "kb-one", "--", "true"), "keelbox start kb-one")
 	want(t, h.run(0, "ls"), "VM stopped")
 
 	// Its port was taken meanwhile: it comes back at another, with the same

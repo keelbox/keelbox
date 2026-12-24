@@ -98,6 +98,8 @@ func TestVMLifecycle(t *testing.T) {
 	for _, cmd := range []string{"status", "doctor", "plan", "apply", "attach", "ssh", "reboot"} {
 		wantRun(t, 1, "devbox is stopped; start it: keelbox start devbox", cmd, "devbox")
 	}
+	wantRun(t, exitNoConnection, "keelbox start devbox", "ssh", "devbox", "--", "true")
+	wantRun(t, 2, "ssh -- takes the command", "ssh", "devbox", "--")
 	if len(lima.Calls) != calls {
 		t.Errorf("commands that only use the box ran %v", lima.Calls[calls:])
 	}
@@ -118,6 +120,7 @@ func TestVMLifecycle(t *testing.T) {
 	// changes the VM.
 	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
 	wantRun(t, 1, "keelbox start devbox", "status", "devbox")
+	wantRun(t, exitNoConnection, "not pinned", "ssh", "devbox", "--", "true")
 	wantRun(t, 0, "pinned its host key", "start", "devbox")
 	unlock, err := lockBox("devbox", "")
 	if err != nil {
@@ -327,6 +330,18 @@ func TestVMFromAnotherComputer(t *testing.T) {
 	wantRun(t, 1, "If it is on another Mac", "stop", "devbox", "--yes")
 }
 
+func TestVMStandaloneConfig(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	vmBox(t, "devbox")
+	const path = "my box.yaml"
+	if err := os.Rename(boxConfigPath("devbox"), path); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "keelbox create 'my box.yaml'", "start", path)
+	wantRun(t, 0, "creating the VM", "create", path)
+}
+
 func TestVMCommandsOnOtherBoxes(t *testing.T) {
 	isolate(t)
 	register(t, config.StarterFor("cloudy", config.ProviderHetzner))
@@ -377,8 +392,15 @@ func TestUpVM(t *testing.T) {
 
 	// Ready already: up starts the VM again and changes nothing.
 	r = &fakeRunner{signed: true}
-	if code, out := upWith(t, r, nil, "up", "devbox", "--cpus", "2"); code != 0 || strings.Join(r.calls, " ") != "start devbox" || !strings.Contains(out, "--cpus change nothing") {
+	code, out = upWith(t, r, nil, "up", "devbox", "--cpus", "2", "--memory", "8", "--disk", "80", "--autostart", "off")
+	warnings, _, _ := strings.Cut(out, "\n\n")
+	if code != 0 || strings.Join(r.calls, " ") != "start devbox" || strings.Contains(warnings, "keelbox apply devbox") {
 		t.Errorf("exit %d, calls %v\n%s", code, r.calls, out)
+	}
+	for _, want := range []string{"keelbox resize devbox --cpus 2 --memory 8 --disk 80", "target.vm.autostart", "keelbox start devbox"} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
 	}
 }
 

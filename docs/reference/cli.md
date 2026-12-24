@@ -168,7 +168,7 @@ Flags:
   --git-name NAME           the name on the agent's git commits; with --git-email (asked on a
                             terminal, offering this computer's)
   --git-email ADDRESS       the email on the agent's git commits
-  --tailscale=false         no Tailscale: the box is reached over public SSH only
+  --tailscale=false         skip Tailscale (a VM is then reachable only from its Mac)
   --public-ssh MODE         when SSH closes: auto (outside the tailnet, the LAN included), lan (the
                             LAN keeps it; the default on a LAN), open or closed
   --lan-ports LIST          ssh, local: services found listening to keep open to the LAN: all, none,
@@ -187,7 +187,7 @@ The steps one by one: [your first box](../getting-started.md).
 
 - `up` writes the config to `~/.config/keelbox/boxes/<box>.yaml`. Until then the answers wait in `~/.config/keelbox/up-draft.json`, and the next `keelbox up` offers to carry on with them.
 - `keelbox up acme` continues at the first step not done. On a box that is set up it prints the closing screen again.
-- Flags for a box that already has a config are ignored with a warning: edit the config and run `keelbox apply acme`.
+- Setup flags leave an existing config alone. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
 - Until a cloud box's server is created, `--provider` moves the box to another cloud with your other answers kept, and on Hetzner `--location` and `--size` change where it is created. At a new price, `up` asks again, or without a terminal needs `--yes`. When the cloud refuses to create the server, `up` asks how to go on, or without a terminal prints these commands. After a create that fails for another reason, the server may exist, and these flags change nothing.
 - A second `up` on a box while one runs stops at once, and so does `keelbox create` on it: each names its own command to run once the other is done.
 - For Hetzner, `up` uploads your SSH public key to the project as `keelbox-<this computer's hostname>`, or reuses a project key with the same fingerprint.
@@ -433,7 +433,8 @@ Lists the sizes the server can change to, with estimated prices where the cloud 
 and asks. The box restarts, so running sessions stop; everything on its disk stays, then
 keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a
 box can only grow: the instance is replaced by a larger one and cannot shrink again.
-A VM on this Mac takes any size the Mac has, its disk only grows, and nothing is applied.
+On this Mac, a running VM restarts and a stopped VM stays off. Its disk can only grow.
+Use --cpus, --memory or --disk for a VM. Resize updates the config without running apply.
 
 Examples:
   keelbox resize acme                           list the sizes with prices, then ask
@@ -453,9 +454,9 @@ Flags:
 ```
 <!-- keelbox resize --help: end -->
 
-- A `--size` not in the list is refused, exit 2, with the sizes that are.
-- Without a terminal, resize exits 2 without `--size` (after printing the list) or without `--yes`.
-- The size key in the config is rewritten in place, comments kept; in a config keelbox cannot edit that way, the line to set is printed.
+- For cloud servers, an unlisted `--size` prints the list and exits 2.
+- Without a terminal, cloud resize needs `--size` and `--yes` or exits 2. A VM needs `--yes` only to restart.
+- keelbox updates the config in place, keeping comments, or prints the lines to set.
 - On AWS the box needs `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`. Without it resize stops before any change, exit 1; `keelbox apply acme` puts it there.
 - On AWS, if both the new plan and the old one fail, the box is left parked: `keelbox resume acme`.
 
@@ -487,8 +488,8 @@ Flags:
 ```
 <!-- keelbox stop --help: end -->
 
-- `create`, `start` and `up` are the only commands that boot a VM; any other says it is stopped, exit 1.
-- On a box that is not in a VM on this Mac, both exit 2.
+- Use `start` or `up` to boot a stopped VM. Stopping it again succeeds.
+- `start` and `stop` exit 1 for a VM on another Mac and 2 for other providers.
 
 ### park
 
