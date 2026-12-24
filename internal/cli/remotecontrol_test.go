@@ -54,37 +54,55 @@ func TestRCStaysUp(t *testing.T) {
 // stand-in ssh has a signed-in Claude Code, a Remote Control unit that
 // stays up only once Claude Code has both answers, and stand-ins for the
 // check of the two answers (python3) and for the interrupt (pkill). Each
-// writes what it was asked to box.log.
+// writes what it was asked to box.log. The terminal run is the real one,
+// relay included (ADR 0113), in a process group of its own as on a box.
 
 const (
-	rcServer      = "cd ~/projects && claude remote-control --spawn same-dir --remote-control-session-name-prefix lab"
+	rcServer      = "remote-control --spawn same-dir --remote-control-session-name-prefix lab"
+	rcJournal     = "--user -u keelbox-claude-remote-control.service -n 5 -o cat --no-pager"
 	rcTakesOver   = "A few seconds after both answers, keelbox ends this copy by itself. If it does not, press Ctrl-C when it says Connected."
 	rcWaitsForYou = "When it says Connected, press Ctrl-C: keelbox is waiting for that, and nothing more happens until you do."
 	rcOnlyTheCopy = `Claude Code's own "Press Ctrl+C to stop" means only the copy on this terminal.`
 	rcStarting    = "starting Claude Code Remote Control as a service"
 	rcIsRunning   = "Claude Code Remote Control running as a service on lab, without this terminal"
 
-	// In a session script: the user answers y to both questions, which
+	// In what Claude Code does: the user answers y to both questions, which
 	// Claude Code records; then a wait, of five seconds at most, for the
-	// interrupt, or for a look by keelbox that got the answer named.
+	// interrupt, for a look by keelbox that got the answer named, or for the
+	// terminal to end with the text named.
 	rcUserAnswers = `echo 0 > "$d/check.new"; mv "$d/check.new" "$d/check"; touch "$d/answered"` + "\n"
 	rcInterrupted = `n=0; while [ ! -f "$d/interrupted" ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done` + "\n"
+	rcOnScreen    = `n=0; while ! grep -q '%s$' "$d/terminal" && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done` + "\n"
 	rcLookGot     = `n=0; while ! grep -q '^python3 projects %d$' "$d/box.log" && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done` + "\n"
 )
 
 // rcBox sets up that box: the answers as the check reports them (its exit
 // code), and what happens on the terminal once the server has it. The
 // timings are a few milliseconds, but for connect, the time left to Claude
-// Code to connect once both answers are in.
+// Code to connect once both answers are in. What the terminal shows of the
+// server goes to the file terminal.
 func rcBox(t *testing.T, check int, connect time.Duration, onTerminal string) (*config.Config, *shell, *sshStub) {
 	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
 	cfg := setUpBox(t)
+	if err := os.Mkdir(filepath.Join(os.Getenv("HOME"), "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	oldW, oldS, oldP, oldA, oldC := rcWait, rcSettle, rcPoll, rcAsk, rcConnect
 	t.Cleanup(func() { rcWait, rcSettle, rcPoll, rcAsk, rcConnect = oldW, oldS, oldP, oldA, oldC })
 	rcWait, rcSettle, rcPoll, rcAsk, rcConnect = 80*time.Millisecond, time.Millisecond, 5*time.Millisecond, 2*time.Millisecond, connect
 	stub := stubSSH(t)
-	stub.vendor("claude", 0)
 	stub.write("check", strconv.Itoa(check), 0o644)
+	terminal, err := os.Create(filepath.Join(stub.dir, "terminal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = terminal, terminal
+	t.Cleanup(func() { os.Stdout, os.Stderr = stdout, stderr; terminal.Close() })
 	const head = "#!/bin/sh\nd=\"$KB_SSH_STUB\"\n"
 	// The unit runs from the first restart on, or from the one up-from
 	// names, once Claude Code has both answers.
@@ -107,8 +125,10 @@ case " $* " in
 esac
 exit 0
 `, 0o755)
-	// The check: the directory it was given is its last argument.
-	stub.write("bin/python3", head+`for dir in "$@"; do :; done
+	// The check: the directory it was given is its last argument. The relay
+	// is run as it is.
+	stub.write("bin/python3", head+`case "$3" in *openpty*) exec '`+python+`' "$@" ;; esac
+for dir in "$@"; do :; done
 code=$(cat "$d/check")
 echo "python3 $dir $code" >> "$d/box.log"
 exit "$code"
@@ -118,10 +138,16 @@ exit "$code"
 [ -f "$d/serving" ] || exit 1
 touch "$d/interrupted"
 `, 0o755)
-	stub.write("session", head+`echo "session $1" >> "$d/box.log"
+	stub.write("bin/claude", head+`[ "$1" = auth ] && exit 0
+echo "claude $*" >> "$d/box.log"
 touch "$d/serving"
 `+onTerminal+`rm -f "$d/serving"
 exit 130
+`, 0o755)
+	stub.write("bin/journalctl", head+`echo "journalctl $*" >> "$d/box.log"
+echo "Error: from the journal"
+`, 0o755)
+	stub.write("session", head+`PATH="$d/bin:$PATH" exec '`+python+`' -I -c 'import os, sys; os.setpgid(0, 0); os.execvp("sh", ["sh", "-c", sys.argv[1]])' "$1"
 `, 0o755)
 	sh, err := boxShell(context.Background(), cfg, options{}, "agent", io.Discard, io.Discard)
 	if err != nil {
@@ -140,6 +166,12 @@ func (s *sshStub) asked(tool string) []string {
 		}
 	}
 	return out
+}
+
+// shown is what the server's runs left on the terminal.
+func (s *sshStub) shown() string {
+	b, _ := os.ReadFile(filepath.Join(s.dir, "terminal"))
+	return string(b)
 }
 
 // The check is real Python, run here against a home of the test's own: it
@@ -221,7 +253,7 @@ func TestRemoteControlSkipsTheTerminalWhenBothAnswersAreIn(t *testing.T) {
 	if !remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) {
 		t.Fatalf("not running:\n%s", buf.String())
 	}
-	if ran := stub.asked("session"); len(ran) != 0 {
+	if ran := stub.asked("claude"); len(ran) != 0 {
 		t.Errorf("the server ran on the terminal: %q", ran)
 	}
 	if sent := stub.asked("pkill"); len(sent) != 0 {
@@ -242,8 +274,13 @@ func TestRemoteControlSkipsTheTerminalWhenBothAnswersAreIn(t *testing.T) {
 		t.Fatalf("running:\n%s", buf.String())
 	}
 	if want := "keelbox: Claude Code Remote Control is not running, though both first-run answers are recorded. Its errors: keelbox ssh lab, then journalctl --user -u keelbox-claude-remote-control.service. Later: keelbox login lab claude-code\n"; !strings.HasSuffix(buf.String(), want) ||
-		strings.Contains(buf.String(), "still needs both answers") || len(stub.asked("session")) != 0 {
-		t.Errorf("output:\n%s\nsessions %q", buf.String(), stub.asked("session"))
+		strings.Contains(buf.String(), "still needs both answers") || len(stub.asked("claude")) != 0 {
+		t.Errorf("output:\n%s\nsessions %q", buf.String(), stub.asked("claude"))
+	}
+	// Claude Code's own reason is on the terminal, from the service's log.
+	if read := stub.asked("journalctl"); len(read) != 1 || read[0] != rcJournal || stub.shown() != "Error: from the journal\n" ||
+		!strings.Contains(buf.String(), "did not stay up; the last lines of its log:\n") {
+		t.Errorf("journalctl %q, on the terminal %q, output:\n%s", read, stub.shown(), buf.String())
 	}
 }
 
@@ -257,7 +294,7 @@ func TestRemoteControlEndsTheTerminalRunOnceBothAnswersAreIn(t *testing.T) {
 	if !remoteControlLogin(context.Background(), cfg, sh, nil, signInView{st: st}, &buf, &buf) {
 		t.Fatalf("not running:\n%s", buf.String())
 	}
-	if ran := stub.asked("session"); len(ran) != 1 || ran[0] != rcServer {
+	if ran := stub.asked("claude"); len(ran) != 1 || ran[0] != rcServer {
 		t.Errorf("on the terminal: %q", ran)
 	}
 	if _, err := os.Stat(filepath.Join(stub.dir, "interrupted")); err != nil {
@@ -313,8 +350,62 @@ func TestRemoteControlSendsNoInterruptBeforeTheWait(t *testing.T) {
 	if sent := stub.asked("pkill"); len(sent) != 0 {
 		t.Errorf("an interrupt was sent: %q", sent)
 	}
-	if !strings.Contains(buf.String(), "remote       "+rcStarting+"\n") {
-		t.Errorf("keelbox says it ended a run the user ended:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "remote       both answers are in: "+rcStarting+"\n") {
+		t.Errorf("output:\n%s", buf.String())
+	}
+}
+
+// Claude Code ends the run by itself, as 2.1.358 did a moment after the
+// second answer with an "Error:" that says nothing. With both answers in,
+// what it wrote on stderr after them is not shown, and keelbox says that
+// they are in; without them, or when that cannot be told, it is.
+func TestRemoteControlRunClaudeCodeEnds(t *testing.T) {
+	const asks = `echo "Enable Remote Control? (y/n)"` + "\n"
+	for name, c := range map[string]struct {
+		check      int
+		onTerminal string
+		shown      string
+		answered   bool
+	}{
+		"both answers and an empty error": {1, asks + rcUserAnswers + `echo "Error: " >&2` + "\n", "Enable Remote Control? (y/n)\n", true},
+		"an error and no answers":         {1, `echo "Error: Remote Control is off for your account." >&2` + "\n", "Error: Remote Control is off for your account.\r\n", false},
+		"an error before both answers":    {1, `printf 'Warning: first' >&2` + "\n" + fmt.Sprintf(rcOnScreen, "first") + rcUserAnswers + `echo "Error: " >&2` + "\n", "Warning: first", true},
+		"an error and a check that stops telling": {1, `echo 2 > "$d/check.new"; mv "$d/check.new" "$d/check"; echo "Error: no reason" >&2` + "\n",
+			"Error: no reason\r\n", false},
+		"a check that never tells": {2, `echo "Error: no reason" >&2` + "\n", "Error: no reason\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, sh, stub := rcBox(t, c.check, 30*time.Second, c.onTerminal)
+			var buf bytes.Buffer
+			if ok := remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf); ok != c.answered {
+				t.Fatalf("running: %v\n%s", ok, buf.String())
+			}
+			if got := stub.shown(); got != c.shown {
+				t.Errorf("on the terminal: %q, want %q", got, c.shown)
+			}
+			if got := strings.Contains(buf.String(), "both answers are in: "+rcStarting+"\n"); got != c.answered {
+				t.Errorf("output:\n%s", buf.String())
+			}
+			if sent, ran := stub.asked("pkill"), stub.asked("claude"); len(sent) != 0 || len(ran) != 1 || ran[0] != rcServer {
+				t.Errorf("interrupts %q, on the terminal %q", sent, ran)
+			}
+		})
+	}
+}
+
+// A question on stderr is on the terminal while Claude Code waits for its
+// answer, without the end of a line, and stderr is still a terminal to it.
+func TestRemoteControlShowsAQuestionOnStderr(t *testing.T) {
+	cfg, sh, stub := rcBox(t, 1, 0, `[ -t 2 ] && echo "tty yes" >> "$d/box.log"
+printf 'Trust ~/projects? ' >&2
+`+fmt.Sprintf(rcOnScreen, "Trust ~/projects? ")+`[ $n -lt 500 ] && echo "question seen" >> "$d/box.log"
+`+rcUserAnswers+rcInterrupted)
+	var buf bytes.Buffer
+	if !remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatalf("not running:\n%s", buf.String())
+	}
+	if len(stub.asked("question")) != 1 || len(stub.asked("tty")) != 1 {
+		t.Errorf("the question was seen: %q, stderr is a terminal: %q; on the terminal %q", stub.asked("question"), stub.asked("tty"), stub.shown())
 	}
 }
 
@@ -332,7 +423,8 @@ func TestRemoteControlLeavesCtrlCWhenTheCheckCannotTell(t *testing.T) {
 		!strings.Contains(buf.String(), "remote       "+rcStarting+"\n") {
 		t.Errorf("output:\n%s", buf.String())
 	}
-	if sent, checks, ran := stub.asked("pkill"), stub.asked("python3"), stub.asked("session"); len(sent) != 0 || len(checks) != 1 || len(ran) != 1 {
+	// The answers are looked at before the run, after it, and never during it.
+	if sent, checks, ran := stub.asked("pkill"), stub.asked("python3"), stub.asked("claude"); len(sent) != 0 || len(checks) != 2 || len(ran) != 1 {
 		t.Errorf("interrupts %q, checks %q, on the terminal %q", sent, checks, ran)
 	}
 
@@ -347,9 +439,32 @@ func TestRemoteControlLeavesCtrlCWhenTheCheckCannotTell(t *testing.T) {
 		t.Errorf("an interrupt was sent: %q", sent)
 	}
 	// The words before the run always say what to do if keelbox does not
-	// end it.
-	if !strings.Contains(buf.String(), "If it does not, press Ctrl-C when it says Connected.") || !strings.Contains(buf.String(), "remote       "+rcStarting+"\n") {
+	// end it. The look after the run got the yes.
+	if !strings.Contains(buf.String(), "If it does not, press Ctrl-C when it says Connected.") || !strings.Contains(buf.String(), "remote       both answers are in: "+rcStarting+"\n") {
 		t.Errorf("output:\n%s", buf.String())
+	}
+}
+
+// The user presses Ctrl-C, which interrupts everything on the box's
+// terminal: the relay outlives the server, so what Claude Code then says is
+// shown, but not when both answers are in.
+func TestRemoteControlCtrlC(t *testing.T) {
+	const ctrlC = `trap 'echo "Error: stopped" >&2; rm -f "$d/serving"; exit 130' INT; kill -INT 0; sleep 5` + "\n"
+	cfg, sh, stub := rcBox(t, 1, 30*time.Second, ctrlC)
+	var buf bytes.Buffer
+	if remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatalf("running:\n%s", buf.String())
+	}
+	if got := stub.shown(); got != "Error: stopped\r\n" || strings.Contains(buf.String(), "both answers are in") {
+		t.Errorf("on the terminal: %q, output:\n%s", got, buf.String())
+	}
+	cfg, sh, stub = rcBox(t, 1, 30*time.Second, rcUserAnswers+ctrlC)
+	buf.Reset()
+	if !remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatalf("not running:\n%s", buf.String())
+	}
+	if got := stub.shown(); got != "" || !strings.Contains(buf.String(), "both answers are in: "+rcStarting+"\n") {
+		t.Errorf("on the terminal: %q, output:\n%s", got, buf.String())
 	}
 }
 
@@ -364,7 +479,7 @@ func TestRemoteControlRunTheUserEnds(t *testing.T) {
 	if remoteControlLogin(context.Background(), cfg, sh, nil, signInView{}, &buf, &buf) {
 		t.Fatalf("running:\n%s", buf.String())
 	}
-	if sent, ran := stub.asked("pkill"), stub.asked("session"); len(sent) != 0 || len(ran) != 1 {
+	if sent, ran := stub.asked("pkill"), stub.asked("claude"); len(sent) != 0 || len(ran) != 1 {
 		t.Errorf("interrupts %q, on the terminal %q", sent, ran)
 	}
 	if !strings.Contains(buf.String(), "remote       "+rcStarting+"\n") ||
