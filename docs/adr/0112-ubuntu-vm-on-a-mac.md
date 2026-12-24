@@ -27,8 +27,8 @@ We tried Lima 2.3.1 with Apple's Virtualization framework on macOS 26 with a dis
 ## Consequences
 - Lima's own key stays in the admin's `authorized_keys`, and Lima adds it again at each start. Its private half is in `~/.config/keelbox/vm/lima/_config` and goes when the last VM is destroyed, with Lima and the image. Whoever can read the owner's files on the Mac already controls the disk.
 - The connection Lima starts a VM over stays open and reads as a login, which would hold back planned restarts for ever. A drop-in in the guest has sshd close it after five unused minutes.
-- The guest can reach what the Mac can reach: the internet, the LAN and, while the Mac is on a tailnet, the tailnet's addresses. The limits on the agent's own network still apply inside the guest.
+- The guest can reach what the Mac can reach: the internet, the LAN, the tailnet's addresses while the Mac is on one, and the Mac's own services that listen on every network. The limits on the agent's own network still apply inside the guest.
 - Any program on the Mac can connect to the forwarded port. It gets as far as sshd's key check.
-- The VM stops while the Mac sleeps, and the projects are on the VM's disk only.
+- The VM pauses while the Mac sleeps, and the projects are on the VM's disk only.
 - Another computer reaches the box at its tailnet address. Only this Mac can start, stop, resize or destroy it.
 - Not tried yet: a new login. Intel and Linux hosts are refused.

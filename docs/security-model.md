@@ -319,6 +319,8 @@ keelbox deletes the server only once the snapshot is complete, and touches only 
 The VM has no folder of the Mac, no SSH agent and no proxy settings. One loopback port of the Mac leads to its sshd, and any program on the Mac can connect to that port and meets sshd's key check. The end-to-end test on a Mac checks that the VM has no mount of the Mac's, cannot reach a listener on the Mac's `127.0.0.1`, and that a dev server in the VM is not on the Mac's.
 
 - **The VM reaches what the Mac reaches**: the internet, your LAN, and your tailnet's addresses while the Mac is on a tailnet, with the Mac's identity there. The [agent's network rule](#the-agents-network-rule) refuses it SSH to the box and cloud metadata, not your LAN.
+- **The VM reaches the Mac's own services** that listen on every network, at the Mac's LAN address: Remote Login, file sharing, a dev server on `0.0.0.0`. They see the connection come from the Mac itself. Bind to `127.0.0.1` what the agent is not to reach.
+- **There is no public SSH to close**: outside your tailnet, only the Mac's loopback port leads to the VM's sshd. Doctor says "open (to the Mac it runs on)".
 - **Whoever can read your files on the Mac** can read the VM's disk and Lima's key to the admin account, both under `~/.config/keelbox/vm`. The disk is encrypted only if FileVault is on.
 - **Host keys** come from the VM's console each time keelbox starts it, before it connects, and are pinned to the VM, not to its port. Root in the VM chooses what the console says.
 

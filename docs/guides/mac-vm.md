@@ -60,7 +60,7 @@ A running box restarts. The disk only grows.
 
 ## Network
 
-The box reaches the internet and whatever the Mac reaches: your LAN, and your tailnet while the Mac is on one. It does not reach what listens on the Mac's own `127.0.0.1`. From outside the Mac nothing reaches the VM but your tailnet. To see a dev server in the box, use [a preview](previews.md). More: [the security model](../security-model.md#a-vm-on-your-mac).
+The box reaches the internet and whatever the Mac reaches: your LAN, and your tailnet while the Mac is on one. It also reaches the Mac's own services that listen on every network, such as Remote Login, file sharing or a dev server on `0.0.0.0`. It does not reach what listens on `127.0.0.1` only. From outside the Mac nothing reaches the VM but your tailnet. To see a dev server in the box, use [a preview](previews.md). More: [the security model](../security-model.md#a-vm-on-your-mac).
 
 ## Remove it
 

@@ -79,7 +79,7 @@ func vmRows(st ui.Style, a *answers) []ui.Line {
 	}
 	return append(rows,
 		ui.Row("runs", runs+". It pauses while the Mac sleeps"),
-		ui.Row("network", "the box reaches the internet and whatever this Mac reaches on its LAN and tailnet, but not what listens on the Mac's own 127.0.0.1"))
+		ui.Row("network", "the box reaches the internet, whatever this Mac reaches on its LAN and tailnet, and the Mac's own services, except those on 127.0.0.1 only"))
 }
 
 // vmReach is reachSentence for a box in a VM.
