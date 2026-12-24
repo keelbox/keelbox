@@ -29,3 +29,18 @@ printf '\033[?25lConnected'
 		t.Errorf("on the terminal: %q", pt.output())
 	}
 }
+
+// With 2>log, ssh still writes the remote terminal to stdout.
+func TestRemoteControlRestoresCursorWithRedirectedStderr(t *testing.T) {
+	cfg, sh, stub := rcBox(t, 1, 0, `printf '\033[?25lConnected'`+"\n"+rcUserAnswers+`printf '\033[?25h' >&2`+"\n")
+	pt := openPTYTerm(t, 90)
+	os.Stdout = pt.slave // rcBox keeps stderr in a file
+	var buf bytes.Buffer
+	if !remoteControlLogin(t.Context(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatalf("not running:\n%s", buf.String())
+	}
+	pt.expect(t, pt.expect(t, 0, `\x1b\[\?25lConnected`), `\x1b\[\?25h`)
+	if got := stub.shown(); got != "" {
+		t.Errorf("redirected stderr: %q", got)
+	}
+}

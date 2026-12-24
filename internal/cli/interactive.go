@@ -127,7 +127,10 @@ const terminalRestore = "\x1b7\x1b[?1049l" + // back from the alternate screen
 	"\x1b[0m\x1b[?25h" // colours, and the cursor shown
 
 func restoreTerminal() {
-	if prompt.IsTerminal(os.Stderr) {
+	// ssh -t writes the remote terminal to stdout, even with 2>log.
+	if prompt.IsTerminal(os.Stdout) {
+		_, _ = io.WriteString(os.Stdout, terminalRestore)
+	} else if prompt.IsTerminal(os.Stderr) {
 		_, _ = io.WriteString(os.Stderr, terminalRestore)
 	}
 }

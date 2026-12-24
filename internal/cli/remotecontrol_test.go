@@ -524,3 +524,22 @@ func TestEnableRemoteControl(t *testing.T) {
 		t.Error("changed a config with no remote_control switch off")
 	}
 }
+
+// The answers cannot be read just after the terminal run. By the time the
+// service fails they are in, so show its log instead of asking again.
+func TestRemoteControlRechecksAnswersOnFailure(t *testing.T) {
+	cfg, sh, stub := rcBox(t, 1, 0, "echo 2 > \"$d/check\"\n")
+	stub.write("bin/systemctl", `#!/bin/sh
+case " $* " in
+  *" show "*) echo 0 > "$KB_SSH_STUB/check" ;;
+  *) exit 1 ;;
+esac
+`, 0o755)
+	var buf bytes.Buffer
+	if remoteControlLogin(t.Context(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatal("service reported running")
+	}
+	if got := stub.shown(); got != "Error: from the journal\n" || strings.Contains(buf.String(), "still needs both answers") {
+		t.Errorf("on the terminal: %q, output:\n%s", got, buf.String())
+	}
+}

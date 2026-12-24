@@ -212,7 +212,9 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 			return true
 		}
 		msg := "Claude Code Remote Control is not running: Claude Code still needs both answers: yes to enable Remote Control, and yes to trust " + dir + ", a question that starts on No."
-		if answers == rcBoth {
+		// A check that missed the answers just after the terminal run can
+		// see them by the time we have waited for the service.
+		if answers == rcBoth || rcAnswers(ctx, cfg, sh) == rcBoth {
 			// Not the answers, then: Claude Code's own reason is in the
 			// journal, and the relay kept it off the terminal.
 			v.line(stdout, name, v.st.Bang(), "Claude Code Remote Control did not stay up; the last lines of its log:")
