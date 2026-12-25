@@ -96,8 +96,8 @@ func (s *shell) interactive(ctx context.Context, remote string) error {
 func (s *shell) session(ctx context.Context, remote string) (opened bool, err error) {
 	if s.ssh != nil {
 		opened, err := s.ssh.InteractiveOpened(ctx, remote, os.Stdin, os.Stdout, os.Stderr)
-		if cutOff(err) && prompt.IsTerminal(os.Stderr) {
-			_, _ = io.WriteString(os.Stderr, terminalRestore)
+		if cutOff(err) {
+			restoreTerminal()
 		}
 		return opened, err
 	}
@@ -127,6 +127,15 @@ const terminalRestore = "\x1b7\x1b[?1049l" + // back from the alternate screen
 	"\x1b[>4m\x1b[<u" + // extended keys: modifyOtherKeys, the kitty protocol
 	"\x1b[?1l\x1b>" + // cursor keys and keypad as a shell expects them
 	"\x1b[0m\x1b[?25h" // colours, and the cursor shown
+
+func restoreTerminal() {
+	// ssh -t writes the remote terminal to stdout, even with 2>log.
+	if prompt.IsTerminal(os.Stdout) {
+		_, _ = io.WriteString(os.Stdout, terminalRestore)
+	} else if prompt.IsTerminal(os.Stderr) {
+		_, _ = io.WriteString(os.Stderr, terminalRestore)
+	}
+}
 
 // tailnet4 is the range Tailscale gives its IPv4 addresses from.
 var tailnet4 = netip.MustParsePrefix("100.64.0.0/10")

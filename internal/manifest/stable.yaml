@@ -8,7 +8,7 @@
 #   exact     lima, ubuntu_image: fetched on a Mac that runs a box in a VM.
 manifest: 1
 channel: stable
-release: "2026.12.2"
+release: "2026.12.3"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -30,10 +30,10 @@ github_cli:
 # Checksums from the release's SHASUMS256.asc, whose GPG signature was
 # verified against mise's release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D.
 mise:
-  version: 2026.12.14
+  version: 2026.12.17
   sha256:
-    amd64: 96d3df4db1da424866732d9b0c1b7341b9ecc7b8e683268b301369e7bd8321a3
-    arm64: c89d1af453f34a5042d274ea84bba4a4ac31f26ef129f1c7ce0a0d86dbb1e648
+    amd64: 1329f4460fb0b3cb086a9ed41d638bc962061e2830371bbc2d3e2e9828c12da6
+    arm64: c7d8159bbfa8539d91153066784d19de8f7c204f870dd2ad11f1bb12590dfb6a
 
 # Versions only: mise installs these and checks the downloads itself.
 node: 24.24.0

@@ -175,7 +175,7 @@ Clouds implement the `cloud` interface; local and ssh are cases in `cli.Main` an
 
 ## Interactive commands
 
-`login`, `attach`, `sessions` and `ssh` ([`internal/cli/interactive.go`](../../internal/cli/interactive.go)) log in as the admin or agent directly. `SSH.Interactive` hands the process's own stdin, stdout and stderr to `ssh -t`, so keelbox never reads what passes through. Status checks (`shell.succeeds`, and `shell.exitCode` for a check with more than two answers) discard output and use exit codes only. Keep it that way: no code may read, parse or log a vendor's sign-in output.
+`login`, `attach`, `sessions` and `ssh` ([`internal/cli/interactive.go`](../../internal/cli/interactive.go)) log in as the admin or agent directly. `SSH.Interactive` hands the process's own stdin, stdout and stderr to `ssh -t`, so keelbox never reads what passes through. Status checks (`shell.succeeds`, and `shell.exitCode` for a check with more than two answers) discard output and use exit codes only. Remote Control's first run is the one session with something in between: `rcRelay`, on the box, stops passing on Claude Code's stderr once both first-run answers are recorded, without looking at the text ([ADR 0113](../adr/0113-remote-control-first-run-errors.md)). Keep it that way: no code may read, parse or log a vendor's sign-in output.
 
 ## Release and distribution
 
