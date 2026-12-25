@@ -11,7 +11,7 @@ Go (version pinned in `mise.toml`, run everything through `mise exec --`), singl
 ## Commands
 - `make check` (gofmt, vet, vet e2e, golangci-lint, `go test -race`). Run before every commit.
 - `make build`: static `dist/keelbox-linux-{amd64,arm64}`.
-- `make e2e`: full run on a fresh local LXD VM (`kb-e2e-*`, deleted after). `make e2e-hetzner` needs `~/.config/keelbox/hetzner.token`; `make e2e-aws` needs the AWS CLI, signed in.
+- `make e2e`: full run on a fresh local LXD VM (`kb-e2e-*`, deleted after). `make e2e-hetzner` needs `~/.config/keelbox/hetzner.token`; `make e2e-aws` needs the AWS CLI, signed in. `make e2e-mac-vm` runs on an Apple silicon Mac.
 - Never run `keelbox apply` on your own workstation: it hardens sshd, enables UFW and rewrites Docker's daemon.json. Use a `kb-*` VM.
 
 ## Layout
@@ -22,7 +22,7 @@ Go (version pinned in `mise.toml`, run everything through `mise exec --`), singl
 - `internal/modules`: host, access, runtime, sessions, primer, logbook, previews, backup, notify, doctor, watch, permissions, agent-policy, agents, in apply order (`All()`). Tailscale comes early so a box is reachable even if later steps fail; agents come last and are soft steps. `sim_test.go` is a stateful fake Ubuntu box.
 - `internal/installs`: the agent's package requests (`keelbox install`, `requests`, `approve`, `deny`): the name check, the deny-list and root's install service (ADR 0074).
 - `internal/system`: the Executor seam (Real, Fake). Modules never call os/exec or the filesystem directly.
-- `internal/provider`: ssh (system ssh/scp, host-key pinning in `hostkey.go`), `cloud.go` (labels and user data every cloud shares), `hetzner/` (API client, create/find/destroy; stop, resize, snapshot and restore in `park.go`), `aws/` (Lightsail through the user's AWS CLI; keelbox holds no AWS credential, ADR 0065), `digitalocean/` (through doctl, ADR 0067) and `gcp/` (through gcloud, ADR 0068), each with the same calls in its own `park.go` (ADR 0071).
+- `internal/provider`: ssh (system ssh/scp, host-key pinning in `hostkey.go`), `cloud.go` (labels and user data every cloud shares), `hetzner/` (API client, create/find/destroy; stop, resize, snapshot and restore in `park.go`), `aws/` (Lightsail through the user's AWS CLI; keelbox holds no AWS credential, ADR 0065), `digitalocean/` (through doctl, ADR 0067) and `gcp/` (through gcloud, ADR 0068), each with the same calls in its own `park.go` (ADR 0071); `vm/` (an Ubuntu VM on this Mac through a pinned Lima keelbox fetches, ADR 0112).
 - `internal/release`: channel index, release keys (`keys/`) and the one verified download path for keelbox's own binaries. `internal/selfupdate`: `keelbox self-update`. `internal/tools/releasesign`: signs `SHA256SUMS` in the release workflow.
 - `get/`: get.keelbox.dev (`install.sh`, `vercel.json`). Release build: `.goreleaser.yaml`, `.github/workflows/release.yml`.
 - `test/e2e`: real-machine harness, build tag `e2e`.

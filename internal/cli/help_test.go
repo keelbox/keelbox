@@ -69,9 +69,9 @@ func TestHelpRowsHang(t *testing.T) {
 		t.Errorf("off a terminal help is not the %d column form:\n%s", helpDocWidth, doc)
 	}
 	over := overviewIn(ui.Style{Width: 61})
-	want = "  destroy [box]             delete the Hetzner, AWS,\n" +
-		"                            DigitalOcean or Google Cloud\n" +
-		"                            server keelbox created\n"
+	want = "  destroy [box]             delete the cloud server or the\n" +
+		"                            VM keelbox created, with its\n" +
+		"                            disk\n"
 	if !strings.Contains(over, want) {
 		t.Errorf("a summary does not hang under itself at 60 columns:\n%s", over)
 	}

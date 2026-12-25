@@ -46,7 +46,7 @@ type statusAllRow struct {
 	// Reach is ok, stale (reached, but the snapshot is over 10 minutes
 	// old), parked (keelbox park deleted its server and keeps its disk),
 	// destroyed (keelbox destroy deleted its server and the config is
-	// kept), unreachable or error.
+	// kept), stopped (its VM on this Mac is off), unreachable or error.
 	Reach string `json:"reach"`
 	Error string `json:"error,omitempty"`
 	// Parked is when a parked box was parked.
@@ -61,6 +61,7 @@ const (
 	reachStale       = "stale"
 	reachParked      = "parked"
 	reachDestroyed   = "destroyed"
+	reachStopped     = "stopped"
 	reachUnreachable = "unreachable"
 	reachError       = "error"
 )
@@ -125,12 +126,18 @@ func statusAllRows(ctx context.Context, boxes []string, now time.Time) []statusA
 	return rows
 }
 
+// off reports a box that is as its owner left it: parked, destroyed, or
+// with its VM stopped.
+func (r statusAllRow) off() bool {
+	return r.Reach == reachParked || r.Reach == reachDestroyed || r.Reach == reachStopped
+}
+
 // statusAllExit is 0 when every box was reached, its snapshot is fresh and
 // its last doctor found no failure. A parked box, or one whose server was
 // destroyed, is as its owner left it.
 func statusAllExit(rows []statusAllRow) int {
 	for _, r := range rows {
-		if r.Reach == reachParked || r.Reach == reachDestroyed {
+		if r.off() {
 			continue
 		}
 		if r.Reach != reachOK || (r.Status != nil && r.Status.Doctor != nil && r.Status.Doctor.Failures > 0) {
@@ -141,7 +148,7 @@ func statusAllExit(rows []statusAllRow) int {
 }
 
 func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
-	cfg, err := config.Load(boxConfigPath(box))
+	cfg, err := loadConfig(boxConfigPath(box))
 	if err != nil {
 		return statusAllRow{Reach: reachError, Error: "the config does not load: keelbox plan " + box}
 	}
@@ -157,8 +164,14 @@ func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
 		return parkedRow(box, m.Since)
 	}
 	// Nor has one whose server keelbox destroy deleted.
-	if m, ok := loadDestroyedMark(box); ok && isCloud(cfg.Target.Provider) {
+	if m, ok := loadDestroyedMark(box); ok && makesMachine(cfg.Target.Provider) {
 		return statusAllRow{Reach: reachDestroyed, Destroyed: &m.At, Error: destroyedStatus(box, m.At)}
+	}
+	if err := vmDown(ctx, cfg, box); err != nil {
+		if errors.As(err, &vmStopped{}) {
+			return statusAllRow{Reach: reachStopped, Error: err.Error()}
+		}
+		return statusAllRow{Reach: reachUnreachable, Error: err.Error()}
 	}
 	public, err := statusAllPublic(ctx, cfg)
 	if err != nil {
@@ -171,7 +184,7 @@ func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
 	if t, ok := tailnetAddr(cfg); ok && cfg.Tailscale() && t != public {
 		s := sshTarget(cfg, t, options{}, io.Discard, io.Discard)
 		if public.host != "" {
-			_ = s.CopyPins(public.host, public.port)
+			_ = s.CopyPinsFrom(pinnedAs(cfg, public))
 		}
 		if (s.IsKnown() || public.host == "") && dialable(ctx, t, 3*time.Second) == nil {
 			a = t
@@ -201,8 +214,8 @@ func fetchStatusAllRow(ctx context.Context, box string) statusAllRow {
 // the address keelbox up recorded, or for a cloud box the
 // provider's, with a credential that needs no prompt.
 func statusAllPublic(ctx context.Context, cfg *config.Config) (addr, error) {
-	if cfg.Target.SSH.Host != "" {
-		return addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, nil
+	if a := publicAddr(cfg, ""); a.host != "" {
+		return a, nil
 	}
 	if st, ok := loadUpState(cfg); ok && st.Address != "" {
 		return addr{st.Address, cfg.Target.SSH.Port}, nil
@@ -312,6 +325,7 @@ func unreachable(ctx context.Context, err error, box string) string {
 var reachWord = map[string]string{
 	reachParked:      stateParked,
 	reachDestroyed:   stateDestroyed,
+	reachStopped:     stateStopped,
 	reachUnreachable: stateUnreachable,
 	reachError:       "no status",
 }
@@ -328,12 +342,11 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 	var notes [][2]string
 	for _, r := range rows {
 		counts[r.Reach]++
-		if r.Status == nil || r.Reach == reachParked || r.Reach == reachDestroyed {
+		if r.Status == nil || r.off() {
 			word := reachWord[r.Reach]
-			switch r.Reach {
-			case reachParked, reachDestroyed:
+			if r.off() {
 				word = st.Dim(word)
-			default:
+			} else {
 				word = st.Bad(word)
 			}
 			table = append(table, []string{st.Bold(plain.Line(r.Box)), word, "-", "-", "-", "-", "-", "-", "-"})
@@ -378,7 +391,7 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 		fmt.Fprint(out, statusAllStacked(st, header, table))
 	}
 	var parts []string
-	for _, k := range []string{reachOK, reachStale, reachParked, reachDestroyed, reachUnreachable, reachError} {
+	for _, k := range []string{reachOK, reachStale, reachParked, reachDestroyed, reachStopped, reachUnreachable, reachError} {
 		if counts[k] > 0 {
 			word := k
 			if w, ok := reachWord[k]; ok {

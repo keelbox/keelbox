@@ -24,11 +24,7 @@ const signOutTimeout = 30 * time.Second
 var signOutTailscale = func(ctx context.Context, cfg *config.Config, ip string, o options) error {
 	ctx, cancel := context.WithTimeout(ctx, signOutTimeout)
 	defer cancel()
-	public := addr{ip, cfg.Target.SSH.Port}
-	if name := cfg.Target.SSH.Host; name != "" {
-		public = addr{name, cfg.Target.SSH.Port}
-	}
-	s := sshTarget(cfg, reach(ctx, cfg, public, io.Discard), o, io.Discard, io.Discard)
+	s := sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ip), io.Discard), o, io.Discard, io.Discard)
 	s.ConfirmKeys = nil // a box about to be deleted gets no new host key trusted
 	if o.sshUser != "" {
 		s.User = o.sshUser

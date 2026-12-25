@@ -446,7 +446,7 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 			st = "connected"
 		}
 		row("tailnet", st)
-		ssh := "open (LAN and internet)"
+		ssh := modules.PublicSSHOpen(e.X)
 		switch {
 		case modules.PublicSSHClosed(e) && e.Cfg.PublicSSHMode() == config.PublicSSHLAN:
 			ssh = "closed to the internet: tailnet and LAN only"

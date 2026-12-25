@@ -5,9 +5,10 @@
 #   exact     mise, node, pnpm, tmux plugins: apply converges to these.
 #   series    docker: apply installs the newest package in this major series.
 #   exact     caddy, restic: release binaries checked against these checksums.
+#   exact     lima, ubuntu_image: fetched on a Mac that runs a box in a VM.
 manifest: 1
 channel: stable
-release: "2026.12.2"
+release: "2026.12.3"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -59,3 +60,21 @@ restic:
   sha256:
     amd64: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
     arm64: 1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
+
+# Boxes in a VM on an Apple silicon Mac (docs/adr/0112-ubuntu-vm-on-a-mac.md).
+# keelbox fetches both on the Mac and checks them there. Lima's checksum is
+# from the release's SHA256SUMS, whose GPG signature was verified against
+# C020EA876CE4E06C7AB95AEF49524C6F9F638F1A (Akihiro Suda).
+lima:
+  version: 2.3.1
+  sha256:
+    arm64: 79d2b6c357cfd1c4a93ead440d7f545c5b5e159d1c2090c4a2b418cfa4198bc1
+
+# version is the image's serial. From its SHA256SUMS, whose GPG signature was verified against
+# Ubuntu's image key D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81.
+ubuntu_image:
+  ubuntu: "24.04"
+  codename: noble
+  version: "20261213"
+  sha256:
+    arm64: ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7

@@ -19,8 +19,14 @@ import (
 const nodeIndex = "https://nodejs.org/dist/index.json"
 const coolingOff = 72 * time.Hour
 
+// imagePin is the Ubuntu cloud image, which is no GitHub release: its
+// versions are the dated directories of a listing.
+const imagePin = "ubuntu_image"
+
 var (
 	version  = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
+	serial   = regexp.MustCompile(`^20[0-9]{6}(\.[0-9]{1,3})?$`)
+	imageDir = regexp.MustCompile(`href="release-([0-9.]+)/"`)
 	commit   = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	repoPage = regexp.MustCompile(`^https://api[.]github[.]com/repositories/[0-9]+/([a-z-]+)$`)
 	nextLink = regexp.MustCompile(`<([^>]+)>; rel="next"`)
@@ -176,7 +182,30 @@ func (p *pin) hold(v string, date time.Time) {
 
 func (p pin) suitable(v string) bool {
 	major, _, _ := strings.Cut(p.Current, ".")
-	return p.Name == "mise" || strings.HasPrefix(v, major+".")
+	return p.Name == "mise" || p.Name == imagePin || strings.HasPrefix(v, major+".")
+}
+
+func (p pin) images() string {
+	return "https://cloud-images.ubuntu.com/releases/" + p.image.Codename + "/"
+}
+
+// images calls visit for each dated image of the pin's Ubuntu release.
+func (c checker) images(p *pin, visit func(release) bool) error {
+	page, _, err := c.get(p.images())
+	if err != nil {
+		return err
+	}
+	for _, m := range imageDir.FindAllStringSubmatch(string(page), -1) {
+		if !serial.MatchString(m[1]) {
+			return errors.New("unexpected image " + m[1] + " at " + p.images())
+		}
+		date, err := time.Parse("20060102", m[1][:8])
+		if err != nil {
+			return err
+		}
+		visit(release{Tag: m[1], Published: date})
+	}
+	return nil
 }
 
 func (c checker) discover(p *pin) error {
@@ -190,7 +219,8 @@ func (c checker) discover(p *pin) error {
 	}
 	var missed []release
 	found := false
-	err := pages(c, url, func(r release) bool {
+	valid := version
+	visit := func(r release) bool {
 		if p.Name == "node" {
 			codename, _ := r.LTS.(string)
 			if codename == "" {
@@ -200,7 +230,7 @@ func (c checker) discover(p *pin) error {
 			r.Published, _ = time.Parse(time.DateOnly, r.Date)
 		}
 		v := strings.TrimPrefix(r.Tag, "v")
-		if r.Prerelease || r.Draft || !version.MatchString(v) {
+		if r.Prerelease || r.Draft || !valid.MatchString(v) {
 			return false
 		}
 		if v == p.Current {
@@ -213,7 +243,14 @@ func (c checker) discover(p *pin) error {
 		r.Tag = v
 		missed = append(missed, r)
 		return false
-	})
+	}
+	var err error
+	if p.Name == imagePin {
+		url, valid = p.images(), serial
+		err = c.images(p, visit)
+	} else {
+		err = pages(c, url, visit)
+	}
 	if err != nil {
 		return err
 	}

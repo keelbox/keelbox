@@ -8,6 +8,7 @@
 //	KEELBOX_E2E_TARGET=aws     go test -tags e2e -v -timeout 90m ./test/e2e/
 //	KEELBOX_E2E_TARGET=digitalocean go test -tags e2e -v -timeout 90m ./test/e2e/
 //	KEELBOX_E2E_TARGET=gcp     go test -tags e2e -v -timeout 90m ./test/e2e/
+//	KEELBOX_E2E_TARGET=mac-vm  go test -tags e2e -run TestMacVM -v -timeout 90m ./test/e2e/
 //
 // aws: needs the AWS CLI on PATH, signed in (KEELBOX_E2E_AWS_PROFILE names a
 // profile, KEELBOX_E2E_AWS_REGION a region, default eu-central-1). Creates

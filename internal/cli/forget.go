@@ -16,7 +16,7 @@ import (
 
 // cmdForget is keelbox forget BOX: this machine stops managing the box. It
 // removes the box from the registry with what keelbox keeps beside it (up's
-// progress, the lock, the tailnet record, a saved cloud-config, the parked
+// progress, the tailnet record, a saved cloud-config, the parked
 // and destroyed notes) and the box's pinned host keys. The machine itself
 // is not touched.
 //
@@ -38,14 +38,29 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 		}
 		return 2
 	}
+	// The config's file can have another name than the box: keelbox notes
+	// everything else under the box's own.
+	name := box
 	var cfg *config.Config
 	if isRegistered(box) {
-		c, err := config.Load(boxConfigPath(box))
+		c, err := loadConfig(boxConfigPath(box))
 		if err != nil {
 			failf(stderr, "%v\nForget it anyway: rm %s\n", err, boxConfigPath(box))
 			return 2
 		}
-		cfg = c
+		if c.Target.Provider == config.ProviderVM {
+			unlock, err := lockBox(c.Box, "keelbox forget "+box)
+			if err != nil {
+				fail(stderr, err)
+				return 1
+			}
+			defer unlock()
+		}
+		if _, err := vmOf(c); err != nil {
+			fail(stderr, err) // whether a VM needs the config is not known
+			return 1
+		}
+		cfg, name = c, c.Box
 	}
 	plan := forgetPlanFor(box, cfg)
 	st := o.style
@@ -70,16 +85,30 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 		}
 	}
 	if cfg != nil {
+		if r, _ := vmOf(cfg); r != nil {
+			if err := os.Rename(boxConfigPath(box), vmConfig(name)); err != nil {
+				fail(stderr, err)
+				return 1
+			}
+		}
 		st, _ := loadUpState(cfg)
 		forgetBox(cfg, st.Address)
 	}
-	for _, f := range []string{boxConfigPath(box), appliedNotePath(box), upStatePath(box), cloudConfigPath(box), parkMarkPath(box), destroyedMarkPath(box), requestsNotePath(box), filepath.Join(boxesDir(), box+".lock")} {
+	files := []string{boxConfigPath(box)}
+	for _, n := range []string{box, name} {
+		files = append(files, appliedNotePath(n), upStatePath(n), cloudConfigPath(n), parkMarkPath(n), destroyedMarkPath(n), requestsNotePath(n))
+		// A forgotten VM stays. Keep using the same lock file to recover it.
+		if cfg == nil || cfg.Target.Provider != config.ProviderVM {
+			files = append(files, filepath.Join(boxesDir(), n+".lock"))
+		}
+	}
+	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			fail(stderr, err)
 			return 1
 		}
 	}
-	if lastBox() == box {
+	if last := lastBox(); last == box || last == name {
 		_ = os.Remove(lastBoxPath()) // a later box of the same name is not the one last used
 	}
 	after := plan.after
@@ -153,17 +182,23 @@ func forgetPlanFor(box string, cfg *config.Config) forgetPlan {
 		server:    "not touched: it stays set up as it is",
 		after:     "The machine is not touched.",
 	}
+	if r, _ := vmOf(cfg); r != nil {
+		plan.serverKey = "the VM"
+		plan.server = "stays on this Mac with its disk. keelbox up " + cfg.Box + " takes it up again as it is. To delete it instead: keelbox destroy " + box
+		plan.after = "Its VM and disk stay on this Mac; to take it up again: keelbox up " + cfg.Box + "."
+		return plan
+	}
 	left, cloud := cloudLeft[cfg.Target.Provider]
 	if !cloud {
 		return plan
 	}
 	plan.serverKey = "the server"
-	if m, ok := loadDestroyedMark(box); ok {
+	if m, ok := loadDestroyedMark(cfg.Box); ok {
 		plan.server = "none: keelbox destroy deleted it on " + day(m.At)
 		plan.after = "keelbox destroy deleted its server on " + day(m.At) + "."
 		return plan
 	}
-	if m, ok := loadParkMark(box); ok {
+	if m, ok := loadParkMark(cfg.Box); ok {
 		plan.stays = "The snapshot of its disk (" + box + " has been parked since " + day(m.Since) + ") stays in the cloud and is billed until it is deleted"
 		plan.console = left[1]
 		plan.after = "The snapshot of its disk stays in the cloud and is billed until it is deleted in " + left[1] + ": keelbox no longer manages it."

@@ -45,7 +45,7 @@ func localUnsupported(box string) error {
 		name = "macOS"
 	}
 	up := strings.TrimSpace("keelbox up " + box)
-	return fmt.Errorf("this machine runs %s, and keelbox sets up Ubuntu, so it cannot be the box. From here, set up an Ubuntu server or VM you reach over SSH: %s --provider ssh; or a new cloud server: %s --provider hetzner (or aws, digitalocean or gcp); or, on the Ubuntu machine itself: curl -fsSL https://get.keelbox.dev | sh -s -- up", name, up, up)
+	return fmt.Errorf("this machine runs %s, and keelbox sets up Ubuntu, so it cannot be the box. From here, set up an Ubuntu VM on an Apple silicon Mac: %s --provider vm; or a server you reach over SSH: %s --provider ssh; or a new cloud server: %s --provider hetzner (or aws, digitalocean or gcp); or, on the Ubuntu machine itself: curl -fsSL https://get.keelbox.dev | sh -s -- up", name, up, up, up)
 }
 
 // localLikely reports whether keelbox up was probably started on the box

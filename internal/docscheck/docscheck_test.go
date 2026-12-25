@@ -42,6 +42,7 @@ var userPages = []page{
 	{path: "guides/faq.md", title: "Common questions", words: 1250},
 	// Other ways to set up
 	{path: "guides/adopting-a-box.md", title: "A server you already have", words: 900},
+	{path: "guides/mac-vm.md", title: "A box in a VM on your Mac", words: 650},
 	{path: "guides/machine-in-use.md", title: "A machine already in use, at home or this one", words: 900},
 	{path: "guides/credentials.md", title: "Cloud sign-ins and permissions", words: 800},
 	{path: "guides/automation.md", title: "Without the wizard: flags, CI, config by hand", words: 600},
@@ -66,7 +67,7 @@ var userPages = []page{
 	{path: "security-model.md", title: "Security model: what keelbox enforces and what it does not stop", words: 1000, until: "In detail"},
 	// Reference: a ceiling, so that what the help text or the schema
 	// already says is not written out again beside it.
-	{path: "reference/cli.md", title: "Commands and flags", words: 4120},
+	{path: "reference/cli.md", title: "Commands and flags", words: 4180},
 	{path: "reference/config.md", title: "Config file", words: 4700},
 	{path: "reference/services.md", title: "Known services", words: 900},
 	{path: "reference/release.md", title: "Releases and the release manifest", words: 1400},

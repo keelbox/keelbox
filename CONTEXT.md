@@ -9,7 +9,7 @@
 - **keelbox up**: the guided, resumable setup; its progress per box is in `boxes/<box>.up.json` (ADR 0025), its answers before the config exists in `up-draft.json` (ADR 0035).
 - **Credential store**: the macOS Keychain or a Secret Service, holding the Hetzner API token on the laptop; a mode 600 file where neither exists (ADR 0026).
 - **Cloud-config snippet**: what `keelbox up` prints for a server the user creates in any provider's console (ADR 0028).
-- **Target / provider**: where the box runs and how keelbox reaches it: `local` (on the box), `ssh` (copy keelbox over, run there), `hetzner` (create the server via the Hetzner API, then ssh), `aws`, `digitalocean`, `gcp` (create the server through the cloud's own CLI, signed in on the laptop, then ssh).
+- **Target / provider**: where the box runs and how keelbox reaches it: `local` (on the box), `ssh` (copy keelbox over, run there), `hetzner` (create the server via the Hetzner API, then ssh), `aws`, `digitalocean`, `gcp` (create the server through the cloud's own CLI, signed in on the laptop, then ssh), `vm` (create an Ubuntu VM on this Mac through Lima, then ssh; ADR 0112).
 - **Module**: a unit of box configuration (host, access, runtime, sessions, primer, logbook, previews, backup, notify, doctor, watch, permissions, agent-policy, agents, applied in that order): ordered steps plus verify checks.
 - **Step**: one idempotent check + apply pair.
 - **Plan / apply / doctor**: check only / converge / verify the running box.
@@ -20,6 +20,7 @@
 - **Agent user**: runs agents, its own rootless Docker and projects. No sudo by default, never in the `docker` group; its connections to the box's own SSH port are refused.
 - **Agent permissions**: `users.agent.permissions`, how much the agent user may change the box itself: `manual` (it asks, the owner approves), `auto` (the default: Ubuntu packages through the install service) or `full` (sudo). A **package request** is what `keelbox install` writes; the **install service** is the root unit that reads it as the agent, checks it against the **deny-list** and apt, and installs it or keeps it for `keelbox approve` (ADR 0074).
 - **Parked box**: a cloud box whose server `keelbox park` deleted after saving its disk as a snapshot, to stop the server's bill while the box is not needed. The snapshot's labels in the cloud are what makes it parked; `keelbox resume` creates the server again from it (ADR 0071).
+- **Stopped box**: a box in a VM on a Mac whose VM is off. Only `keelbox start`, `up` and `create` start one (ADR 0112).
 - **Cloud default user**: the image's account (`ubuntu`), locked once the admin is proven.
 - **Soft step / deferred step**: a step whose failure does not stop apply (agent CLI installs) / that waits for a later apply (locking the account keelbox is running as).
 - **Security model**: `docs/security-model.md`, what the box defends against and what it does not. Docs and the primer never claim more.

@@ -333,13 +333,19 @@ func isCloud(provider string) bool {
 	return ok
 }
 
+// makesMachine reports whether keelbox creates and deletes the provider's
+// machines: a cloud's servers, or VMs on this Mac.
+func makesMachine(provider string) bool {
+	return isCloud(provider) || provider == config.ProviderVM
+}
+
 // bootstrapUser is the account a cloud's new server logs in as, or "" when
 // it boots with the admin account itself.
 func bootstrapUser(provider string) string {
 	switch provider {
 	case config.ProviderAWS:
 		return aws.BootstrapUser
-	case config.ProviderDigitalOcean, config.ProviderGCP:
+	case config.ProviderDigitalOcean, config.ProviderGCP, config.ProviderVM:
 		return ""
 	}
 	return "root"
@@ -511,6 +517,9 @@ func declined(stdout io.Writer, typed, want string) int {
 // host keys for its addresses and its tailnet record.
 func forgetBox(cfg *config.Config, ip string) {
 	kh := knownHosts(cfg)
+	if r, _ := vmOf(cfg); r != nil {
+		provider.ForgetHost(kh, r.Alias())
+	}
 	if ip != "" {
 		provider.ForgetHost(kh, ip)
 	}

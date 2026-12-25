@@ -324,7 +324,7 @@ func TestInitWritesTheProvidersTarget(t *testing.T) {
 			t.Errorf("%s: no next command in %q", p, out)
 		}
 	}
-	if code, _, errs := run("init", filepath.Join(dir, "x.yaml"), "--provider", "azure"); code != 2 || !strings.Contains(errs, "local, ssh, hetzner, aws, digitalocean or gcp") {
+	if code, _, errs := run("init", filepath.Join(dir, "x.yaml"), "--provider", "azure"); code != 2 || !strings.Contains(errs, "local, ssh, hetzner, aws, digitalocean, gcp or vm") {
 		t.Errorf("unknown provider: %d %s", code, errs)
 	}
 }

@@ -23,6 +23,8 @@ import (
 const (
 	PublicSSHStatusPath = "/var/lib/keelbox/public-ssh.json"
 	sshdTailnetOnly     = "/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf"
+	// sshdVM is there in a VM on the owner's Mac, whose start writes it.
+	sshdVM = "/etc/ssh/sshd_config.d/50-keelbox-vm.conf"
 )
 
 // sshdTailnetOnlyConfig refuses every login unless the connection arrived at
@@ -187,6 +189,9 @@ func parseSSHConnection(s string) (client, server string, ok bool) {
 // planPublicSSH decides, from the config, the tailnet, the recorded proof
 // and the session this run came over, whether public SSH is closed.
 func planPublicSSH(ctx context.Context, e *engine.Env) sshPlan {
+	if inVM(e.X) {
+		return sshPlan{reason: "nothing outside that Mac but the tailnet leads to a VM's sshd"}
+	}
 	mode := e.Cfg.PublicSSHMode()
 	if mode == config.PublicSSHOpen {
 		return sshPlan{reason: "host.firewall.public_ssh is open"}
@@ -341,6 +346,22 @@ func PublicSSHClosed(e *engine.Env) bool {
 	return ok && st.State == "closed"
 }
 
+// inVM reports whether the box is a VM on its owner's Mac. Outside the
+// tailnet, only a port of the Mac's own loopback leads to its sshd, so there
+// is no public SSH to close.
+func inVM(x system.FS) bool {
+	fi, err := x.Stat(sshdVM)
+	return err == nil && fi.Exists
+}
+
+// PublicSSHOpen says who reaches sshd while public SSH is open.
+func PublicSSHOpen(x system.FS) string {
+	if inVM(x) {
+		return "open (to the Mac it runs on)"
+	}
+	return "open (LAN and internet)"
+}
+
 // verifyPublicSSH reports the state, and when closed checks UFW and sshd
 // enforce it.
 func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
@@ -350,8 +371,8 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 		switch {
 		case p.deferred != "":
 			return []engine.Finding{fail("host", "public-ssh", "open: "+p.deferred)}
-		case mode == config.PublicSSHOpen || !e.Cfg.Tailscale():
-			return []engine.Finding{ok("host", "public-ssh", "open (LAN and internet): "+p.reason)}
+		case mode == config.PublicSSHOpen || !e.Cfg.Tailscale() || inVM(e.X):
+			return []engine.Finding{ok("host", "public-ssh", PublicSSHOpen(e.X)+": "+p.reason)}
 		}
 		return []engine.Finding{warn("host", "public-ssh", "open: "+p.reason)}
 	}

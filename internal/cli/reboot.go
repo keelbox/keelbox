@@ -91,7 +91,11 @@ func cmdReboot(ctx context.Context, cfg *config.Config, o options, path, provide
 		if ctx.Err() != nil {
 			return exitInterrupted
 		}
-		failf(stderr, "%s has not come back after %s. It may still be starting: keelbox status %s; if it does not answer, look at its console in the cloud's dashboard (%s/guides/troubleshooting)", cfg.Box, rebootWait, ref, docsURL)
+		console := "look at its console in the cloud's dashboard"
+		if provider == config.ProviderVM {
+			console = "turn its VM off and on: keelbox stop " + ref + ", then keelbox start " + ref
+		}
+		failf(stderr, "%s has not come back after %s. It may still be starting: keelbox status %s; if it does not answer, %s (%s/guides/troubleshooting)", cfg.Box, rebootWait, ref, console, docsURL)
 		return 1
 	}
 	if cfg.TmuxRecovery() {

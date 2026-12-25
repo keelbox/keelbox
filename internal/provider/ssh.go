@@ -73,6 +73,12 @@ type SSH struct {
 	User         string
 	IdentityFile string
 	KnownHosts   string
+	// HostKeyAlias is the name the host keys are pinned under when the
+	// address does not tell machines apart: VMs on this computer share
+	// 127.0.0.1, and a port can pass from one to another. The keys are
+	// pinned by whoever made the machine; none is ever taken from the
+	// connection, and the user's ssh config cannot send it elsewhere.
+	HostKeyAlias string
 	HostKey      string // expected SHA256 fingerprint for a host not yet pinned
 	Binary       string // keelbox binary to upload; default: this executable
 	Stdout       io.Writer
@@ -103,6 +109,9 @@ type SSH struct {
 	// on the box and read back afterwards, so nothing typed passes through
 	// keelbox.
 	AskSudo bool
+	// Shielded keeps the terminal's Ctrl-C from the ssh of Output, for a
+	// command whose outcome keelbox has to know.
+	Shielded bool
 	// Outside are the box's other known addresses besides Host: where it
 	// is reached outside the tailnet, from the config or the cloud's API,
 	// when Host is its tailnet address. The box is told them with Host
@@ -144,6 +153,12 @@ func (s *SSH) baseOpts() []string {
 		// One TCP connection for the whole run.
 		opts = append(opts, "-o", "ControlMaster=auto", "-o", "ControlPath="+s.controlDir+"/%C", "-o", "ControlPersist=60")
 	}
+	if s.HostKeyAlias != "" {
+		// The address is one that several machines share, so nothing the
+		// user's ssh config says about it is meant for this one.
+		opts = append(opts, "-o", "HostKeyAlias="+s.HostKeyAlias, "-o", "HostName="+s.Host, "-o", "ProxyJump=none", "-o", "ProxyCommand=none",
+			"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes")
+	}
 	if s.IdentityFile != "" {
 		opts = append(opts, "-i", config.ExpandHome(s.IdentityFile), "-o", "IdentitiesOnly=yes")
 	}
@@ -178,6 +193,9 @@ func (s *SSH) Output(ctx context.Context, remote string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ssh", s.sshArgs(remote)...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	if s.Shielded {
+		cmd.SysProcAttr = followAttr()
+	}
 	if err := cmd.Run(); err != nil {
 		if e := strings.TrimSpace(errb.String()); e != "" {
 			return out.String(), fmt.Errorf("ssh %s: %w: %s", s.dest(), err, e)

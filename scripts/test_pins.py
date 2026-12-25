@@ -76,13 +76,17 @@ class Publisher(unittest.TestCase):
         self.pins = {}
         for name, repo in {"node": None, "pnpm": "pnpm/pnpm", "mise": "jdx/mise",
                            "restic": "restic/restic", "caddy": "caddyserver/caddy",
+                           "lima": "lima-vm/lima", "ubuntu_image": None,
                            "tmux.resurrect": "tmux-plugins/tmux-resurrect",
                            "tmux.continuum": "tmux-plugins/tmux-continuum"}.items():
             key = name.replace("tmux.", "  ")
-            if name in ("caddy", "mise", "restic"):
+            if name in ("caddy", "mise", "restic", "lima"):
                 key += ":\n  version"
-            value = self.base.split("\n" + key + ": ")[1].splitlines()[0]
+            if name == "ubuntu_image":
+                key += ':\n  ubuntu: "24.04"\n  codename: noble\n  version'
+            value = self.base.split("\n" + key + ": ")[1].splitlines()[0].strip('"')
             source = (f"https://github.com/{repo}/security/advisories" if repo
+                      else "https://cloud-images.ubuntu.com/releases/noble/" if name == "ubuntu_image"
                       else "https://nodejs.org/dist/index.json")
             self.pins[name] = dict(pin=name, current=value, newest=value, written=False,
                                    security="no", age_days=None, source=source)
@@ -170,14 +174,14 @@ class Publisher(unittest.TestCase):
         row = self.pins["tmux.continuum"]
         row.update(written=True, newest="b"*40, age_days=4)
         self.data = self.data.replace(row["current"], row["newest"])
-        for name, size in (("caddy", 128), ("restic", 64), ("mise", 64)):
+        for name, size in (("caddy", 128), ("restic", 64), ("mise", 64), ("lima", 64), ("ubuntu_image", 64)):
             row = self.pins[name]
-            prefix, patch = row["current"].rsplit(".", 1)
-            row.update(written=True, newest=prefix+"."+str(int(patch)+1), age_days=3)
+            newest = re.sub(r"[0-9]+$", lambda m: str(int(m[0])+1), row["current"])
+            row.update(written=True, newest=newest, age_days=3)
             before, section = self.data.split("\n" + name + ":\n")
             section = section.replace(row["current"], row["newest"], 1)
             section = re.sub(r"(    (?:amd64|arm64): )[0-9a-f]+", lambda m: m[1]+"a"*size,
-                             section, count=2)
+                             section, count=1 if name in ("lima", "ubuntu_image") else 2)
             self.data = before + "\n" + name + ":\n" + section
         valid = self.data
         self.data = self.data.replace("a"*128, "a"*64, 1)

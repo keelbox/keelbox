@@ -19,12 +19,13 @@ Set up:
   agent-skill install|remove
       teach Claude Code and Codex on this computer to use keelbox
   init [path]               write a commented config to edit by hand
-  create [box]              create the Hetzner, AWS, DigitalOcean or Google Cloud server, then apply
-  resize [box]              change the size of the box's cloud server, up or down
+  create [box]              create the box's cloud server or its VM on this Mac, then apply
+  resize [box]              change the size of the box's cloud server or VM
+  start [box]               start the box's VM on this Mac
+  stop [box]                shut the box's VM on this Mac down; its disk is kept
   park [box]                stop paying for the server while the box is not needed; the disk is kept
   resume [box]              bring a parked box back on a new server, from its snapshot
-  destroy [box]             delete the Hetzner, AWS, DigitalOcean or Google Cloud server keelbox
-                            created
+  destroy [box]             delete the cloud server or the VM keelbox created, with its disk
   forget <box>              stop managing a box from here; the machine is not touched
 
 Use:
@@ -74,12 +75,13 @@ Docs: https://keelbox.dev/docs
 ```
 <!-- keelbox help: end -->
 
-A flag the command does not take is an error, exit 2, and the message suggests the nearest flag. `--yes` and `--verbose` are accepted by every command.
+For an unsupported flag, keelbox suggests the nearest match and exits 2. Every command accepts `--yes` and `--verbose`.
 
 ## Conventions
 
-- With several boxes and none named, a command asks `Which box?`. Enter takes the box last used, else the first one set up. Without a terminal it lists the boxes and exits 2. A mistyped name gets a suggestion.
-- The config is checked before anything runs. Every problem is listed with its key path, and the command exits 2.
+- With several boxes and none named, keelbox asks `Which box?`. Enter picks the last used or first created. Without a terminal, keelbox lists them and exits 2. A mistyped name gets a suggestion.
+- Quote config paths with spaces, as in `keelbox start 'my box.yaml'`.
+- keelbox checks the config first. Errors list each problem and key path (exit 2).
 - The agent account on a box may run `expose`, `install`, `report`, `status`, `version`, `init` and `completion`. Any other command tells the agent who runs it.
 
 Where a command runs depends on `target.provider` in the box's [config](config.md#target):
@@ -88,6 +90,7 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 |---|---|
 | `local` | On this machine. A command that needs root runs itself again with `sudo`. |
 | `ssh` | On `target.ssh.host`. keelbox uploads itself and the config, and runs the same command there with `sudo -n`. |
+| `vm` | In Ubuntu over SSH. Only the host Mac manages the VM. |
 | `hetzner` | On the server named after the box, found through the Hetzner Cloud API, then as for `ssh`. |
 | `aws`, `digitalocean`, `gcp` | On the box's server, found with your AWS CLI, doctl or gcloud, then as for `ssh`. The command checks that CLI's sign-in first. |
 
@@ -125,9 +128,9 @@ Examples:
   keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key SHA256:... --yes
 
 Flags:
-  --provider WHERE          ssh (an existing server), local (this machine), hetzner, aws,
-                            digitalocean or gcp (a new server) or cloud-init (one you create from
-                            the printed cloud-config)
+  --provider WHERE          ssh (an existing server), local (this machine), vm (an Ubuntu VM on this
+                            Mac), hetzner, aws, digitalocean or gcp (a new server) or cloud-init
+                            (one you create from the printed cloud-config)
   --name NAME               the box name (or give it as the argument)
   --yes                     go ahead without asking
   --host ADDRESS            ssh, cloud-init: the server's address; without --provider, ssh
@@ -151,6 +154,10 @@ Flags:
                             instead of storing the token
   --hcloud-context NAME     hetzner: read the API token from this context of the hcloud CLI each
                             time; keelbox keeps no copy
+  --cpus N                  vm: its CPUs (default half the Mac's, 2 to 4)
+  --memory GB               vm: its memory (default a quarter of the Mac's, 4 to 8)
+  --disk GB                 vm: the most its disk grows to (default 64)
+  --autostart WHEN          vm: start it at login, or off (default)
   --ssh-key PATH            your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)
   --agents LIST             claude-code, codex, both comma-separated (default) or none
   --agent-permissions MODE  what the agent may change: auto (default; it installs Ubuntu packages
@@ -163,7 +170,7 @@ Flags:
   --git-name NAME           the name on the agent's git commits; with --git-email (asked on a
                             terminal, offering this computer's)
   --git-email ADDRESS       the email on the agent's git commits
-  --tailscale=false         no Tailscale: the box is reached over public SSH only
+  --tailscale=false         skip Tailscale (a VM is then reachable only from its Mac)
   --public-ssh MODE         when SSH closes: auto (outside the tailnet, the LAN included), lan (the
                             LAN keeps it; the default on a LAN), open or closed
   --lan-ports LIST          ssh, local: services found listening to keep open to the LAN: all, none,
@@ -182,7 +189,7 @@ The steps one by one: [your first box](../getting-started.md).
 
 - `up` writes the config to `~/.config/keelbox/boxes/<box>.yaml`. Until then the answers wait in `~/.config/keelbox/up-draft.json`, and the next `keelbox up` offers to carry on with them.
 - `keelbox up acme` continues at the first step not done. On a box that is set up it prints the closing screen again.
-- Flags for a box that already has a config are ignored with a warning: edit the config and run `keelbox apply acme`.
+- Setup flags leave an existing config alone. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
 - Until a cloud box's server is created, `--provider` moves the box to another cloud with your other answers kept, and on Hetzner `--location` and `--size` change where it is created. At a new price, `up` asks again, or without a terminal needs `--yes`. When the cloud refuses to create the server, `up` asks how to go on, or without a terminal prints these commands. After a create that fails for another reason, the server may exist, and these flags change nothing.
 - A second `up` on a box while one runs stops at once, and so does `keelbox create` on it: each names its own command to run once the other is done.
 - For Hetzner, `up` uploads your SSH public key to the project as `keelbox-<this computer's hostname>`, or reuses a project key with the same fingerprint.
@@ -231,8 +238,8 @@ Examples:
 
 Flags:
   --box NAME       the box name
-  --provider NAME  the target block to write: local (default), ssh, hetzner, aws, digitalocean or
-                   gcp
+  --provider NAME  the target block to write: local (default), ssh, hetzner, aws, digitalocean, gcp
+                   or vm
   --force          overwrite an existing file
 ```
 <!-- keelbox init --help: end -->
@@ -253,7 +260,7 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads files on this computer only. The address shown is the box's tailnet address once keelbox has reached it there, else the public one.
+`ls` reads local files and checks each local VM's SSH port on the Mac. It shows the last known tailnet address, otherwise the public address or `this Mac`.
 
 | Status | Means | Command |
 |---|---|---|
@@ -266,6 +273,8 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
+| `VM stopped` | The disk is present but the Mac's SSH port does not answer. | `keelbox start acme` |
+| `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
 | `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
@@ -393,7 +402,7 @@ Flags:
 | `ok` | Reached, and the snapshot is under 10 minutes old. |
 | `stale (HH:MM)` | The snapshot is older: the box's watch run has stopped. |
 | `unreachable` | ssh did not reach the box. The reason is under the table. |
-| `parked`, `server destroyed` | As in [ls](#ls). Neither makes the exit code 1. |
+| `parked`, `server destroyed`, `VM stopped` | As in [ls](#ls). All allow exit 0. A stopped VM has `"reach":"stopped"` in JSON. |
 | `no status` | The box gave no snapshot. The reason is under the table. |
 
 `--all` exits 0 when no box is stale, unreachable or without status, and no box's last scheduled doctor found a failure. `--all --json` prints an array of `{box, reach, error, parked, destroyed, status}`.
@@ -402,7 +411,7 @@ Flags:
 
 <!-- keelbox create --help: begin -->
 ```text
-keelbox create [box]: create the Hetzner, AWS, DigitalOcean or Google Cloud server, then apply.
+keelbox create [box]: create the box's cloud server or its VM on this Mac, then apply.
 
 Examples:
   keelbox create acme
@@ -421,19 +430,25 @@ Flags:
 
 <!-- keelbox resize --help: begin -->
 ```text
-keelbox resize [box]: change the size of the box's cloud server, up or down.
+keelbox resize [box]: change the size of the box's cloud server or VM.
 Lists the sizes the server can change to, with estimated prices where the cloud gives them,
 and asks. The box restarts, so running sessions stop; everything on its disk stays, then
 keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a
 box can only grow: the instance is replaced by a larger one and cannot shrink again.
+On this Mac, a running VM restarts and a stopped VM stays off. Its disk can only grow.
+Use --cpus, --memory or --disk for a VM. Resize updates the config without running apply.
 
 Examples:
-  keelbox resize acme                     list the sizes with prices, then ask
-  keelbox resize acme --size cpx32 --yes  without a terminal
+  keelbox resize acme                           list the sizes with prices, then ask
+  keelbox resize acme --size cpx32 --yes        without a terminal
+  keelbox resize devbox --memory 12 --disk 100  a VM on this Mac
 
 Flags:
   --size SIZE    the size to change to, as the cloud names it: the server type, bundle, Droplet size
                  or machine type
+  --cpus N       a VM's CPUs
+  --memory GB    a VM's memory
+  --disk GB      the most a VM's disk grows to
   --yes          restart the box without asking
   --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
                  same release, downloaded and verified)
@@ -441,13 +456,42 @@ Flags:
 ```
 <!-- keelbox resize --help: end -->
 
-- A `--size` not in the list is refused, exit 2, with the sizes that are.
-- Without a terminal, resize exits 2 without `--size` (after printing the list) or without `--yes`.
-- The size key in the config is rewritten in place, comments kept; in a config keelbox cannot edit that way, the line to set is printed.
+- For cloud servers, an unlisted `--size` prints the list and exits 2.
+- Without a terminal, cloud resize needs `--size` and `--yes` or exits 2. A VM needs `--yes` only to restart.
+- keelbox updates the config in place, keeping comments, or prints the lines to set.
 - On AWS the box needs `/etc/cloud/cloud.cfg.d/99-keelbox.cfg`. Without it resize stops before any change, exit 1; `keelbox apply acme` puts it there.
 - On AWS, if both the new plan and the old one fail, the box is left parked: `keelbox resume acme`.
 
 What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#resize).
+
+### start
+
+<!-- keelbox start --help: begin -->
+```text
+keelbox start [box]: start the box's VM on this Mac.
+Also puts target.vm.autostart in force. The tmux sessions saved at the stop come back.
+
+Examples:
+  keelbox start devbox
+```
+<!-- keelbox start --help: end -->
+
+### stop
+
+<!-- keelbox stop --help: begin -->
+```text
+keelbox stop [box]: shut the box's VM on this Mac down; its disk is kept.
+
+Examples:
+  keelbox stop devbox  asks first
+
+Flags:
+  --yes  stop it without asking
+```
+<!-- keelbox stop --help: end -->
+
+- Use `start` or `up` to boot a stopped VM. Stopping it again succeeds.
+- `start` and `stop` exit 1 for a VM on another Mac and 2 for other providers.
 
 ### park
 
@@ -507,7 +551,7 @@ The new address and the tailnet: [resume](../guides/resize-park-resume.md#resume
 
 <!-- keelbox destroy --help: begin -->
 ```text
-keelbox destroy [box]: delete the Hetzner, AWS, DigitalOcean or Google Cloud server keelbox created.
+keelbox destroy [box]: delete the cloud server or the VM keelbox created, with its disk.
 First reads the agent's projects on the box. Where one is not a git repository, has
 uncommitted changes, commits not pushed or no remote, or the box does not answer,
 destroy lists what it found and asks, No by default; without a terminal it refuses.
@@ -549,7 +593,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. A VM stays too. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 
@@ -1119,9 +1163,12 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--impact` | `plan` | What apply would change on a machine in use. |
 | `--json` | `plan --impact`, `status`, `ls`, `sessions` | JSON output. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
+| `--cpus N` | `up`, `resize` | A VM's CPUs. |
+| `--memory GB` | `up`, `resize` | A VM's memory. |
+| `--disk GB` | `up`, `resize` | The most a VM's disk grows to. |
 | `--provider NAME` | `up`, `init` | `up`: where the box runs. `init`: the `target` block to write. |
 | `--force` | `init`, `login` | `init`: overwrite the file. `login`: sign in again. |
 | `--api` | `login`, `add` | With `claude-code` or `codex`: the sign-in for API billing. |
@@ -1146,26 +1193,28 @@ Every flag except those only `up` takes, which are in [its help](#up).
 
 ## Files on this computer
 
-All are under `~/.config/keelbox/`. Two hold a secret: `credentials/`, and a `.cloud-config` with its single-use host key. `keelbox forget` removes a box's files except `<box>.run.json`.
+Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima keys. `forget` keeps the run note, local VM, config beside it, lock and login job.
 
-| Path | What |
+| Path | Contents |
 |---|---|
-| `boxes/<box>.yaml` | The box's config, written by `up`. |
-| `up-draft.json` | `up`'s answers, until it writes the config. |
-| `boxes/<box>.up.json` | How far `up` got, the sign-ins left for later, and the answers until the cloud server exists. |
-| `boxes/<box>.cloud-config` | The cloud-config `up` printed. Deleted once keelbox has replaced its single-use host key. |
-| `boxes/<box>.run.json` | An apply this computer started on the box and has not seen end. |
-| `boxes/<box>.json` | The tailnet address keelbox last reached the box at. |
-| `boxes/<box>.parked.json` | A note that the box is parked: the date, its old address and the snapshot. The snapshot's labels in the cloud are the authority. |
-| `boxes/<box>.destroyed.json` | A note that `destroy` deleted the server. Removed when `up` or `create` makes the server again. |
-| `boxes/<box>.requests.json` | How many package requests waited when this computer last heard from the box. |
-| `boxes/<box>.applied.json` | The keelbox this computer last applied to the box with, and when. |
-| `last-box` | The box a command last used. |
-| `ssh_config` | From `ssh-config`; `~/.ssh/config` includes it after a yes. |
-| `known_hosts` | The host keys keelbox has pinned. |
-| `credentials/` | Hetzner tokens, one mode 600 file each, used only where there is no Keychain or Secret Service. |
+| `boxes/<box>.yaml` | Config from `up`. |
+| `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
+| `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
+| `up-draft.json` | Answers until `up` writes the config. |
+| `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
+| `boxes/<box>.cloud-config` | Cloud-config from `up`, deleted after its single-use host key is replaced. |
+| `boxes/<box>.run.json` | Apply with no recorded finish. |
+| `boxes/<box>.json` | Last working tailnet address. |
+| `boxes/<box>.parked.json` | Date, former address and snapshot. Cloud labels take precedence. |
+| `boxes/<box>.destroyed.json` | Deletion date, removed when the server is created again. |
+| `boxes/<box>.requests.json` | Last known count of pending package requests. |
+| `boxes/<box>.applied.json` | Last apply version and date. |
+| `last-box` | Last box used. |
+| `ssh_config` | Aliases for inclusion in `~/.ssh/config`. |
+| `known_hosts` | Pinned host keys. |
+| `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
-The [update check](../guides/upgrades.md#the-update-check) keeps its last result in `update-check.json` in the user cache directory: `~/.cache/keelbox/` on Linux, `~/Library/Caches/keelbox/` on macOS.
+The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Mac caches Ubuntu there too. Login jobs live in `~/Library/LaunchAgents/`.
 
 ## Environment
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/provider/vm"
 )
 
 // TestMain keeps every test off real boxes: destroy's Tailscale sign-out
@@ -15,6 +16,8 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeSudo(os.Args[1:]))
 	}
 	signOutTailscale = func(context.Context, *config.Config, string, options) error { return nil }
+	// The same choices on every machine: tests that want a Mac say so.
+	vmHost = func(context.Context) vm.Host { return vm.Host{OS: hostOS} }
 	// Tests run as a script would, also when an agent runs them.
 	_ = os.Unsetenv("CLAUDECODE")
 	for _, v := range []string{"KEELBOX_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {

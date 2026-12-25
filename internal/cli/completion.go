@@ -87,7 +87,7 @@ _keelbox() {
   esac
   case ${COMP_WORDS[COMP_CWORD-1]} in
     --ssh-key|--binary|--token-file|--target) COMPREPLY=($(compgen -f -- "$cur")); return ;;
-    --provider) COMPREPLY=($(compgen -W "ssh local hetzner aws digitalocean gcp cloud-init" -- "$cur")); return ;;
+    --provider) COMPREPLY=($(compgen -W "` + completeProviders + `" -- "$cur")); return ;;
     --agents) COMPREPLY=($(compgen -W "claude-code codex claude-code,codex none" -- "$cur")); return ;;
   esac
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
@@ -95,6 +95,9 @@ _keelbox() {
 complete -F _keelbox keelbox
 `
 }
+
+// completeProviders are the values of --provider, for the shells.
+const completeProviders = "ssh local vm hetzner aws digitalocean gcp cloud-init"
 
 func zshCompletion() string {
 	var cmds, cases strings.Builder
@@ -111,7 +114,7 @@ func zshCompletion() string {
 			spec := fmt.Sprintf("'%s[%s]", name, strings.ReplaceAll(help, "'", `'\''`))
 			switch {
 			case name == "--provider":
-				spec += ":where:(ssh local hetzner aws digitalocean gcp cloud-init)"
+				spec += ":where:(" + completeProviders + ")"
 			case name == "--agents":
 				spec += ":agents:(claude-code codex claude-code,codex none)"
 			case arg == "PATH":
@@ -189,7 +192,7 @@ complete -c keelbox -f
 			line := fmt.Sprintf("complete -c keelbox -n '%s' -l %s -d %s", cond, strings.TrimPrefix(name, "--"), fishQuote(f.help))
 			switch {
 			case name == "--provider":
-				line += " -x -a 'ssh local hetzner aws digitalocean gcp cloud-init'"
+				line += " -x -a '" + completeProviders + "'"
 			case name == "--agents":
 				line += " -x -a 'claude-code codex claude-code,codex none'"
 			case arg == "PATH":

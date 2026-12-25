@@ -34,7 +34,7 @@ func sshConfigInclude() string { return "Include " + sshQuote(sshConfigPath()) }
 // again, when it exists: those that create, move, park or remove a box, or
 // learn its tailnet address.
 var sshConfigRefreshes = map[string]bool{
-	"up": true, "create": true, "apply": true, "resume": true, "park": true, "resize": true, "destroy": true, "forget": true,
+	"up": true, "create": true, "apply": true, "resume": true, "park": true, "resize": true, "start": true, "destroy": true, "forget": true,
 }
 
 // sshQuote quotes a value for ssh_config when it has a space.
@@ -52,7 +52,7 @@ func sshConfigText() string {
 		"# move a box write it again, so changes made here do not last.\n" +
 		"# Each box is BOX.keelbox, as its agent account: ssh acme.keelbox\n")
 	for _, box := range registeredBoxes() {
-		cfg, err := config.Load(boxConfigPath(box))
+		cfg, err := loadConfig(boxConfigPath(box))
 		if err != nil {
 			fmt.Fprintf(&b, "\n# %s: its config does not load; keelbox doctor %s says why\n", box, box)
 			continue
@@ -65,6 +65,10 @@ func sshConfigText() string {
 			continue
 		}
 		a, ok := sshConfigAddr(cfg)
+		if !ok && cfg.Target.Provider == config.ProviderVM {
+			fmt.Fprintf(&b, "\n# %s%s: this computer has no VM of it: keelbox up %s\n", box, sshConfigAlias, box)
+			continue
+		}
 		if !ok {
 			fmt.Fprintf(&b, "\n# %s%s: its public address changes when it is resumed, and it is not on a tailnet; reach it with keelbox ssh %s\n", box, sshConfigAlias, box)
 			continue
@@ -81,6 +85,9 @@ func sshConfigText() string {
 		fmt.Fprintf(&b, "\nHost %s%s\n", box, sshConfigAlias)
 		fmt.Fprintf(&b, "  HostName %s\n  Port %d\n  User %s\n", a.host, firstPort(a.port), cfg.Users.Agent.Name)
 		fmt.Fprintf(&b, "  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  ForwardAgent no\n", sshQuote(knownHosts(cfg)))
+		if r, _ := vmOf(cfg); r != nil {
+			fmt.Fprintf(&b, "  HostKeyAlias %s\n  ProxyJump none\n  ControlPath none\n", r.Alias())
+		}
 		if f := cfg.Target.SSH.IdentityFile; f != "" {
 			fmt.Fprintf(&b, "  IdentityFile %s\n  IdentitiesOnly yes\n", sshQuote(config.ExpandHome(f)))
 		}
@@ -90,8 +97,12 @@ func sshConfigText() string {
 
 // sshConfigAddr is where the file sends ssh for a box, from what this
 // computer knows without asking anything: the tailnet address, which stays
-// the same when a box is parked and resumed, else the configured host.
+// the same when a box is parked and resumed, else the configured host. A
+// VM on this Mac is at its loopback port.
 func sshConfigAddr(cfg *config.Config) (addr, bool) {
+	if r, _ := vmOf(cfg); r != nil {
+		return publicAddr(cfg, ""), true
+	}
 	if cfg.Tailscale() {
 		if a, ok := tailnetAddr(cfg); ok {
 			return a, true

@@ -1,0 +1,178 @@
+package vm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Runner runs limactl.
+type Runner interface {
+	Run(ctx context.Context, limactl, home string, args ...string) (stdout []byte, err error)
+}
+
+// Exec is the Runner that runs the real limactl.
+type Exec struct{}
+
+// Run implements Runner. An interrupt reaches limactl as Ctrl-C would, so
+// that it can stop cleanly.
+func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, limactl, args...)
+	// A login item copies PATH from here, and Lima reads LIMA_* settings
+	// and proxies: none of the user's own reach it.
+	cmd.Env = []string{"LIMA_HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+	for _, k := range []string{"HOME", "USER", "LOGNAME", "TMPDIR"} {
+		if val, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+val)
+		}
+	}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 20 * time.Second
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("limactl %s: %w", args[0], context.Cause(ctx))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("limactl %s: %w%s", args[0], err, lastMessage(errOut.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// lastMessage is the last thing limactl logged (time="..." level=... msg="..."),
+// as the end of a sentence.
+func lastMessage(log string) string {
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	last := lines[len(lines)-1]
+	if _, msg, ok := strings.Cut(last, "msg="); ok {
+		last = strings.Trim(msg, `"`)
+	}
+	if last == "" {
+		return ""
+	}
+	return ": " + last
+}
+
+// lima runs limactl on keelbox's own Lima home, for at most limit.
+func (v *VMs) lima(ctx context.Context, limit time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %s", limit))
+	defer cancel()
+	return v.Run.Run(ctx, v.limactl(), v.home(), args...)
+}
+
+// State is a VM as Lima reports it.
+type State struct {
+	Running bool
+	Size    Size
+	Port    int
+}
+
+// instance is the part of limactl list --json that keelbox reads.
+type instance struct {
+	Name         string            `json:"name"`
+	Status       string            `json:"status"`
+	Dir          string            `json:"dir"`
+	CPUs         int               `json:"cpus"`
+	Memory       int64             `json:"memory"`
+	Disk         int64             `json:"disk"`
+	SSHLocalPort int               `json:"sshLocalPort"`
+	Param        map[string]string `json:"param"`
+}
+
+// ErrGone is a VM keelbox created that is no longer on this Mac.
+var ErrGone = errors.New("the VM is not on this Mac any more")
+
+// owned returns the VM a record names, after checking that it is the one
+// keelbox created for the box: its directory, name and the marks in its
+// config all match the record. Every change starts with it.
+func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
+	dir := v.instanceDir(r)
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return instance{}, fmt.Errorf("%w: %s is missing, and the box's disk was in it. If you moved it, put it back; to clear what is left and start again: keelbox destroy %s", ErrGone, dir, r.Box)
+	}
+	if err != nil {
+		return instance{}, err
+	}
+	if !fi.IsDir() {
+		return instance{}, fmt.Errorf("%s is not a directory, so keelbox leaves it alone. Put the VM of %s back there, or remove it and run the same command again", dir, r.Box)
+	}
+	if err := v.anyLima(ctx); err != nil {
+		return instance{}, err
+	}
+	// The marks are in the instance's lima.yaml. Lima does not list one
+	// without it.
+	var in instance
+	if _, err := os.Lstat(filepath.Join(dir, "lima.yaml")); !errors.Is(err, os.ErrNotExist) {
+		out, err := v.lima(ctx, 30*time.Second, "list", "--json", r.Instance())
+		if err != nil {
+			return instance{}, err
+		}
+		if err := json.Unmarshal(out, &in); err != nil {
+			return instance{}, fmt.Errorf("limactl list: unexpected answer for %s: %w", r.Instance(), err)
+		}
+	}
+	if in.Name != r.Instance() || !sameDir(in.Dir, dir) || !sameParams(in.Param, r.params()) {
+		wayOut := fmt.Sprintf("Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, r.Box)
+		if !r.Created {
+			wayOut = fmt.Sprintf("If it holds nothing you need: rm -rf '%s', then run the same command again", dir)
+		}
+		return instance{}, fmt.Errorf("%s does not carry the marks of the VM keelbox created for %s, so keelbox leaves it alone. %s", dir, r.Box, wayOut)
+	}
+	return in, nil
+}
+
+// CheckOwnership checks the VM's marks before commands that can also
+// operate on a broken VM. ErrGone means only local cleanup is possible.
+func (v *VMs) CheckOwnership(ctx context.Context, r *Record) error {
+	_, err := v.owned(ctx, r)
+	return err
+}
+
+// Inspect returns the state of the VM a record names, if it is keelbox's
+// and in a state to be used.
+func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
+	in, err := v.owned(ctx, r)
+	if err != nil {
+		return State{}, err
+	}
+	if in.Status != "Running" && in.Status != "Stopped" {
+		return State{}, fmt.Errorf("the VM of %s is in a state keelbox does not handle (Lima says %s). Stop what is left of it, then start it: %s && keelbox start %s", r.Box, in.Status, v.forceStop(r), r.Box)
+	}
+	return State{
+		Running: in.Status == "Running",
+		Size:    Size{CPUs: in.CPUs, MemoryGiB: int(in.Memory >> 30), DiskGiB: int(in.Disk >> 30)},
+		Port:    in.SSHLocalPort,
+	}, nil
+}
+
+// forceStop is the command that ends a VM which does not stop by itself,
+// as pulling a computer's plug would.
+func (v *VMs) forceStop(r *Record) string {
+	return fmt.Sprintf("LIMA_HOME='%s' '%s' stop --force %s", v.home(), v.limactl(), r.Instance())
+}
+
+func sameDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+func sameParams(got, want map[string]string) bool {
+	for k, val := range want {
+		if got[k] != val {
+			return false
+		}
+	}
+	return true
+}

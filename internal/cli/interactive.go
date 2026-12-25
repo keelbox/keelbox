@@ -42,9 +42,11 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 	switch cfg.Target.Provider {
 	case config.ProviderLocal:
 		return &shell{user: user}, nil
-	case config.ProviderSSH:
-		a := reach(ctx, cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, stderr)
-		return &shell{ssh: sshTarget(cfg, a, o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+	case config.ProviderSSH, config.ProviderVM:
+		if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
+			return nil, err
+		}
+		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
 		cl, err := openCloudKnown(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), boxRef(cfg, o.configFile), stdout)

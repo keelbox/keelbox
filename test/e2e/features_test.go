@@ -124,6 +124,23 @@ func run(t *testing.T, bin string, args ...string) (string, error) {
 	return kb(t, args...)
 }
 
+// macVMSSHChecks checks the admin's authorised keys and Lima's idle
+// connection after the guest has rebooted and been stopped and started.
+func macVMSSHChecks(t *testing.T, admin func(string) string) {
+	t.Helper()
+	if owners := strings.Fields(admin("stat -c %U ~admin/.ssh ~admin/.ssh/authorized_keys")); strings.Join(owners, " ") != "admin admin" {
+		t.Errorf("owners of .ssh and authorized_keys: %v", owners)
+	}
+	// The starts have not put the admin's key beside the block apply keeps,
+	// where it would outlive its removal from the config.
+	if n := strings.TrimSpace(admin("grep -c keelbox-e2e ~admin/.ssh/authorized_keys")); n != "1" {
+		t.Errorf("the admin's key is there %s times", n)
+	}
+
+	// Lima's idle connection does not stay as a login.
+	want(t, admin("sshd -T -C user=admin,host=mac,addr=192.168.5.2,laddr=192.168.5.15,lport=22"), "unusedconnectiontimeout 300")
+}
+
 // subuidProbe is a shell command for the agent that opens a TCP connection
 // from one of its subordinate uids while staying on the box's own network:
 // rootlesskit maps /etc/subuid's range into a user namespace without a

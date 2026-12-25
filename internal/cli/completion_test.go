@@ -74,7 +74,7 @@ func TestBashCompletionCompletes(t *testing.T) {
 	if got := complete("keelbox", "attach", "''"); !strings.Contains(got, "devbox") || !strings.Contains(got, "--session") {
 		t.Errorf("box names and flags: %q", got)
 	}
-	if got := complete("keelbox", "up", "--provider", "''"); got != "ssh local hetzner aws digitalocean gcp cloud-init" {
+	if got := complete("keelbox", "up", "--provider", "''"); got != "ssh local vm hetzner aws digitalocean gcp cloud-init" {
 		t.Errorf("--provider values: %q", got)
 	}
 }

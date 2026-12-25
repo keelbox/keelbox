@@ -59,4 +59,4 @@ One or two agents need 2 vCPU and 4 GB of memory, and `keelbox up` preselects th
 
 keelbox creates and manages servers on Hetzner, AWS Lightsail, DigitalOcean and Google Cloud. Any other machine running Ubuntu 24.04 or 26.04 on amd64 or arm64 works over SSH, or with the cloud-config keelbox prints for a provider's form: a server at another provider, a VM, a home server, or the Linux machine you run keelbox on. It needs internet access over IPv4, or NAT64 with DNS64.
 
-keelbox itself runs on macOS and Linux. A Mac manages boxes but cannot be one; an Ubuntu VM on it can. [Where a box can run](where-to-run.md) and [the four clouds](../reference/clouds.md) have the detail.
+keelbox itself runs on macOS and Linux. A Mac manages boxes but cannot be one; [an Ubuntu VM on it](mac-vm.md) can, and keelbox makes it on Apple silicon. [Where a box can run](where-to-run.md) and [the four clouds](../reference/clouds.md) have the detail.

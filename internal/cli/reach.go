@@ -62,7 +62,11 @@ func forgetRecord(cfg *config.Config) { _ = os.Remove(recordPath(cfg)) }
 
 // tailnetAddr is where to try the box over the tailnet: the configured
 // target.ssh.tailnet_host, or the address this laptop last reached it at.
+// A VM on this Mac is always reached at its own port.
 func tailnetAddr(cfg *config.Config) (addr, bool) {
+	if r, _ := vmOf(cfg); r != nil {
+		return addr{}, false
+	}
 	if h, p := cfg.TailnetHostPort(); h != "" {
 		return addr{h, p}, true
 	}
@@ -107,16 +111,13 @@ func reach(ctx context.Context, cfg *config.Config, public addr, stderr io.Write
 	}
 	s := sshTarget(cfg, t, options{}, io.Discard, io.Discard)
 	if public.host != "" {
-		_ = s.CopyPins(public.host, public.port)
+		_ = s.CopyPinsFrom(pinnedAs(cfg, public))
 	}
 	if !s.IsKnown() && public.host != "" {
 		return public // never ask the user to trust a key for the tailnet name
 	}
 	err := dialable(ctx, t, 8*time.Second)
-	if err == nil {
-		return t
-	}
-	if public.host == "" {
+	if err == nil || public.host == "" {
 		return t
 	}
 	notef(stderr, "no answer over the tailnet at %s (%v); trying the public address %s", t, err, public)
@@ -151,15 +152,26 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	if st, err := boxPublicSSH(ctx, cfg, public); err == nil && st.State == "closed" {
 		return 0, public
 	}
+	open := func(why string) (int, addr) {
+		say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
+		return 0, public
+	}
 	admin := o
 	admin.sshUser, admin.askSudo = "", false
 	pub := sshTarget(cfg, public, admin, io.Discard, io.Discard)
 	out, err := pub.Output(ctx, "tailscale status --json 2>/dev/null || true")
-	if err != nil {
-		say(stdout, o.style, o.style.Bang(), fmt.Sprintf("public SSH stays open: could not read the box's tailnet state: %v", err))
+	self := modules.ParseTailnetSelf(out)
+	if cfg.Target.Provider == config.ProviderVM {
+		// Nothing outside the Mac leads to a VM's sshd: there is nothing to
+		// close, and only the tailnet is news.
+		if err == nil && self.BackendState != "Running" && !o.inUp {
+			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this Mac reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
+		}
 		return 0, public
 	}
-	self := modules.ParseTailnetSelf(out)
+	if err != nil {
+		return open(fmt.Sprintf("could not read the box's tailnet state: %v", err))
+	}
 	if self.BackendState != "Running" {
 		if o.upLast {
 			return 0, public // the Tailscale sign-in was skipped; Ready says so
@@ -168,8 +180,7 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		if o.inUp {
 			next = " keelbox up closes it after the Tailscale sign-in."
 		}
-		say(stdout, o.style, o.style.Bang(), "public SSH stays open: the box is not on the tailnet yet."+next)
-		return 0, public
+		return open("the box is not on the tailnet yet." + next)
 	}
 	t, ok := addr{}, false
 	if h, p := cfg.TailnetHostPort(); h != "" {
@@ -178,11 +189,10 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		t, ok = addr{ip, cfg.Target.SSH.Port}, true
 	}
 	if !ok {
-		say(stdout, o.style, o.style.Bang(), "public SSH stays open: the box reports no tailnet address")
-		return 0, public
+		return open("the box reports no tailnet address")
 	}
 	ts := sshTarget(cfg, t, admin, stdout, stderr)
-	if err := ts.CopyPins(public.host, public.port); err != nil {
+	if err := ts.CopyPinsFrom(pinnedAs(cfg, public)); err != nil {
 		fail(stderr, err)
 		return 1, public
 	}
@@ -202,9 +212,8 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		derr = ts.WaitReachable(ctx, 30*time.Second)
 	}
 	if derr != nil {
-		say(stdout, o.style, o.style.Bang(), fmt.Sprintf("public SSH stays open: the box is on the tailnet at %s, but this machine cannot reach its sshd there (%v).", t, derr))
-		fmt.Fprintln(stdout, "  Join this machine to the same tailnet, or set target.ssh.tailnet_host; host.firewall.public_ssh: open skips this check.")
-		return 0, public
+		return open(fmt.Sprintf("the box is on the tailnet at %s, but this machine cannot reach its sshd there (%v).\n"+
+			"  Join this machine to the same tailnet, or set target.ssh.tailnet_host; host.firewall.public_ssh: open skips this check.", t, derr))
 	}
 	if err := saveRecord(cfg, boxRecord{TailnetHost: t.host, TailnetPort: t.port, TailnetName: self.DNSName, Reached: time.Now().UTC()}); err != nil {
 		notef(stderr, "warning: could not record the tailnet address: %v", err)
