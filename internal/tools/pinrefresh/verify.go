@@ -129,11 +129,10 @@ func primary(status []byte, record, key string) bool {
 	return count == 1
 }
 
-// arches are the architectures a pin has checksums for. Lima and its image
-// only run on Apple silicon.
+// arches are the checksum keys for one pin.
 func (p pin) arches() []string {
-	if p.Name == "lima" || p.Name == imagePin {
-		return []string{"arm64"}
+	if p.Name == "lima" {
+		return manifest.LimaPlatforms()
 	}
 	return []string{"amd64", "arm64"}
 }

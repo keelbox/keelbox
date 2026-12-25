@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,13 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 			cmd.Env = append(cmd.Env, k+"="+val)
 		}
 	}
+	if runtime.GOOS == "linux" && args[0] == "start" {
+		env, err := qemuEnv()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Env, env...)
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -44,6 +52,12 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 		return nil, fmt.Errorf("limactl %s: %w", args[0], context.Cause(ctx))
 	}
 	if err != nil {
+		// A missing ELF interpreter looks like a missing executable.
+		if runtime.GOOS == "linux" && (errors.Is(err, os.ErrNotExist) || strings.Contains(errOut.String(), "GLIBC_")) {
+			if _, statErr := os.Stat(limactl); statErr == nil {
+				return nil, fmt.Errorf("cannot run Lima: %w. Use a Linux host with glibc 2.34 or later", err)
+			}
+		}
 		return nil, fmt.Errorf("limactl %s: %w%s", args[0], err, lastMessage(errOut.String()))
 	}
 	return out.Bytes(), nil
@@ -89,8 +103,8 @@ type instance struct {
 	Param        map[string]string `json:"param"`
 }
 
-// ErrGone is a VM keelbox created that is no longer on this Mac.
-var ErrGone = errors.New("the VM is not on this Mac any more")
+// ErrGone is a VM keelbox created that is no longer on this computer.
+var ErrGone = errors.New("the VM is not on this computer any more")
 
 // owned returns the VM a record names, after checking that it is the one
 // keelbox created for the box: its directory, name and the marks in its
@@ -145,6 +159,19 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 	in, err := v.owned(ctx, r)
 	if err != nil {
 		return State{}, err
+	}
+	// After an interrupted start, Lima can report Broken between writing
+	// the host agent PID and bringing up its socket. Recheck the marks on
+	// each attempt. Never force a shutdown on the strength of that status.
+	for deadline := time.Now().Add(10 * time.Second); r.Starting && in.Status == "Broken" && time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return State{}, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if in, err = v.owned(ctx, r); err != nil {
+			return State{}, err
+		}
 	}
 	if in.Status != "Running" && in.Status != "Stopped" {
 		return State{}, fmt.Errorf("the VM of %s is in a state keelbox does not handle (Lima says %s). Stop what is left of it, then start it: %s && keelbox start %s", r.Box, in.Status, v.forceStop(r), r.Box)

@@ -31,14 +31,13 @@ type Manifest struct {
 	Tmux      Tmux   `yaml:"tmux"`
 	Caddy     Caddy  `yaml:"caddy"`
 	Restic    Restic `yaml:"restic"`
-	// Lima and UbuntuImage are fetched on a Mac that runs a box in a VM,
+	// Lima and UbuntuImage are fetched on the VM host,
 	// never on a box.
 	Lima        Lima        `yaml:"lima"`
 	UbuntuImage UbuntuImage `yaml:"ubuntu_image"`
 }
 
-// Lima pins the Lima release that runs a box's VM on a Mac, and its macOS
-// tarball's checksum per Mac architecture.
+// Lima pins the tarball for each supported host system and architecture.
 type Lima struct {
 	Version string            `yaml:"version"`
 	SHA256  map[string]string `yaml:"sha256"`
@@ -141,11 +140,15 @@ func (m *Manifest) Validate() error {
 		check(shaRe.MatchString(m.Restic.SHA256[arch]), "restic.sha256."+arch+": 64 hex characters")
 	}
 	check(semverRe.MatchString(m.Lima.Version), "lima.version: exact x.y.z")
-	check(shaRe.MatchString(m.Lima.SHA256["arm64"]), "lima.sha256.arm64: 64 hex characters")
-	check(m.Supports(m.UbuntuImage.Ubuntu, "arm64"), "ubuntu_image.ubuntu: one of os.ubuntu")
+	for _, platform := range LimaPlatforms() {
+		check(shaRe.MatchString(m.Lima.SHA256[platform]), "lima.sha256."+platform+": 64 hex characters")
+	}
 	check(regexp.MustCompile(`^[a-z]+$`).MatchString(m.UbuntuImage.Codename), "ubuntu_image.codename: such as noble")
 	check(serialRe.MatchString(m.UbuntuImage.Version), "ubuntu_image.version: a serial like 20261213")
-	check(shaRe.MatchString(m.UbuntuImage.SHA256["arm64"]), "ubuntu_image.sha256.arm64: 64 hex characters")
+	for _, arch := range []string{"amd64", "arm64"} {
+		check(m.Supports(m.UbuntuImage.Ubuntu, arch), "ubuntu_image.ubuntu: unsupported Ubuntu or architecture "+arch)
+		check(shaRe.MatchString(m.UbuntuImage.SHA256[arch]), "ubuntu_image.sha256."+arch+": 64 hex characters")
+	}
 	check(semverRe.MatchString(m.Node), "node: exact x.y.z")
 	check(semverRe.MatchString(m.Pnpm), "pnpm: exact x.y.z")
 	check(commitRe.MatchString(m.Tmux.Resurrect), "tmux.resurrect: full commit SHA")
@@ -195,9 +198,13 @@ func (m *Manifest) ResticURL(dpkgArch string) string {
 		m.Restic.Version, m.Restic.Version, dpkgArch)
 }
 
-// LimaURL is Lima's release tarball for a Mac architecture.
-func (m *Manifest) LimaURL(arch string) string {
-	return fmt.Sprintf("https://github.com/lima-vm/lima/releases/download/v%s/lima-%s-Darwin-%s.tar.gz", m.Lima.Version, m.Lima.Version, arch)
+// LimaPlatforms names the host archives checked at every pin refresh.
+func LimaPlatforms() []string { return []string{"darwin-arm64", "linux-amd64", "linux-arm64"} }
+
+// LimaURL uses the architecture names in Lima's release filenames.
+func (m *Manifest) LimaURL(platform string) string {
+	suffix := map[string]string{"darwin-arm64": "Darwin-arm64", "linux-amd64": "Linux-x86_64", "linux-arm64": "Linux-aarch64"}[platform]
+	return fmt.Sprintf("https://github.com/lima-vm/lima/releases/download/v%s/lima-%s-%s.tar.gz", m.Lima.Version, m.Lima.Version, suffix)
 }
 
 // UbuntuImageURL is the dated Ubuntu server cloud image for an architecture.

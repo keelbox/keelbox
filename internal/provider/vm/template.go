@@ -7,9 +7,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// guestGateway is the address Lima's user-mode network gives the Mac's end
-// of every connection forwarded into the guest.
-const guestGateway = "192.168.5.2"
+// The VZ network and the private IPv4 network we give passt each
+// present incoming SSH connections from their own gateway.
+const (
+	vzGateway    = "192.168.5.2"
+	linuxGateway = "192.168.105.2"
+)
+
+func machine(arch string) string {
+	if arch == "amd64" {
+		return "x86_64"
+	}
+	return "aarch64"
+}
 
 // Guest is what the VM needs to know of its box.
 type Guest struct {
@@ -21,15 +31,17 @@ type Guest struct {
 type obj = map[string]any
 
 // template is the Lima config of a box's VM: Lima's plain mode, with
-// nothing of the Mac shared with the guest and one forward, from a loopback
-// port of the Mac to the guest's sshd.
+// nothing of the host shared with the guest and one forward, from a loopback
+// port of the host to the guest's sshd.
 func (v *VMs) template(r *Record, g Guest) ([]byte, error) {
-	return yaml.Marshal(obj{
+	arch := machine(v.Arch)
+	gateway := vzGateway
+	doc := obj{
 		"minimumLimaVersion": "2.3.0",
 		"vmType":             "vz",
-		"arch":               "aarch64",
+		"arch":               arch,
 		"plain":              true,
-		"images":             []obj{{"location": v.seed(r), "arch": "aarch64", "digest": "sha256:" + v.Pins.UbuntuImage.SHA256[arch]}},
+		"images":             []obj{{"location": v.seed(r), "arch": arch, "digest": "sha256:" + v.Pins.UbuntuImage.SHA256[v.Arch]}},
 		"cpus":               g.Size.CPUs,
 		"memory":             gib(g.Size.MemoryGiB),
 		"disk":               gib(g.Size.DiskGiB),
@@ -43,17 +55,27 @@ func (v *VMs) template(r *Record, g Guest) ([]byte, error) {
 		"audio":              obj{"device": "none"},
 		"video":              obj{"display": "none"},
 		"param":              r.params(),
-		"provision": []obj{
-			{"mode": "boot", "script": fill(bootScript, g)},
-			{"mode": "system", "script": fill(systemScript, g)},
-		},
-	})
+	}
+	if v.OS == "linux" {
+		gateway = linuxGateway
+		doc["vmType"] = "qemu"
+		doc["vmOpts"] = obj{"qemu": obj{"cpuType": obj{arch: "host"}}}
+		// QEMU rejects networkOpts.hostLoopback. The launcher replaces
+		// its default user network with passt and no gateway mapping.
+		delete(doc, "networkOpts")
+		doc["hostResolver"] = obj{"enabled": false}
+	}
+	doc["provision"] = []obj{
+		{"mode": "boot", "script": fill(bootScript, g, gateway)},
+		{"mode": "system", "script": fill(systemScript, g, gateway)},
+	}
+	return yaml.Marshal(doc)
 }
 
 func gib(n int) string { return fmt.Sprintf("%dGiB", n) }
 
-func fill(script string, g Guest) string {
-	return strings.NewReplacer("@ADMIN@", g.Admin, "@GATEWAY@", guestGateway, "@MARK@", consoleMark,
+func fill(script string, g Guest, gateway string) string {
+	return strings.NewReplacer("@ADMIN@", g.Admin, "@GATEWAY@", gateway, "@MARK@", consoleMark,
 		"@KEYS@", strings.Join(g.Keys, "\n")).Replace(script)
 }
 
@@ -78,7 +100,7 @@ END
 // systemScript runs at every start, too. The first time it lets the admin's
 // keys in, in the block that apply keeps from then on, so a key taken off
 // the config does not come back. Each time it writes the guest's SSH host
-// keys to its console, which Lima keeps in a file on the Mac: keelbox pins
+// keys to its console, which Lima keeps in a file on the host: keelbox pins
 // them from there, so no key is taken from the connection it vouches for.
 const systemScript = `#!/bin/sh
 set -eu

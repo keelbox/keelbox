@@ -1,0 +1,32 @@
+package vm
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestQEMUNetwork(t *testing.T) {
+	const netdev = "user,id=net0,net=192.168.5.0/24,dhcpstart=192.168.5.15,hostfwd=tcp:127.0.0.1:48209-:22"
+	for _, machine := range []string{"q35", "virt"} {
+		args := []string{"-machine", machine + ",accel=kvm", "-netdev", netdev}
+		if i, p, err := qemuNetwork(args); err != nil || i != 3 || p != "48209" {
+			t.Errorf("%s: %d %q %v", machine, i, p, err)
+		}
+	}
+	for _, s := range []string{
+		"-machine virt,accel=tcg -netdev " + netdev,
+		"-machine virt,accel=kvm -M virt,accel=tcg -netdev " + netdev,
+		"-machine virt,accel=kvm -netdev " + netdev + " --netdev user",
+		"-machine virt,accel=kvm -accel tcg -netdev " + netdev,
+		"-machine q35,accel=kvm -netdev " + strings.Replace(netdev, "127.0.0.1", "0.0.0.0", 1),
+		"-machine q35,accel=kvm -netdev " + netdev + ",hostfwd=tcp::9000-:9000",
+		"-machine q35,accel=kvm -netdev " + netdev + " -netdev user",
+		"-machine q35,accel=kvm -netdev " + netdev + " -nic user",
+		"-machine q35,accel=kvm -netdev",
+		"-machine q35,accel=kvm",
+	} {
+		if _, _, err := qemuNetwork(strings.Fields(s)); err == nil {
+			t.Errorf("accepted %s", s)
+		}
+	}
+}

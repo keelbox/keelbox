@@ -74,7 +74,7 @@ func (h *upHooks) server(ip string) {
 type upRunner interface {
 	// create makes a cloud server and applies it (keelbox create).
 	create(ctx context.Context, cfg *config.Config, o options, stdout, stderr io.Writer) int
-	// vmReady starts the box's VM on this Mac unless it runs, and with
+	// vmReady starts the box's VM on this computer unless it runs, and with
 	// create makes it if it is not there.
 	vmReady(ctx context.Context, cfg *config.Config, o options, create bool, stdout, stderr io.Writer) int
 	// apply converges the box as keelbox apply does, as o.sshUser when set.
@@ -650,7 +650,7 @@ func whereChoices() []prompt.Choice {
 	choices := []prompt.Choice{
 		{Key: viaSSH, Label: "An existing server (SSH)", Detail: "a home server, mini PC, VM or VPS you reach over SSH"},
 		{Key: viaLocal, Label: "This machine", Detail: "set up the Ubuntu machine you are on, with sudo"},
-		{Key: viaVM, Label: "An Ubuntu VM on this Mac", Detail: "keelbox creates it, with everything it needs; works while the Mac is awake"},
+		{Key: viaVM, Label: "An Ubuntu VM on this computer", Detail: "keelbox creates it here and it runs while this computer is awake"},
 		{Key: whereCloud, Label: "A new cloud server", Detail: "keelbox creates it at " + orList(names)},
 		{Key: viaCloudInit, Label: "A server I create myself (cloud-config)", Detail: "any provider: paste a snippet keelbox prints, no token"},
 	}
@@ -1578,7 +1578,7 @@ var sizeHint = ui.Unbroken("2 vCPU") + " and " + ui.Unbroken("4 GB") + " are eno
 func tailscaleHint(via string) string {
 	change := "With it, SSH from outside that network closes once keelbox reaches the box over it; without it, the box is reached over public SSH only."
 	if via == viaVM {
-		change = "With it, your phone and other computers reach the VM; without it, only this Mac does."
+		change = "With it, your phone and other computers reach the VM; without it, only this computer does."
 	}
 	return "Tailscale is a private network between your devices. " + change + " Yes is the recommended answer."
 }
@@ -1804,9 +1804,9 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 	}
 	switch {
 	case a.via == viaVM && s.NoTailscale:
-		row("access", "SSH from this Mac only (no Tailscale)")
+		row("access", "SSH from this computer only (no Tailscale)")
 	case a.via == viaVM:
-		row("access", "SSH from this Mac, and Tailscale from your phone and other computers")
+		row("access", "SSH from this computer, and Tailscale from your phone and other computers")
 	case s.NoTailscale:
 		row("access", "SSH only (no Tailscale), open to the LAN and the internet")
 	case s.PublicSSH == string(config.PublicSSHLAN):

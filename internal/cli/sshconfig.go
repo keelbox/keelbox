@@ -98,7 +98,7 @@ func sshConfigText() string {
 // sshConfigAddr is where the file sends ssh for a box, from what this
 // computer knows without asking anything: the tailnet address, which stays
 // the same when a box is parked and resumed, else the configured host. A
-// VM on this Mac is at its loopback port.
+// VM on this computer is at its loopback port.
 func sshConfigAddr(cfg *config.Config) (addr, bool) {
 	if r, _ := vmOf(cfg); r != nil {
 		return publicAddr(cfg, ""), true

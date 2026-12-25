@@ -18,8 +18,7 @@ repos = {"mise": "jdx/mise", "caddy": "caddyserver/caddy", "restic": "restic/res
 sources = {"node": "https://nodejs.org/dist/index.json",
            "ubuntu_image": "https://cloud-images.ubuntu.com/releases/noble/"}
 sizes = {"mise": 64, "restic": 64, "caddy": 128, "lima": 64, "ubuntu_image": 64}
-# Lima and its image only run on Apple silicon.
-arches = {name: ("arm64",) if name in ("lima", "ubuntu_image") else ("amd64", "arm64") for name in sizes}
+arches = {name: ("darwin-arm64", "linux-amd64", "linux-arm64") if name == "lima" else ("amd64", "arm64") for name in sizes}
 
 
 def require(condition):

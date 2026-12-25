@@ -46,7 +46,7 @@ type statusAllRow struct {
 	// Reach is ok, stale (reached, but the snapshot is over 10 minutes
 	// old), parked (keelbox park deleted its server and keeps its disk),
 	// destroyed (keelbox destroy deleted its server and the config is
-	// kept), stopped (its VM on this Mac is off), unreachable or error.
+	// kept), stopped (its VM on this computer is off), unreachable or error.
 	Reach string `json:"reach"`
 	Error string `json:"error,omitempty"`
 	// Parked is when a parked box was parked.

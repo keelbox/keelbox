@@ -1,1 +1,2 @@
+ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2 *ubuntu-24.04-server-cloudimg-amd64.img
 ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7 *ubuntu-24.04-server-cloudimg-arm64.img

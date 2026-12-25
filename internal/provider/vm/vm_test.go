@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -241,12 +242,33 @@ func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 	if err := v.Start(ctx, again); !errors.Is(err, context.Canceled) {
 		t.Fatalf("start: %v", err)
 	}
-	// Found running, it is noted as started, with or without its console.
+	// Lima reports Running before the guest has written its keys.
 	l.Instances[r.Instance()].Status = "Running"
+	again, err = v.Load("devbox")
+	if err != nil || !again.Created || !again.Starting {
+		t.Fatalf("interrupted record: %+v, %v", again, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := v.Start(cancelled, again); err == nil || !again.Starting {
+		t.Fatal("lost pending start")
+	}
+	l.BrokenOnce = true
+	if st, err := v.Inspect(ctx, again); err != nil || !st.Running {
+		t.Fatalf("host agent starting: %+v, %v", st, err)
+	}
+	console := filepath.Join(v.Dir, "lima", r.Instance(), "serialv.log")
+	wrote := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() {
+		wrote <- os.WriteFile(console, []byte("keelbox-host-key true devbox "+r.ID+" "+vmtest.HostKey+"\n"), 0o600)
+	})
 	if err := v.Start(ctx, again); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(v.Dir, "lima", r.Instance(), "serialv.log")); err != nil {
+	if err := <-wrote; err != nil || again.Starting {
+		t.Fatalf("finished start: %+v, %v", again, err)
+	}
+	if err := os.Remove(console); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := v.Create(ctx, "devbox", guest); err == nil || !strings.Contains(err.Error(), "keelbox start devbox") {
@@ -657,7 +679,7 @@ func TestHost(t *testing.T) {
 		t.Errorf("a Mac that should do: %s", why)
 	}
 	for name, spoil := range map[string]func(*vm.Host){
-		"Linux":             func(h *vm.Host) { h.OS = "linux" },
+		"other":             func(h *vm.Host) { h.OS = "other" },
 		"Intel":             func(h *vm.Host) { h.Arch = "amd64" },
 		"macOS 12":          func(h *vm.Host) { h.MacOS = 12 },
 		"no virtualisation": func(h *vm.Host) { h.Virtualisation = false },
@@ -690,5 +712,133 @@ func TestHost(t *testing.T) {
 	}
 	if h := vm.ThisHost(context.Background(), "/no/such/dir"); h.CPUs == 0 {
 		t.Errorf("this host: %+v", h)
+	}
+}
+
+func TestLinuxLimaMissingInterpreter(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux executable loader")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "limactl")
+	if err := os.WriteFile(path, []byte("#!/missing-interpreter\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (vm.Exec{}).Run(t.Context(), path, dir, "list"); err == nil || !strings.Contains(err.Error(), "glibc 2.34") {
+		t.Fatalf("missing loader: %v", err)
+	}
+}
+
+func TestLinuxVM(t *testing.T) {
+	for arch, cpu := range map[string]string{"amd64": "x86_64", "arm64": "aarch64"} {
+		t.Run(arch, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			host := vm.Host{OS: "linux", Arch: arch, CPUs: 4, MemoryGiB: 12, FreeGiB: 30, Virtualisation: true}
+			if why := host.Unsupported(); why != "" || host.Fits(host.Suggested()) != nil || host.Room() != nil {
+				t.Fatal(why)
+			}
+			v, l := vmtest.New(t)
+			v.OS, v.Arch = host.OS, host.Arch
+			// Neither the Mac archive nor a foreign guest would verify.
+			for platform := range v.Pins.Lima.SHA256 {
+				if platform != "linux-"+arch {
+					delete(v.Pins.Lima.SHA256, platform)
+				}
+			}
+			for key := range v.Pins.UbuntuImage.SHA256 {
+				if key != arch {
+					delete(v.Pins.UbuntuImage.SHA256, key)
+				}
+			}
+			r := used(t, v, "devbox")
+			doc := l.Instances[r.Instance()].Template
+			for _, want := range []string{"vmType: qemu", "arch: " + cpu, cpu + ": host", "plain: true", "mounts: []", "forwardAgent: false", "loadDotSSHPubKeys: false", "propagateProxyEnv: false", "Address 192.168.105.2", "/dev/hvc0", "sha256:" + v.Pins.UbuntuImage.SHA256[arch]} {
+				if !strings.Contains(doc, want) {
+					t.Errorf("missing %s in %s", want, doc)
+				}
+			}
+			if strings.Contains(doc, "192.168.5.2") || strings.Contains(doc, "hostLoopback") || strings.Contains(doc, "portForwards") {
+				t.Errorf("unexpected network: %s", doc)
+			}
+			if _, err := v.HostKeys(r); err != nil {
+				t.Fatal(err)
+			}
+			if err := v.Delete(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLinuxUserService(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", dir)
+	script := `#!/bin/sh
+test "$1" = --user || exit 1
+case "$2" in
+show) echo "$VERSION" ;;
+daemon-reload) test -z "$FAIL_RELOAD" ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v, l := vmtest.New(t)
+	v.OS, v.Arch = "linux", "amd64"
+	v.ConfigPath = filepath.Join(dir, "box $HOME %n.yaml")
+	ctx := t.Context()
+	r := used(t, v, "devbox")
+	file := filepath.Join(dir, ".config/systemd/user", "keelbox-"+r.Instance()+".service")
+	link := filepath.Join(filepath.Dir(file), "default.target.wants", filepath.Base(file))
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("# Managed by keelbox for another VM\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil || !strings.Contains(err.Error(), "unexpected service") {
+		t.Fatalf("foreign unit: %v", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VERSION", "249")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil || !strings.Contains(err.Error(), "systemd 250") {
+		t.Fatalf("old systemd: %v", err)
+	}
+	t.Setenv("VERSION", "255.4")
+	t.Setenv("FAIL_RELOAD", "1")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil || r.Autostart() != config.AutostartOff {
+		t.Fatal("failed login installation left enabled")
+	}
+	t.Setenv("FAIL_RELOAD", "")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err != nil || r.Autostart() != config.AutostartLogin {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"# Managed by keelbox", "/lima/" + r.Instance() + "/disk", `" start "`, `box $$HOME %%n.yaml"`, "Restart=no", "ExitType=cgroup"} {
+		if !strings.Contains(string(data), s) {
+			t.Errorf("missing %s: %s", s, data)
+		}
+	}
+	in := l.Instances[r.Instance()]
+	marks := in.Param
+	in.Param = nil
+	if err := v.Delete(ctx, r); err == nil || r.Autostart() != config.AutostartLogin {
+		t.Fatal("removed an unmarked instance's job")
+	}
+	in.Param = marks
+	if err := v.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, file} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("left %s", path)
+		}
 	}
 }

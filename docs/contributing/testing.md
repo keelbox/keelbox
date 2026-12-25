@@ -12,6 +12,7 @@ The layers run from free and fast to slow and billed. Every change needs the fir
 | AWS e2e | `make e2e-aws` | the AWS CLI, signed in | about 25 min; about 23 min for `TestResizeParkResume` | about USD 0.02 a run (one hour of the bundle) |
 | DigitalOcean e2e | `make e2e-digitalocean` | doctl, signed in | about 45 min; about 20 min for `TestResizeParkResume` | about USD 0.03 a run (one hour of the size) |
 | Google Cloud e2e | `make e2e-gcp` | gcloud, signed in | about 35 min; about 26 min for `TestResizeParkResume` | not known: gcloud prints no price (one e2-small, a 20 GB disk and an address for the run) |
+| Linux VM e2e | `make e2e-linux-vm` | amd64 or arm64 Linux with KVM, 16 GB RAM, 30 GB free disk | about 10 min, and the downloads | none |
 | Mac VM e2e | `make e2e-mac-vm` | an Apple silicon Mac, 30 GB of free disk | about 10 min, and the downloads | none |
 
 Never run `keelbox apply` against your own workstation. It hardens sshd, enables UFW and rewrites Docker's `daemon.json`. Use a VM.
@@ -293,6 +294,12 @@ The same test against a new Compute Engine VM: `keelbox create` with `e2-small` 
 Needs gcloud on `PATH`, signed in, with a project you are happy to bill that has the Compute Engine API on and a `default` network. `KEELBOX_E2E_GCP_PROJECT` names the project (default: gcloud's own) and `KEELBOX_E2E_GCP_ZONE` the zone (default `europe-west3-a`). Without gcloud or a sign-in the test is skipped as pending. If a run is interrupted, check the project for a leftover `kb-e2e-*` VM, `keelbox-kb-e2e-*` firewall rules, address and snapshot; the next run's sweep removes them.
 
 Everything the provider does is also tested without Google Cloud: `internal/provider/gcp` and `internal/cli` run against `gcptest`, an in-memory project behind gcloud's arguments, JSON, error text and exit codes. [`TestResizeParkResume`](#testresizeparkresume) runs here with `KEELBOX_E2E_TARGET=gcp`; its count of what the cloud holds also fails when a parked box still has a disk or a reserved address, which Google Cloud bills.
+
+## make e2e-linux-vm
+
+`TestLinuxVM` runs the local VM lifecycle below on native Linux with the [VM prerequisites](../guides/mac-vm.md#what-you-need), `expect` and `ss`. Run as a regular user. Allow room for two guests. The test uses a fresh home under the temporary directory. Keep its path short for Unix sockets. `KEELBOX_E2E_DOWNLOADS` works as on macOS. To run a compiled test on a disposable Linux host without Go, set `KEELBOX_E2E_BINARY` to the absolute path of the matching static Linux binary.
+
+The Linux run checks KVM and the socket network in QEMU's arguments, the SSH listener's bind address, and that `forget` followed by `up` preserves the VM and its files. It skips the launchd checks and leaves the user's systemd manager alone.
 
 ## make e2e-mac-vm
 

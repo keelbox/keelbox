@@ -1,0 +1,196 @@
+package vm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func qemu(arch string) string { return "/usr/bin/qemu-system-" + machine(arch) }
+
+func linuxProblem(ctx context.Context, arch string) string {
+	if os.Geteuid() == 0 {
+		return "run keelbox as your own user, without sudo"
+	}
+	dev, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if errors.Is(err, os.ErrPermission) {
+		return "no access to /dev/kvm. On Ubuntu, run sudo usermod -aG kvm \"$USER\" and log out and back in"
+	}
+	if err != nil {
+		return "no usable /dev/kvm. Enable hardware virtualisation in the firmware or nested KVM on the outer host"
+	}
+	_ = dev.Close()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	uname, err := exec.CommandContext(ctx, "/usr/bin/uname", "-m").Output()
+	if err != nil || strings.TrimSpace(string(uname)) != machine(arch) {
+		return "use the native Linux build of keelbox on amd64 or arm64"
+	}
+	packages := "qemu-system-x86 ovmf"
+	firmware := []string{
+		"/usr/share/OVMF/OVMF_CODE_4M.fd",
+		"/usr/share/OVMF/OVMF_CODE.fd",
+		"/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+		"/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2",
+		"/usr/share/edk2/ovmf/OVMF_CODE.fd",
+		"/usr/share/qemu/ovmf-x86_64-4m.bin",
+		"/usr/share/qemu/ovmf-x86_64.bin",
+	}
+	if arch == "arm64" {
+		packages = "qemu-system-arm qemu-efi-aarch64"
+		firmware = []string{
+			"/usr/share/AAVMF/AAVMF_CODE.fd",
+			"/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+			"/usr/share/edk2/aarch64/QEMU_CODE.fd",
+			"/usr/share/qemu/aavmf-aarch64-code.bin",
+		}
+	}
+	install := ". On Ubuntu, run sudo apt install " + packages + " qemu-utils passt openssh-client"
+	for _, path := range []string{qemu(arch), "/usr/bin/qemu-img", "/usr/bin/passt", "/usr/bin/ssh", "/usr/bin/ssh-keygen", "/usr/bin/scp"} {
+		if _, err := exec.LookPath(path); err != nil {
+			return "missing " + path + install
+		}
+	}
+	if !slices.ContainsFunc(firmware, func(path string) bool { fi, err := os.Stat(path); return err == nil && fi.Mode().IsRegular() }) {
+		return "missing UEFI firmware" + install
+	}
+	out, err := exec.CommandContext(ctx, qemu(arch), "-accel", "help").Output()
+	if err != nil || !slices.Contains(strings.Fields(string(out)), "kvm") {
+		return "QEMU needs KVM support" + install
+	}
+	out, err = exec.CommandContext(ctx, qemu(arch), "-netdev", "help").Output()
+	if err != nil || !slices.Contains(strings.Fields(string(out)), "socket") {
+		return "QEMU needs the socket network backend" + install
+	}
+	out, err = exec.CommandContext(ctx, "/usr/bin/passt", "--help").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
+		return "update passt to a version with --fd and --no-map-gw" + install
+	}
+	if resolver() == "" {
+		return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	}
+	return ""
+}
+
+// passt supplies the guest's DNS by DHCP. Skip local stubs and use the
+// upstream server on systems running systemd-resolved.
+func resolver() string {
+	for _, path := range []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"} {
+		data, _ := os.ReadFile(path)
+		for line := range strings.Lines(string(data)) {
+			f := strings.Fields(line)
+			if len(f) >= 2 && f[0] == "nameserver" {
+				if ip, err := netip.ParseAddr(f[1]); err == nil && ip.Is4() && ip.IsGlobalUnicast() {
+					return ip.String()
+				}
+			}
+		}
+	}
+	return ""
+}
+
+const qemuHelper = "KEELBOX_VM_QEMU"
+
+// Lima invokes the current executable in place of QEMU, including for
+// feature probes. Keep this environment private to the Lima child.
+func qemuEnv() ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(exe, "'\n") {
+		return nil, errors.New("move keelbox to a path without quotes or newlines")
+	}
+	return []string{"QEMU_SYSTEM_" + strings.ToUpper(machine(runtime.GOARCH)) + "='" + exe + "'", qemuHelper + "=1"}, nil
+}
+
+var sshForward = regexp.MustCompile(`^user,id=net0,net=[0-9./]+,dhcpstart=[0-9.]+,hostfwd=tcp:127\.0\.0\.1:([0-9]+)-:22$`)
+
+// qemuNetwork accepts one native KVM machine and one loopback SSH forward.
+// A change in Lima's command line must not quietly restore SLIRP, whose
+// gateway exposes services bound only to the host's loopback.
+func qemuNetwork(args []string) (int, string, error) {
+	index, port, kvm := -1, "", false
+	for i, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.TrimLeft(arg, "-") {
+		case "machine":
+			if kvm || i+1 == len(args) || (args[i+1] != "q35,accel=kvm" && args[i+1] != "virt,accel=kvm") {
+				return 0, "", errors.New("expected one KVM machine")
+			}
+			kvm = true
+		case "netdev":
+			if index != -1 || i+1 == len(args) {
+				return 0, "", errors.New("expected one QEMU network")
+			}
+			m := sshForward.FindStringSubmatch(args[i+1])
+			if m == nil {
+				return 0, "", errors.New("expected a loopback SSH forward")
+			}
+			index, port = i+1, m[1]
+		case "M", "accel", "net", "nic":
+			return 0, "", fmt.Errorf("unexpected QEMU option %s", arg)
+		}
+	}
+	if !kvm || index == -1 {
+		return 0, "", errors.New("expected KVM and a loopback SSH forward")
+	}
+	return index, port, nil
+}
+
+// QEMUHelper runs only in the child Lima launched as QEMU. A connected
+// socket ties passt's lifetime to QEMU, including on an interrupted boot.
+// Exec keeps the PID and signal handling Lima expects.
+func QEMUHelper(args []string) (bool, error) {
+	if runtime.GOOS != "linux" || os.Getenv(qemuHelper) != "1" {
+		return false, nil
+	}
+	exe := qemu(runtime.GOARCH)
+	run := func() error { return syscall.Exec(exe, append([]string{exe}, args...), os.Environ()) }
+	switch strings.Join(args, " ") {
+	case "--version", "-M none -accel help", "-M none -netdev help", "-machine help", "-cpu help -machine q35", "-cpu help -machine virt":
+		return true, run()
+	}
+	i, port, err := qemuNetwork(args)
+	if err != nil {
+		return true, err
+	}
+	dns := resolver()
+	if dns == "" {
+		return true, errors.New("no upstream IPv4 nameserver")
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return true, err
+	}
+	guest, network := os.NewFile(uintptr(pair[0]), "qemu"), os.NewFile(uintptr(pair[1]), "passt")
+	defer guest.Close()
+	defer network.Close()
+	syscall.CloseOnExec(pair[0])
+	syscall.CloseOnExec(pair[1])
+	cmd := exec.Command("/usr/bin/passt", "-f", "-e", "-1", "-F", "3",
+		"-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
+		"-D", dns, "-t", "127.0.0.1/"+port+":22", "-u", "none")
+	cmd.ExtraFiles = []*os.File{network}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return true, err
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, guest.Fd(), syscall.F_SETFD, 0); errno != 0 {
+		return true, errno
+	}
+	args[i] = "socket,id=net0,fd=" + strconv.Itoa(pair[0])
+	return true, run()
+}

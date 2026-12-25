@@ -24,7 +24,7 @@ import (
 // Ubuntu image, kept in Cache. Both are pinned in the release manifest and
 // checked against its SHA-256 before they are used.
 
-const arch = "arm64"
+func (v *VMs) platform() string { return v.OS + "-" + v.Arch }
 
 // Progress is told how much of a download is here.
 type Progress func(what string, done, total int64)
@@ -35,7 +35,7 @@ func (v *VMs) limactl() string { return filepath.Join(v.Dir, "limactl") }
 func (v *VMs) limaStamp() string { return filepath.Join(v.Dir, "limactl.sha256") }
 
 func (v *VMs) imagePath() string {
-	return filepath.Join(v.Cache, filepath.Base(v.Pins.UbuntuImageURL(arch))+"-"+v.Pins.UbuntuImage.Version)
+	return filepath.Join(v.Cache, filepath.Base(v.Pins.UbuntuImageURL(v.Arch))+"-"+v.Pins.UbuntuImage.Version)
 }
 
 // Missing says what Create would download, such as "Lima 2.3.1".
@@ -52,7 +52,7 @@ func (v *VMs) Missing() []string {
 
 func (v *VMs) limaCurrent() bool {
 	stamp, err := os.ReadFile(v.limaStamp())
-	if err != nil || strings.TrimSpace(string(stamp)) != v.Pins.Lima.SHA256[arch] {
+	if err != nil || strings.TrimSpace(string(stamp)) != v.Pins.Lima.SHA256[v.platform()] {
 		return false
 	}
 	_, err = os.Stat(v.limactl())
@@ -62,21 +62,24 @@ func (v *VMs) limaCurrent() bool {
 // ensureLima fetches limactl unless the pinned one is there. The path stays
 // the same across versions, because a login item names it.
 func (v *VMs) ensureLima(ctx context.Context) error {
+	if v.Pins.Lima.SHA256[v.platform()] == "" {
+		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
+	}
 	if v.limaCurrent() {
 		return nil
 	}
 	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
 		return err
 	}
-	tgz := filepath.Join(v.Cache, filepath.Base(v.Pins.LimaURL(arch)))
-	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(arch), v.Pins.Lima.SHA256[arch], tgz); err != nil {
+	tgz := filepath.Join(v.Cache, filepath.Base(v.Pins.LimaURL(v.platform())))
+	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(v.platform()), v.Pins.Lima.SHA256[v.platform()], tgz); err != nil {
 		return err
 	}
 	defer os.Remove(tgz)
 	if err := extract(tgz, "bin/limactl", v.limactl()); err != nil {
 		return fmt.Errorf("unpack Lima: %w", err)
 	}
-	return durable.WriteFile(v.limaStamp(), []byte(v.Pins.Lima.SHA256[arch]+"\n"), 0o600)
+	return durable.WriteFile(v.limaStamp(), []byte(v.Pins.Lima.SHA256[v.platform()]+"\n"), 0o600)
 }
 
 // anyLima makes sure there is a limactl to run. An older one will do to
@@ -92,7 +95,7 @@ func (v *VMs) anyLima(ctx context.Context) error {
 func (v *VMs) ensureImage(ctx context.Context) (string, error) {
 	path := v.imagePath()
 	i := v.Pins.UbuntuImage
-	if err := v.download(ctx, "Ubuntu "+i.Ubuntu, v.Pins.UbuntuImageURL(arch), i.SHA256[arch], path); err != nil {
+	if err := v.download(ctx, "Ubuntu "+i.Ubuntu, v.Pins.UbuntuImageURL(v.Arch), i.SHA256[v.Arch], path); err != nil {
 		return "", err
 	}
 	return path, v.dropImages(path)
@@ -100,7 +103,7 @@ func (v *VMs) ensureImage(ctx context.Context) (string, error) {
 
 // dropImages removes the images in the cache other than keep.
 func (v *VMs) dropImages(keep string) error {
-	images, err := filepath.Glob(filepath.Join(v.Cache, "ubuntu-*-cloudimg-"+arch+".img-*"))
+	images, err := filepath.Glob(filepath.Join(v.Cache, "ubuntu-*-cloudimg-"+v.Arch+".img-*"))
 	for _, path := range images {
 		if path != keep {
 			err = errors.Join(err, os.Remove(path))

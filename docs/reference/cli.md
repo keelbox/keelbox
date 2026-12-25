@@ -19,10 +19,10 @@ Set up:
   agent-skill install|remove
       teach Claude Code and Codex on this computer to use keelbox
   init [path]               write a commented config to edit by hand
-  create [box]              create the box's cloud server or its VM on this Mac, then apply
+  create [box]              create the box's cloud server or its VM on this computer, then apply
   resize [box]              change the size of the box's cloud server or VM
-  start [box]               start the box's VM on this Mac
-  stop [box]                shut the box's VM on this Mac down; its disk is kept
+  start [box]               start the box's VM on this computer
+  stop [box]                shut the box's VM on this computer down; its disk is kept
   park [box]                stop paying for the server while the box is not needed; the disk is kept
   resume [box]              bring a parked box back on a new server, from its snapshot
   destroy [box]             delete the cloud server or the VM keelbox created, with its disk
@@ -90,7 +90,7 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 |---|---|
 | `local` | On this machine. A command that needs root runs itself again with `sudo`. |
 | `ssh` | On `target.ssh.host`. keelbox uploads itself and the config, and runs the same command there with `sudo -n`. |
-| `vm` | In Ubuntu over SSH. Only the host Mac manages the VM. |
+| `vm` | In Ubuntu over SSH. Only [the host](../guides/mac-vm.md) manages the VM. |
 | `hetzner` | On the server named after the box, found through the Hetzner Cloud API, then as for `ssh`. |
 | `aws`, `digitalocean`, `gcp` | On the box's server, found with your AWS CLI, doctl or gcloud, then as for `ssh`. The command checks that CLI's sign-in first. |
 
@@ -129,8 +129,8 @@ Examples:
 
 Flags:
   --provider WHERE          ssh (an existing server), local (this machine), vm (an Ubuntu VM on this
-                            Mac), hetzner, aws, digitalocean or gcp (a new server) or cloud-init
-                            (one you create from the printed cloud-config)
+                            computer), hetzner, aws, digitalocean or gcp (a new server) or
+                            cloud-init (one you create from the printed cloud-config)
   --name NAME               the box name (or give it as the argument)
   --yes                     go ahead without asking
   --host ADDRESS            ssh, cloud-init: the server's address; without --provider, ssh
@@ -154,10 +154,11 @@ Flags:
                             instead of storing the token
   --hcloud-context NAME     hetzner: read the API token from this context of the hcloud CLI each
                             time; keelbox keeps no copy
-  --cpus N                  vm: its CPUs (default half the Mac's, 2 to 4)
-  --memory GB               vm: its memory (default a quarter of the Mac's, 4 to 8)
+  --cpus N                  vm: its CPUs (default half the host's, 2 to 4)
+  --memory GB               vm: its memory (default a quarter of the host's, 4 to 8)
   --disk GB                 vm: the most its disk grows to (default 64)
-  --autostart WHEN          vm: start it at login, or off (default)
+  --autostart WHEN          vm: off (default) or login (macOS login or Linux systemd user manager
+                            startup)
   --ssh-key PATH            your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)
   --agents LIST             claude-code, codex, both comma-separated (default) or none
   --agent-permissions MODE  what the agent may change: auto (default; it installs Ubuntu packages
@@ -170,7 +171,7 @@ Flags:
   --git-name NAME           the name on the agent's git commits; with --git-email (asked on a
                             terminal, offering this computer's)
   --git-email ADDRESS       the email on the agent's git commits
-  --tailscale=false         skip Tailscale (a VM is then reachable only from its Mac)
+  --tailscale=false         skip Tailscale (a VM is then reachable only from its host)
   --public-ssh MODE         when SSH closes: auto (outside the tailnet, the LAN included), lan (the
                             LAN keeps it; the default on a LAN), open or closed
   --lan-ports LIST          ssh, local: services found listening to keep open to the LAN: all, none,
@@ -260,7 +261,7 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads local files and checks each local VM's SSH port on the Mac. It shows the last known tailnet address, otherwise the public address or `this Mac`.
+`ls` reads local files and checks each local VM's SSH port on the host. It shows the last known tailnet address, otherwise the public address or `this computer`.
 
 | Status | Means | Command |
 |---|---|---|
@@ -273,7 +274,7 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
-| `VM stopped` | The disk is present but the Mac's SSH port does not answer. | `keelbox start acme` |
+| `VM stopped` | The disk is present but the host's SSH port does not answer. | `keelbox start acme` |
 | `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
 | `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
@@ -411,7 +412,7 @@ Flags:
 
 <!-- keelbox create --help: begin -->
 ```text
-keelbox create [box]: create the box's cloud server or its VM on this Mac, then apply.
+keelbox create [box]: create the box's cloud server or its VM on this computer, then apply.
 
 Examples:
   keelbox create acme
@@ -435,13 +436,13 @@ Lists the sizes the server can change to, with estimated prices where the cloud 
 and asks. The box restarts, so running sessions stop; everything on its disk stays, then
 keelbox applies as usual and rewrites the size in the box's config. On AWS (Lightsail) a
 box can only grow: the instance is replaced by a larger one and cannot shrink again.
-On this Mac, a running VM restarts and a stopped VM stays off. Its disk can only grow.
+On this computer, a running VM restarts and a stopped VM stays off. Its disk can only grow.
 Use --cpus, --memory or --disk for a VM. Resize updates the config without running apply.
 
 Examples:
   keelbox resize acme                           list the sizes with prices, then ask
   keelbox resize acme --size cpx32 --yes        without a terminal
-  keelbox resize devbox --memory 12 --disk 100  a VM on this Mac
+  keelbox resize devbox --memory 12 --disk 100  a VM on this computer
 
 Flags:
   --size SIZE    the size to change to, as the cloud names it: the server type, bundle, Droplet size
@@ -468,7 +469,7 @@ What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#
 
 <!-- keelbox start --help: begin -->
 ```text
-keelbox start [box]: start the box's VM on this Mac.
+keelbox start [box]: start the box's VM on this computer.
 Also puts target.vm.autostart in force. The tmux sessions saved at the stop come back.
 
 Examples:
@@ -480,7 +481,7 @@ Examples:
 
 <!-- keelbox stop --help: begin -->
 ```text
-keelbox stop [box]: shut the box's VM on this Mac down; its disk is kept.
+keelbox stop [box]: shut the box's VM on this computer down; its disk is kept.
 
 Examples:
   keelbox stop devbox  asks first
@@ -491,7 +492,7 @@ Flags:
 <!-- keelbox stop --help: end -->
 
 - Use `start` or `up` to boot a stopped VM. Stopping it again succeeds.
-- `start` and `stop` exit 1 for a VM on another Mac and 2 for other providers.
+- `start` and `stop` exit 1 for a VM on another computer and 2 for other providers.
 
 ### park
 
@@ -1214,7 +1215,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `known_hosts` | Pinned host keys. |
 | `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
-The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Mac caches Ubuntu there too. Login jobs live in `~/Library/LaunchAgents/`.
+The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Ubuntu image is cached there too. Login jobs live in `~/Library/LaunchAgents/` or `~/.config/systemd/user/`.
 
 ## Environment
 

@@ -37,15 +37,15 @@ func (c *Config) validateVM(add func(string, ...any)) {
 	}
 	// keelbox knows the VM's address, port and host key from making it.
 	if s.Host != "" {
-		add("target.ssh.host: remove it; keelbox finds the VM on this Mac by itself. A tailnet name goes in target.ssh.tailnet_host")
+		add("target.ssh.host: remove it; keelbox finds the VM on this computer by itself. A tailnet name goes in target.ssh.tailnet_host")
 	}
 	if s.Port != 22 {
-		add("target.ssh.port: remove it; keelbox chooses the Mac's port to the VM by itself")
+		add("target.ssh.port: remove it; keelbox chooses the host's port to the VM by itself")
 	}
 	if s.HostKey != "" {
 		add("target.ssh.host_key: remove it; keelbox reads the VM's host key from its console")
 	}
 	if m := c.PublicSSHMode(); m == PublicSSHAuto || m == PublicSSHClosed {
-		add("host.firewall.public_ssh: %s would lock this Mac out of its VM, which it reaches from a private address; set public_ssh: lan. Nothing outside this Mac reaches that port", m)
+		add("host.firewall.public_ssh: %s would lock this computer out of its VM, which it reaches from a private address; set public_ssh: lan. Nothing outside this computer reaches that port", m)
 	}
 }

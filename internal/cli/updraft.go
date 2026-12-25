@@ -78,7 +78,7 @@ func (d upDraft) describe() string {
 	case viaLocal:
 		s = "this machine"
 	case viaVM:
-		s = "an Ubuntu VM on this Mac"
+		s = "an Ubuntu VM on this computer"
 	case viaHetzner:
 		s = "a new Hetzner server"
 		if l := a["location"]; l != "" {

@@ -1,31 +1,35 @@
-# A box in a VM on your Mac
+# A box in a VM on Linux or macOS
 
 ```sh
 keelbox up devbox --provider vm
 keelbox attach devbox
 ```
 
-keelbox makes an Ubuntu 24.04 VM on this Mac and sets it up like any other box. There is no account to open and no bill. The box works while the Mac is awake.
+keelbox makes an Ubuntu 24.04 VM on this computer and sets it up like any other box. There is no cloud account or bill. The box works while the computer is awake.
 
 ## What you need
 
-- A Mac with Apple silicon, macOS 13 or later and 8 GB of memory. 16 GB leaves more room for macOS.
-- About 20 GB of free disk to start with. The disk file grows as the box fills it, up to the size you choose.
+Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk file grows as the box fills it, up to the size you choose.
 
-You install nothing else. keelbox downloads Lima, which runs the VM, and the Ubuntu image, up to 650 MB together. It checks both against checksums in the release and keeps them to itself: a Lima from Homebrew is neither used nor changed.
+On a Mac you need Apple silicon and macOS 13 or later. There is nothing else to install.
+
+On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU with its socket network backend, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver. On Ubuntu 24.04 or later install the packages for your CPU.
+
+```sh
+# amd64
+sudo apt install qemu-system-x86 ovmf qemu-utils passt openssh-client
+
+# arm64
+sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils passt openssh-client
+```
+
+If `/dev/kvm` is missing, enable hardware virtualisation in the firmware. Inside a VM the outer host must allow nested virtualisation. If the device belongs to the `kvm` group and you lack access, run `sudo usermod -aG kvm "$USER"`, then log out and back in. keelbox requires KVM and refuses emulation.
 
 ## Set it up
 
-`keelbox up` offers "An Ubuntu VM on this Mac" as a place for the box. It asks for:
+Choose “An Ubuntu VM on this computer” in `keelbox up`. The default is half the host's cores (2 to 4), a quarter of its memory (4 to 8 GB) and 64 GB of disk. Without a terminal use `--cpus`, `--memory`, `--disk` and `--autostart`.
 
-| Question | Preselected |
-|---|---|
-| CPUs, memory and disk | half the Mac's cores (2 to 4), a quarter of its memory (4 to 8 GB), 64 GB of disk |
-| When should macOS start the VM? | Never: you do |
-
-The other questions, and signing in, are those of [your first box](../getting-started.md#step-4-agents-and-access). Without a terminal, use `--cpus`, `--memory`, `--disk` and `--autostart`.
-
-If setup stops, `keelbox up devbox` carries on with the same VM.
+keelbox downloads its own Lima and Ubuntu image, about 650 MB together, and checks both against the release checksums. It leaves any other Lima installation alone. If setup stops, `keelbox up devbox` carries on with the same VM.
 
 ## Turn it off and on
 
@@ -34,21 +38,21 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits for Ubuntu to shut down, up to five minutes, and gives the memory back to macOS; the disk stays. `keelbox ls` shows which VMs are stopped. Commands that use the box, such as `attach` and `status`, do not start a stopped one: they say how to.
+`stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls` shows stopped VMs. Commands such as `attach` and `status` leave them off.
 
-To have macOS start the VM when you log in, set `target.vm.autostart: login` in the box's config and run `keelbox start devbox`. `"off"`, the default, ends that.
+Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. macOS uses a login item. Linux needs systemd 250 or later. The VM starts once when your user manager starts. With lingering enabled this can be at boot. Without it, logging out of your last session can end the VM. Stop it first.
 
 ## Sleep
 
-The VM pauses while the Mac sleeps, and so does the agent. Closing a MacBook's lid is enough. keelbox does not change the Mac's power settings. For work that runs overnight, keep the Mac awake and plugged in, or use [a server](where-to-run.md).
+The VM and agent pause while the host sleeps. For overnight work keep the computer awake and plugged in, or use [a server](where-to-run.md).
 
 ## Reach it from other devices
 
-Say yes to Tailscale, and your phone and other computers reach the box at its tailnet address while the Mac is awake: [sessions from a phone](sessions.md). Without Tailscale only this Mac reaches it. Only this Mac starts, stops, resizes or deletes the VM.
+Say yes to Tailscale to reach the box from [a phone](sessions.md) or another computer. Only this computer manages the VM.
 
 ## Your files
 
-Projects live on the VM's disk. No folder of the Mac is shared with it, so clone repositories in the box. macOS's Time Machine copies the whole disk file each time it changes; [back up the box](backups.md) for copies of single files.
+Clone repositories inside the box. No host folder is shared. [Back up the box](backups.md) for copies of individual files.
 
 ## Change its size
 
@@ -60,7 +64,7 @@ A running box restarts. The disk only grows.
 
 ## Network
 
-The box reaches the internet and whatever the Mac reaches: your LAN, and your tailnet while the Mac is on one. It also reaches the Mac's own services that listen on every network, such as Remote Login, file sharing or a dev server on `0.0.0.0`. It does not reach what listens on `127.0.0.1` only. From outside the Mac nothing reaches the VM but your tailnet. To see a dev server in the box, use [a preview](previews.md). More: [the security model](../security-model.md#a-vm-on-your-mac).
+The guest reaches the internet, your LAN, tailnet and services on the host's LAN address. The SSH forward binds only to host loopback. For a dev server use [a preview](previews.md). See the [security model](../security-model.md#a-local-vm).
 
 ## Remove it
 
@@ -68,4 +72,4 @@ The box reaches the internet and whatever the Mac reaches: your LAN, and your ta
 keelbox destroy devbox
 ```
 
-This deletes the VM and its disk, after the same check for work that is only on the box as on a server. With the last VM, keelbox's Lima and the Ubuntu image go too. `keelbox forget devbox` leaves the VM and its config on the Mac, and prints the command that takes it up again as it was.
+This deletes the VM and disk after checking for work only on the box. Removing the last VM removes keelbox's Lima and image too. `keelbox forget devbox` keeps the VM and config. Run `keelbox up devbox` to take them up again.

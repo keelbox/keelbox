@@ -184,7 +184,7 @@ func needsVM(cmd string, cfg *config.Config, stderr io.Writer) int {
 	if isCloud(cfg.Target.Provider) {
 		other = "to stop paying for its server and keep the disk: keelbox park " + cfg.Box + "; to bring it back: keelbox resume " + cfg.Box
 	}
-	failf(stderr, "%s is for a box in a VM on your Mac, and %s is provider %s; %s", cmd, cfg.Box, cfg.Target.Provider, other)
+	failf(stderr, "%s is for a box in a VM on your computer, and %s is provider %s; %s", cmd, cfg.Box, cfg.Target.Provider, other)
 	return 2
 }
 

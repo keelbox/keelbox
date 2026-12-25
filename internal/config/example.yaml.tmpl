@@ -17,7 +17,7 @@ target:
   # aws:     create an Amazon Lightsail instance through your AWS CLI (keelbox up or keelbox create).
   # digitalocean: create a Droplet through your doctl CLI (keelbox up or keelbox create).
   # gcp:     create a Compute Engine VM through your gcloud CLI (keelbox up or keelbox create).
-  # vm:      create an Ubuntu VM on this Apple silicon Mac (keelbox up or keelbox create).
+  # vm:      create an Ubuntu VM on Linux with KVM or an Apple silicon Mac (keelbox up or keelbox create).
   provider: {{.Provider}}
 {{- if eq .Provider "ssh"}}
   ssh:
@@ -101,7 +101,7 @@ target:
     {{pad 35 (print "cpus: " .VM.CPUs)}}# change these three with keelbox resize {{.Box}}
     memory_gib: {{.VM.MemoryGiB}}
     {{pad 35 (print "disk_gib: " .VM.DiskGiB)}}# the most the disk grows to; projects are on it
-    {{pad 35 (print "autostart: " (q .VM.Autostart))}}# off, or start the VM at login; then keelbox start {{.Box}}
+    {{pad 35 (print "autostart: " (q .VM.Autostart))}}# off, or login (macOS login or systemd user startup). Then keelbox start {{.Box}}
   {{- if .IdentityFile}}
   ssh:
     identity_file: {{q .IdentityFile}}
@@ -131,7 +131,7 @@ target:
   #   zone: europe-west3-a             # a Compute Engine zone
   #   machine_type: e2-medium          # the VM's machine type; keelbox up lists some
   #   project: my-project              # the Google Cloud project id; unset: gcloud's own
-  # vm:                                # on an Apple silicon Mac
+  # vm:                                # on Linux with KVM or an Apple silicon Mac
   #   cpus: 4
   #   memory_gib: 8
   #   disk_gib: 64

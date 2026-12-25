@@ -334,7 +334,7 @@ func isCloud(provider string) bool {
 }
 
 // makesMachine reports whether keelbox creates and deletes the provider's
-// machines: a cloud's servers, or VMs on this Mac.
+// machines: a cloud's servers, or VMs on this computer.
 func makesMachine(provider string) bool {
 	return isCloud(provider) || provider == config.ProviderVM
 }

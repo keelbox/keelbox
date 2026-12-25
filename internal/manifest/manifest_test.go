@@ -52,3 +52,29 @@ func TestCompareReleases(t *testing.T) {
 		}
 	}
 }
+
+func TestVMPlatforms(t *testing.T) {
+	m, err := ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, suffix := range map[string]string{"darwin-arm64": "Darwin-arm64", "linux-amd64": "Linux-x86_64", "linux-arm64": "Linux-aarch64"} {
+		if url := m.LimaURL(key); !strings.HasSuffix(url, "/lima-"+m.Lima.Version+"-"+suffix+".tar.gz") {
+			t.Error(url)
+		}
+		sum := m.Lima.SHA256[key]
+		delete(m.Lima.SHA256, key)
+		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "lima.sha256."+key) {
+			t.Errorf("missing %s: %v", key, err)
+		}
+		m.Lima.SHA256[key] = sum
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		sum := m.UbuntuImage.SHA256[arch]
+		delete(m.UbuntuImage.SHA256, arch)
+		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "ubuntu_image.sha256."+arch) {
+			t.Errorf("missing %s: %v", arch, err)
+		}
+		m.UbuntuImage.SHA256[arch] = sum
+	}
+}

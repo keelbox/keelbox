@@ -225,8 +225,8 @@ func TestPublicSSHOpenModeNeverCloses(t *testing.T) {
 	}
 }
 
-// In a VM on a Mac there is no public SSH: nothing to close, to warn of, or
-// to undo when the Mac comes back over its own port.
+// In a VM on a local host there is no public SSH: nothing to close, to warn of, or
+// to undo when the host comes back over its own port.
 func TestPublicSSHInAVM(t *testing.T) {
 	s := newSim(t)
 	s.tailscale = "Running"
@@ -235,14 +235,14 @@ func TestPublicSSHInAVM(t *testing.T) {
 	}
 	e := simEnv(t, s, testConfig(t, "host:\n  firewall:\n    public_ssh: lan\n"))
 	if primer := RenderPrimer(e); !strings.Contains(primer, "testbox.keelbox") || !strings.Contains(primer, "keelbox ssh-config") || strings.Contains(primer, "then SSH only there") {
-		t.Error("the VM primer must give the Mac's SSH route")
+		t.Error("the VM primer must give the host's SSH route")
 	}
-	for _, from := range []string{overTailnet, "192.168.5.2 50000 192.168.5.15 22"} {
+	for _, from := range []string{overTailnet, "192.168.5.2 50000 192.168.5.15 22", "192.168.105.2 50000 192.168.105.15 22"} {
 		applyVia(t, e, from, "admin")
 		if s.publicSSHClosed(t) {
 			t.Fatalf("closed by an apply over %q", from)
 		}
-		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open (to the Mac it runs on)") {
+		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open (to the host it runs on)") {
 			t.Errorf("doctor: %+v", f)
 		}
 	}

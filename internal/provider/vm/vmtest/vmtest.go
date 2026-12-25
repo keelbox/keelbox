@@ -56,6 +56,8 @@ type Lima struct {
 	Hook func(command string)
 	// EnableFails makes autostart enable fail once its job is written.
 	EnableFails error
+	// BrokenOnce makes the next list report a transient startup state.
+	BrokenOnce bool
 	// Mute leaves the host keys off the console.
 	Mute bool
 	// Downloads counts the requests for Lima and for the image.
@@ -88,8 +90,10 @@ func New(t *testing.T) (*vm.VMs, *Lima) {
 		t.Fatal(err)
 	}
 	pins := *m
-	pins.Lima.SHA256 = map[string]string{"arm64": sum(l.Tarball)}
-	pins.UbuntuImage.SHA256 = map[string]string{"arm64": sum(l.Image)}
+	for k := range pins.Lima.SHA256 {
+		pins.Lima.SHA256[k] = sum(l.Tarball)
+	}
+	pins.UbuntuImage.SHA256 = map[string]string{"arm64": sum(l.Image), "amd64": sum(l.Image)}
 	// A short path: the VM's sockets have to fit.
 	dir, err := os.MkdirTemp("/tmp", "kbvm-")
 	if err != nil {
@@ -104,6 +108,7 @@ func New(t *testing.T) (*vm.VMs, *Lima) {
 		_ = os.RemoveAll(dir)
 	})
 	v := vm.New(filepath.Join(dir, "vm"), filepath.Join(dir, "cache"), &pins)
+	v.OS, v.Arch = "darwin", "arm64"
 	v.Run, v.HTTP = l, &http.Client{Transport: l}
 	v.FirstPort += os.Getpid() * 37 % 750 // packages are tested side by side
 	return v, l
@@ -220,7 +225,12 @@ func (l *Lima) Run(ctx context.Context, _, home string, args ...string) ([]byte,
 	}
 	switch args[0] {
 	case "list":
-		return json.Marshal(map[string]any{"name": in.Name, "status": in.Status, "dir": in.Dir, "cpus": in.CPUs,
+		status := in.Status
+		if l.BrokenOnce {
+			l.BrokenOnce = false
+			status = "Broken"
+		}
+		return json.Marshal(map[string]any{"name": in.Name, "status": status, "dir": in.Dir, "cpus": in.CPUs,
 			"memory": in.Memory << 30, "disk": in.Disk << 30, "sshLocalPort": in.Port, "param": in.Param})
 	case "start":
 		return nil, in.on(l.Mute)

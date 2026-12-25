@@ -79,6 +79,27 @@ func wantRun(t *testing.T, code int, want string, args ...string) string {
 	return out
 }
 
+func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	host := vm.Host{OS: vms.OS, Arch: vms.Arch, CPUs: 8, MemoryGiB: 32, FreeGiB: 100}
+	vmHost = func(context.Context) vm.Host { return host }
+	vmBox(t, "devbox")
+	wantRun(t, 1, "/dev/kvm", "create", "devbox")
+	if lima.Downloads != 0 || len(lima.Instances) != 0 {
+		t.Fatal("started creating a VM without KVM")
+	}
+	host.Virtualisation = true
+	wantRun(t, 0, "downloading Ubuntu", "create", "devbox")
+	host.Virtualisation = false
+	wantRun(t, 1, "/dev/kvm", "resize", "devbox", "--memory", "12", "--yes")
+	wantRun(t, 0, "shutting devbox down", "stop", "devbox", "--yes")
+	wantRun(t, 1, "/dev/kvm", "start", "devbox")
+	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
+}
+
 func TestVMLifecycle(t *testing.T) {
 	isolate(t)
 	lima, applies := onMac(t)
@@ -88,7 +109,7 @@ func TestVMLifecycle(t *testing.T) {
 	if len(lima.Instances) != 1 || *applies != 1 {
 		t.Fatalf("%d VMs, %d applies", len(lima.Instances), *applies)
 	}
-	wantRun(t, 1, "has a VM on this Mac already; start it: keelbox start devbox", "create", "devbox")
+	wantRun(t, 1, "has a VM on this computer already; start it: keelbox start devbox", "create", "devbox")
 
 	// Stopping asks; it and starting may be repeated.
 	wantRun(t, 2, "keelbox stop devbox --yes", "stop", "devbox")
@@ -103,7 +124,7 @@ func TestVMLifecycle(t *testing.T) {
 	if len(lima.Calls) != calls {
 		t.Errorf("commands that only use the box ran %v", lima.Calls[calls:])
 	}
-	if row := listRow("devbox"); row.state != stateStopped || row.address != "this Mac" {
+	if row := listRow("devbox"); row.state != stateStopped || row.address != "this computer" {
 		t.Errorf("ls: %+v", row)
 	}
 	if row := fetchStatusAllRow(context.Background(), "devbox"); row.Reach != reachStopped || statusAllExit([]statusAllRow{row}) != 0 {
@@ -280,7 +301,7 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 	if err := s.CopyPinsFrom(pinnedAs(a, publicAddr(a, ""))); err != nil || !s.IsKnown() {
 		t.Errorf("pins did not follow to the tailnet: %v", err)
 	}
-	// This Mac uses the VM's own port all the same, also when the tailnet
+	// This computer uses the VM's own port all the same, also when the tailnet
 	// address answers.
 	a.Target.SSH.TailnetHost = loopback(rb).String()
 	if got := reach(context.Background(), a, publicAddr(a, ""), io.Discard); got != loopback(ra) {
@@ -315,7 +336,7 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 }
 
 // On another computer the box is reached over the tailnet, and its VM is
-// left to the Mac that holds it.
+// left to the host that holds it.
 func TestVMFromAnotherComputer(t *testing.T) {
 	isolate(t)
 	onMac(t)
@@ -327,7 +348,7 @@ func TestVMFromAnotherComputer(t *testing.T) {
 	if a := publicAddr(cfg, ""); a.host != "" {
 		t.Errorf("address %s", a)
 	}
-	wantRun(t, 1, "If it is on another Mac", "stop", "devbox", "--yes")
+	wantRun(t, 1, "If it is on another computer", "stop", "devbox", "--yes")
 }
 
 func TestVMStandaloneConfig(t *testing.T) {
@@ -362,7 +383,7 @@ func TestUpVM(t *testing.T) {
 	onMac(t)
 	r := &fakeRunner{signed: true}
 	code, out := upWith(t, r, script(
-		"3",      // where: a VM on this Mac
+		"3",      // where: a VM on this computer
 		"devbox", // name
 		"n",      // not the suggested size
 		"6",      // CPUs
@@ -386,7 +407,7 @@ func TestUpVM(t *testing.T) {
 	if cfg.PublicSSHMode() != config.PublicSSHLAN || st.Via != viaVM {
 		t.Errorf("public_ssh %s, via %s", cfg.PublicSSHMode(), st.Via)
 	}
-	for _, want := range []string{"4 to 28 GB of memory", "up to 650 MB", "It pauses while the Mac sleeps", "This Mac and your tailnet reach it", "keelbox stop devbox"} {
+	for _, want := range []string{"4 to 28 GB of memory", "about 650 MB", "It pauses while the host sleeps", "This computer and your tailnet reach it", "keelbox stop devbox"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
@@ -443,7 +464,7 @@ func TestUpVMRefusals(t *testing.T) {
 		t.Errorf("draft %+v", d)
 	}
 	code, out := upWith(t, r, nil, "up", "devbox", "--provider", "vm", "--yes")
-	if code != 2 || !strings.Contains(out, "Mac with Apple silicon") || !strings.Contains(out, "keelbox up devbox --provider ssh") {
+	if code != 2 || !strings.Contains(out, "/dev/kvm") || !strings.Contains(out, "keelbox up devbox --provider ssh") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	for _, c := range whereChoices() {

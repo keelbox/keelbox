@@ -184,8 +184,8 @@ func forgetPlanFor(box string, cfg *config.Config) forgetPlan {
 	}
 	if r, _ := vmOf(cfg); r != nil {
 		plan.serverKey = "the VM"
-		plan.server = "stays on this Mac with its disk. keelbox up " + cfg.Box + " takes it up again as it is. To delete it instead: keelbox destroy " + box
-		plan.after = "Its VM and disk stay on this Mac; to take it up again: keelbox up " + cfg.Box + "."
+		plan.server = "stays on this computer with its disk. keelbox up " + cfg.Box + " takes it up again as it is. To delete it instead: keelbox destroy " + box
+		plan.after = "Its VM and disk stay on this computer; to take it up again: keelbox up " + cfg.Box + "."
 		return plan
 	}
 	left, cloud := cloudLeft[cfg.Target.Provider]

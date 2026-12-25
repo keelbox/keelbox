@@ -16,7 +16,7 @@ func TestVMDefaults(t *testing.T) {
 		t.Errorf("target.vm: %+v, want %+v", c.Target.VM, want)
 	}
 	// Written into the config itself, so that the box, whose copy names no
-	// VM, keeps the Mac's private address too.
+	// VM, keeps the host's private address too.
 	if c.Host.Firewall.PublicSSH != PublicSSHLAN {
 		t.Errorf("public_ssh: %q", c.Host.Firewall.PublicSSH)
 	}

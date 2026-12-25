@@ -169,7 +169,7 @@ A development build, whose `version` shows a git description or `dev`, never dow
 | `caddy.version`, `caddy.sha512` | exact | Installs that Caddy for previews from the release tarball, checked against the SHA-512. |
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
 | `tmux.resurrect`, `tmux.continuum` | exact | Only Resurrect is installed. |
-| `lima`, `ubuntu_image` | exact | Fetched on a Mac for a box in a VM. |
+| `lima`, `ubuntu_image` | exact | Lima per host platform, Ubuntu per guest CPU. |
 
 Only the [release check](../maintaining.md#release) reads `# pin-waiver:` comments. Each gives the `pin`, current or proposed `version` and `reason`. The `expires` date is inclusive in UTC and at most 30 days ahead. The optional `advisories` list holds the waived IDs or `[node]`.
 
