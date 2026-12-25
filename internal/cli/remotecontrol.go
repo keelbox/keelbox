@@ -20,6 +20,8 @@ import (
 // Code's own commands on the user's terminal; it reads nothing they print.
 // Of what Claude Code keeps on the box it asks one yes/no question, answered
 // by an exit code (rcAnswered, docs/adr/0073-remote-control-first-run-ends-by-itself.md).
+// On the box, the first run's errors stop at the answers (rcRelay,
+// docs/adr/0113-remote-control-first-run-errors.md).
 
 // userctl reaches the agent's own service manager, also from a sudo shell
 // on the box, which has no XDG_RUNTIME_DIR.
@@ -39,6 +41,8 @@ const (
 	// started it meanwhile, that copy gets the signal too, the one a stop
 	// of the unit sends, and the unit is restarted next in any case.
 	rcInterrupt = `pkill -INT -u "$(id -u)" -f '^([^ ]*/)?claude remote-control '`
+	// rcErrors shows the user the service's last lines.
+	rcErrors = "journalctl --user -u " + modules.RemoteControlUnit + " -n 5 -o cat --no-pager"
 )
 
 // rcAnsweredPy looks up Claude Code's record of its two first-run answers in
@@ -57,6 +61,35 @@ const rcAnsweredPy = `import json,os,sys; sys.excepthook=lambda *a: os._exit(2);
 // resolves. Without python3 the shell exits 127: not an answer either.
 func rcAnswered(dir string) string {
 	return "python3 -I -c '" + rcAnsweredPy + "' " + quoteSh(dir)
+}
+
+// rcRelayPy runs the server, its arguments after the first, on the user's
+// terminal, and relays what the server writes to stderr: at once, but not
+// from the moment the check, its first argument, says that both answers are
+// in. A question comes before its answer, so none is held back, whichever
+// stream Claude Code asks on. stderr is a terminal of its own, the size of
+// the user's, so that Claude Code sees three terminals as it would without
+// the relay. A Ctrl-C reaches the server as before, and the relay ends when
+// the server has. It looks at none of the text and keeps none of it.
+const rcRelayPy = `import fcntl, os, select, signal, subprocess, sys, termios
+signal.signal(signal.SIGINT, lambda *a: None)
+ours, theirs = os.openpty()
+if os.isatty(2):
+    fcntl.ioctl(theirs, termios.TIOCSWINSZ, fcntl.ioctl(2, termios.TIOCGWINSZ, bytes(8)))
+server = subprocess.Popen(sys.argv[2:], stderr=theirs)
+while True:
+    ended = server.poll() is not None
+    if select.select([ours], [], [], 0 if ended else 0.1)[0]:
+        text = os.read(ours, 65536)
+        if subprocess.call(["sh", "-c", sys.argv[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+            os.write(2, text)
+    elif ended:
+        break
+`
+
+// rcRelay is cmd, the server's command line, run under that relay.
+func rcRelay(dir, cmd string) string {
+	return "python3 -I -c " + quoteSh(rcRelayPy) + " " + quoteSh(rcAnswered(dir)) + " " + cmd
 }
 
 // rcAnswer is what the box says about the two first-run answers.
@@ -163,12 +196,13 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 	}
 	dir := "~/" + cfg.RemoteControlDir()
 	cmd := modules.RemoteControlCommand(cfg.RemoteControlSpawn(), cfg.Box)
-	for first := true; ; first = false {
-		starting := "starting Claude Code Remote Control as a service"
-		if !first {
+	for ; ; answers = rcAnswers(ctx, cfg, sh) {
+		if answers != rcBoth {
+			rcSeed(ctx, cfg, sh, v, dir, cmd, answers, stdout)
 			answers = rcAnswers(ctx, cfg, sh)
 		}
-		if answers == rcBoth || rcSeed(ctx, cfg, sh, v, dir, cmd, answers, stdout) {
+		starting := "starting Claude Code Remote Control as a service"
+		if answers == rcBoth {
 			starting = "both answers are in: " + starting
 		}
 		v.line(stdout, name, v.st.Dim("…"), starting)
@@ -178,8 +212,13 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 			return true
 		}
 		msg := "Claude Code Remote Control is not running: Claude Code still needs both answers: yes to enable Remote Control, and yes to trust " + dir + ", a question that starts on No."
-		if rcAnswers(ctx, cfg, sh) == rcBoth {
-			// Not the answers, then: Claude Code's own reason is in the journal.
+		// A check that missed the answers just after the terminal run can
+		// see them by the time we have waited for the service.
+		if answers == rcBoth || rcAnswers(ctx, cfg, sh) == rcBoth {
+			// Not the answers, then: Claude Code's own reason is in the
+			// journal, and the relay kept it off the terminal.
+			v.line(stdout, name, v.st.Bang(), "Claude Code Remote Control did not stay up; the last lines of its log:")
+			_ = sh.interactive(ctx, rcErrors)
 			msg = "Claude Code Remote Control is not running, though both first-run answers are recorded. Its errors: keelbox ssh " + cfg.Box + ", then journalctl --user -u " + modules.RemoteControlUnit + "."
 		}
 		if v.st.Live {
@@ -216,11 +255,11 @@ var rcAsk, rcConnect = 2 * time.Second, 6 * time.Second
 
 // rcSeed runs the server once on the user's terminal, after saying what
 // Claude Code will ask and what to answer. Once the box records both
-// answers, keelbox ends that run from the box side, and rcSeed reports
-// true; a run the user ended, or one Claude Code ended after a no, is false.
-// With answers that cannot be told (rcCannotTell) it promises nothing, and
-// only the user's Ctrl-C ends the run.
-func rcSeed(ctx context.Context, cfg *config.Config, sh *shell, v signInView, dir, cmd string, answers rcAnswer, stdout io.Writer) bool {
+// answers, keelbox ends that run from the box side, unless the user or
+// Claude Code has. With answers that cannot be told (rcCannotTell) it
+// promises nothing, only the user's Ctrl-C ends the run, and all that
+// Claude Code writes reaches the terminal.
+func rcSeed(ctx context.Context, cfg *config.Config, sh *shell, v signInView, dir, cmd string, answers rcAnswer, stdout io.Writer) {
 	lead := "Claude Code asks two questions the first time. Answer yes to both:"
 	// Claude Code has asked these in both orders, so they are not numbered.
 	// Since Claude Code 2.1.352 the trust question starts on No, so a
@@ -251,54 +290,56 @@ func rcSeed(ctx context.Context, cfg *config.Config, sh *shell, v signInView, di
 	_, _ = sh.succeeds(ctx, rcStop)
 	// The server has the terminal: ssh gets its file descriptors, and
 	// keelbox reads nothing that passes through (ADR 0014).
-	run := func() { _ = sh.interactive(ctx, "cd "+dir+" && "+cmd) }
-	ended := false
+	run := func(cmd string) { _ = sh.interactive(ctx, "cd "+dir+" && "+cmd) }
 	if answers == rcCannotTell {
-		run()
+		run(cmd)
 	} else {
-		ended = rcRunUntilAnswered(ctx, cfg, sh, run)
+		rcRunUntilAnswered(ctx, cfg, sh, func() { run(rcRelay(cfg.RemoteControlDir(), cmd)) })
+		// Claude Code shows the cursor again on stderr, which the relay may
+		// have dropped.
+		restoreTerminal()
 	}
 	v.close(stdout)
-	return ended
 }
 
 // rcRunUntilAnswered is run with a watch on the two answers beside it, over
 // ssh connections of its own. It returns when run has returned and the
 // watch has ended, so no check and no signal is under way when the service
-// is started; true means keelbox ended the run.
-func rcRunUntilAnswered(ctx context.Context, cfg *config.Config, sh *shell, run func()) bool {
+// is started.
+func rcRunUntilAnswered(ctx context.Context, cfg *config.Config, sh *shell, run func()) {
 	running, stop := context.WithCancel(ctx)
-	ended := make(chan bool, 1)
-	go func() { ended <- rcEndWhenAnswered(ctx, running, cfg, sh) }()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rcEndWhenAnswered(ctx, running, cfg, sh)
+	}()
 	run()
 	stop()
-	return <-ended
+	<-ended
 }
 
 // rcEndWhenAnswered asks the box every rcAsk whether both answers are in,
 // for as long as the terminal run goes on (running). When they are, it
-// leaves Claude Code rcConnect to connect, then interrupts it once and
-// reports whether a process took the signal. It gives up, leaving the run
-// to the user's Ctrl-C, as soon as the check cannot tell. It never touches
-// the local ssh that holds the terminal: that ends by itself when the
-// server does, and restores the terminal as it always does.
-func rcEndWhenAnswered(ctx, running context.Context, cfg *config.Config, sh *shell) bool {
+// leaves Claude Code rcConnect to connect, then interrupts it once. It
+// gives up, leaving the run to the user's Ctrl-C, as soon as the check
+// cannot tell. It never touches the local ssh that holds the terminal: that
+// ends by itself when the server does, and restores the terminal as it
+// always does.
+func rcEndWhenAnswered(ctx, running context.Context, cfg *config.Config, sh *shell) {
 	for rcSleep(running, rcAsk) {
 		switch rcAnswers(running, cfg, sh) {
 		case rcNotBoth:
 			continue
 		case rcCannotTell:
-			return false
+			return
 		}
-		if !rcSleep(running, rcConnect) {
-			return false
+		if rcSleep(running, rcConnect) {
+			// Under ctx, not running: the run ends because of this signal,
+			// and that must not cut short the command that sends it.
+			_, _ = sh.succeeds(ctx, rcInterrupt)
 		}
-		// Under ctx, not running: the run ends because of this signal, and
-		// that must not cut short the command that sends it.
-		ok, _ := sh.succeeds(ctx, rcInterrupt)
-		return ok
+		return
 	}
-	return false
 }
 
 // rcRestartedSince reports a unit that systemd is restarting after failures.

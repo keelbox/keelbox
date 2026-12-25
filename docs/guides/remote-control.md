@@ -24,7 +24,9 @@ keelbox apply acme
 keelbox login acme claude-code
 ```
 
-Claude Code asks on your terminal whether to trust `~/projects` and whether to enable Remote Control. Answer yes to both; keelbox answers neither for you. The trust question starts on No, so Enter alone declines it. At `Connected`, keelbox hands over to a background service and gives your terminal back (press `Ctrl-C` if it does not).
+Claude Code asks whether to trust `~/projects` and enable Remote Control. Answer yes to both. The trust question starts on No, so Enter alone declines it.
+
+After both answers, keelbox hands over to a background service. If the terminal stays at `Connected`, press `Ctrl-C`. If the service fails to stay up after both answers are recorded, keelbox shows the last lines of its log.
 
 If you decline, Remote Control stays off and `keelbox login` exits 1. Run the login again to retry.
 
