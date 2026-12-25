@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0-rc.1](https://github.com/keelbox/keelbox/compare/v0.5.1...v0.6.0-rc.1) (2026-12-25)
+
+### Features
+
+* Run an Ubuntu 24.04 box on an Apple silicon Mac with `keelbox up NAME --provider vm`. Start, stop and resize it locally. The guest has its own disk and gets no shared Mac folders or forwarded SSH agent. ([#60](https://github.com/keelbox/keelbox/pull/60))
+
+### Bug Fixes
+
+* Avoid a blank `Error:` after the first Claude Code Remote Control setup. If the service stops, show the end of its log. ([#59](https://github.com/keelbox/keelbox/pull/59))
+* Update mise to 2026.12.17 for two security fixes. ([#61](https://github.com/keelbox/keelbox/pull/61))
+
 ## [0.5.1](https://github.com/keelbox/keelbox/compare/v0.5.0...v0.5.1) (2026-12-22)
 
 
