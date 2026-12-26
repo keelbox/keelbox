@@ -97,6 +97,19 @@ func (idx *Index) Checksum(version, platform string) (string, bool) {
 	return "", false
 }
 
+// listsVersion also recognises older releases with checksums for other platforms.
+func (idx *Index) listsVersion(version string) bool {
+	if version == idx.Version {
+		return true
+	}
+	for key := range idx.Checksums {
+		if strings.HasPrefix(key, version+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // Fetcher downloads and caches release binaries.
 type Fetcher struct {
 	IndexURL string // default IndexURL; KEELBOX_INDEX_URL, which must be HTTPS
@@ -237,6 +250,9 @@ func (f *Fetcher) Fetch(ctx context.Context, idx *Index, version, platform, dest
 	asset := PlatformAsset(platform)
 	indexSum, ok := idx.Checksum(version, platform)
 	if !ok {
+		if idx.listsVersion(version) {
+			return fmt.Errorf("the channel index lists no checksum for keelbox %s %s; refusing to download it", version, platform)
+		}
 		return fmt.Errorf("%w: it lists no checksum for keelbox %s %s; refusing to download it", ErrNotListed, version, platform)
 	}
 	dir := strings.TrimRight(f.BaseURL, "/")
