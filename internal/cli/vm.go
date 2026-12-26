@@ -361,6 +361,9 @@ func (v *vmRun) boot(r *vm.Record) error {
 		if err := s.Pin(keys); err != nil {
 			return err
 		}
+		if err := v.vms.Pinned(r); err != nil {
+			return err
+		}
 		if !known {
 			v.view.note("pinned its host key %s, read from its console", keys[0].Fingerprint())
 		}

@@ -2,6 +2,8 @@ package vm
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,5 +51,25 @@ func TestLoginWaitsForDNS(t *testing.T) {
 	cancel()
 	if waitForDNS(ctx, func() string { return "" }, time.Hour) {
 		t.Fatal("waited past cancellation")
+	}
+}
+
+func TestQEMUProbesWithoutDefaultMachine(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "qemu-system-aarch64")
+	script := `#!/bin/sh
+case "$*" in
+  "-M none -accel help") echo "tcg kvm" ;;
+  "-M none -netdev help") echo "socket user" ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !qemuHas(t.Context(), exe, "-accel", "kvm") || !qemuHas(t.Context(), exe, "-netdev", "socket") {
+		t.Fatal("could not probe QEMU without a default board")
+	}
+	if qemuHas(t.Context(), exe, "-netdev", "kvm") {
+		t.Fatal("accepted an absent backend")
 	}
 }

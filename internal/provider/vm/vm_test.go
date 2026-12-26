@@ -39,7 +39,13 @@ func unasked(context.Context) error { return errors.New("no answer") }
 func used(t *testing.T, v *vm.VMs, box string) *vm.Record {
 	t.Helper()
 	r := create(t, v, box)
-	if err := errors.Join(v.Start(context.Background(), r), v.Stop(context.Background(), r, unasked)); err != nil {
+	if err := v.Start(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Pinned(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Stop(t.Context(), r, unasked); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -265,7 +271,10 @@ func TestCreateAfterAnInterruptedCreate(t *testing.T) {
 	if err := v.Start(ctx, again); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-wrote; err != nil || again.Starting {
+	if err := <-wrote; err != nil || !again.Starting {
+		t.Fatalf("lost pending host keys: %+v, %v", again, err)
+	}
+	if err := v.Pinned(again); err != nil || again.Starting {
 		t.Fatalf("finished start: %+v, %v", again, err)
 	}
 	if err := os.Remove(console); err != nil {
@@ -843,6 +852,15 @@ esac
 			t.Errorf("missing %s: %s", s, data)
 		}
 	}
+	v.ConfigPath = filepath.Join(dir, "new.yaml")
+	t.Setenv("FAIL_RELOAD", "1")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil {
+		t.Fatal("accepted a failed service update")
+	}
+	if got, err := os.ReadFile(link); err != nil || !bytes.Equal(got, data) || r.Autostart() != config.AutostartLogin {
+		t.Fatalf("lost previous login service after failed update: %v", err)
+	}
+	t.Setenv("FAIL_RELOAD", "")
 	in := l.Instances[r.Instance()]
 	marks := in.Param
 	in.Param = nil

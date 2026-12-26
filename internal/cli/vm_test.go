@@ -693,3 +693,50 @@ func TestVMMissingDiskIsNotAStoppedBox(t *testing.T) {
 		t.Errorf("read-only commands ran %q", lima.Calls)
 	}
 }
+
+type cancelAfterBoot struct {
+	vm.Runner
+	cancel context.CancelFunc
+}
+
+func (l cancelAfterBoot) Run(ctx context.Context, exe, home string, args ...string) ([]byte, error) {
+	out, err := l.Runner.Run(ctx, exe, home, args...)
+	if err == nil && args[0] == "start" {
+		l.cancel()
+	}
+	return out, err
+}
+
+func TestVMInterruptedBeforePin(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	v := openVMs()
+	v.OS, v.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	r, _ := vmOf(cfg)
+	s := sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard)
+	if err := s.Pin([]provider.HostKey{{Type: "ssh-ed25519", Blob: "AAAAC3NzaC1lZDI1NTE5AAAAIStale"}}); err != nil || !s.IsKnown() {
+		t.Fatalf("old pin: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	v.Run = cancelAfterBoot{lima, cancel}
+	var out bytes.Buffer
+	if code := (realRunner{}).vmReady(ctx, cfg, options{}, false, &out, &out); code == 0 {
+		t.Fatalf("expected interruption: %s", out.String())
+	}
+	v.Run = lima
+	calls := len(lima.Calls)
+	wantRun(t, 0, "blue runs", "start", "blue")
+	if len(lima.Calls) != calls {
+		t.Fatalf("restarted a running VM: %v", lima.Calls[calls:])
+	}
+	if data, err := os.ReadFile(knownHosts(cfg)); err != nil || !bytes.Contains(data, []byte(vmtest.HostKey)) || bytes.Contains(data, []byte("Stale")) {
+		t.Fatalf("pins after retry: %s, %v", data, err)
+	}
+	if saved, err := vmOf(cfg); err != nil || saved == nil || saved.Starting {
+		t.Fatalf("start still pending: %+v, %v", saved, err)
+	}
+}

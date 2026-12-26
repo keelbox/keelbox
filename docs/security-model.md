@@ -316,7 +316,7 @@ keelbox deletes the server only once the snapshot is complete, and touches only 
 
 ### A local VM
 
-Lima runs in plain mode. It shares no host folders, SSH agent or proxy settings. A single SSH forward listens on the host's `127.0.0.1`. Any local program can connect and must pass sshd's key check. keelbox reads the guest's host keys from its serial console and pins them under the VM's ID. Root in the VM chooses what the console says.
+Lima runs in plain mode. It shares no host folders, SSH agent or proxy settings. A single SSH forward listens on the host's `127.0.0.1`. Any local program can connect and must pass sshd's key check. keelbox reads the guest's host keys from its serial console and pins them under the VM's ID. If startup stops before the keys are saved, the next `keelbox start` reads the console again. Root in the VM chooses what the console says.
 
 On macOS Lima disables host loopback access. On Linux keelbox replaces QEMU's default network with a private socket to passt. IPv4 only, no gateway mapping and no UDP forwards. The VM tests check that the guest cannot reach a loopback listener through its gateway, that no host folder or SSH agent is shared and that a guest dev server stays off host loopback.
 

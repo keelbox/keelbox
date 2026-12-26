@@ -64,15 +64,13 @@ func linuxProblem(ctx context.Context, arch string) string {
 	if !slices.ContainsFunc(firmware, func(path string) bool { fi, err := os.Stat(path); return err == nil && fi.Mode().IsRegular() }) {
 		return "missing UEFI firmware" + install
 	}
-	out, err := exec.CommandContext(probe, qemu(arch), "-accel", "help").Output()
-	if err != nil || !slices.Contains(strings.Fields(string(out)), "kvm") {
+	if !qemuHas(probe, qemu(arch), "-accel", "kvm") {
 		return "QEMU needs KVM support" + install
 	}
-	out, err = exec.CommandContext(probe, qemu(arch), "-netdev", "help").Output()
-	if err != nil || !slices.Contains(strings.Fields(string(out)), "socket") {
+	if !qemuHas(probe, qemu(arch), "-netdev", "socket") {
 		return "QEMU needs the socket network backend" + install
 	}
-	out, err = exec.CommandContext(probe, "/usr/bin/passt", "--help").CombinedOutput()
+	out, err := exec.CommandContext(probe, "/usr/bin/passt", "--help").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
 		return "update passt to a version with --fd and --no-map-gw" + install
 	}
@@ -89,6 +87,13 @@ func linuxProblem(ctx context.Context, arch string) string {
 	}
 
 	return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+}
+
+// Arm QEMU has no default machine. Select none for both feature
+// queries, just as Lima does before it starts a VM.
+func qemuHas(ctx context.Context, exe, option, feature string) bool {
+	out, err := exec.CommandContext(ctx, exe, "-M", "none", option, "help").Output()
+	return err == nil && slices.Contains(strings.Fields(string(out)), feature)
 }
 
 func waitForDNS(ctx context.Context, lookup func() string, interval time.Duration) bool {

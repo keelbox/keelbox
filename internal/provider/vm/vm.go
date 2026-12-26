@@ -74,7 +74,8 @@ type Record struct {
 	// nothing, and creating the VM starts over.
 	Created bool `json:"created"`
 	// Lima can keep booting after an interrupt. Its PID files make it
-	// look running before Ubuntu has written its host keys.
+	// look running before Ubuntu has written its host keys. Keep the
+	// start pending until the client has pinned those keys.
 	Starting bool `json:"starting,omitempty"`
 	// Stopping is set while Ubuntu shuts down because keelbox asked it to.
 	// It takes no SSH then, and must not be cut off for that.
@@ -259,10 +260,20 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 }
 
 func (v *VMs) started(r *Record) error {
-	r.Created, r.Starting, r.Stopping = true, false, false
+	r.Created, r.Stopping = true, false
 	if err := os.Remove(v.seed(r)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return v.save(r)
+}
+
+// Pinned finishes a start after the client has saved the host keys.
+// Until then an old pin on disk must not prevent a retry.
+func (v *VMs) Pinned(r *Record) error {
+	if !r.Starting {
+		return nil
+	}
+	r.Starting = false
 	return v.save(r)
 }
 
