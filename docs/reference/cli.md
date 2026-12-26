@@ -265,7 +265,7 @@ Flags:
 | Status | Means | Command |
 |---|---|---|
 | `ready` | Set up. | |
-| `ready, sign-ins left` | Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until confirmed running. | `keelbox login acme` |
+| `ready, sign-ins left` | Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
 | `not created` | A cloud box whose server `up` has not created. | `keelbox up acme` |
 | `waiting for the server` | A cloud-config was printed; you create the server. | `keelbox up acme` |
 | `not applied` | Configured, or the server exists; the first apply has not run. | `keelbox up acme` |

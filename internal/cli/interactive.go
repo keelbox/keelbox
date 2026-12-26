@@ -22,6 +22,7 @@ import (
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -456,8 +457,7 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 		if claude == nil || rcAnswers(ctx, cfg, claude) != rcBoth {
 			return false
 		}
-		active, sub, _ := rcState(ctx, claude)
-		return active == "active" && sub == "running"
+		return rcStable(ctx, func() (string, string, string) { return rcState(ctx, claude) })
 	})
 	return out
 }
@@ -858,19 +858,39 @@ func refreshSignIns(cfg *config.Config, o options, signed []string, remoteRunnin
 	if os.Geteuid() == 0 {
 		env.Facts.InvokingUser = os.Getenv("SUDO_USER")
 	}
-	st, save := signInRecord(env)
+	st, _ := signInRecord(env)
 	if len(st.Left) == 0 {
 		return
 	}
+	checkRemote := cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control")
+	pending := contains(st.Left, config.AgentClaudeCode) || contains(st.Left, "remote-control")
+	if checkRemote && pending && remoteRunning != nil && remoteRunning() {
+		signed = append(signed, "remote-control")
+	}
+
+	// The service check can take several seconds. Only lock for the
+	// read and write, and keep any progress another login made meanwhile.
+	update := func() { mergeSignIns(env, signed) }
+	lock := boxLockPath(cfg.Box)
+	if user := env.Facts.InvokingUser; user != "" {
+		_ = system.WithUserLock(env.FS(user), lock, update)
+		return
+	}
+	l, err := runlock.Apply(lock, time.Second)
+	if err != nil {
+		return // up or another command still owns the record
+	}
+	defer l.Unlock()
+	update()
+}
+
+func mergeSignIns(env *engine.Env, signed []string) {
+	st, save := signInRecord(env)
 	// When Claude Code was skipped, up listed it once for both steps.
 	// Signing in on the box alone does not start Remote Control.
-	if cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control") &&
-		(contains(st.Left, config.AgentClaudeCode) || contains(st.Left, "remote-control")) {
-		if remoteRunning != nil && remoteRunning() {
-			signed = append(signed, "remote-control")
-		} else if !contains(st.Left, "remote-control") {
-			st.Left = append(st.Left, "remote-control")
-		}
+	if env.Cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control") &&
+		contains(st.Left, config.AgentClaudeCode) && !contains(st.Left, "remote-control") {
+		st.Left = append(st.Left, "remote-control")
 	}
 	var left []string
 	for _, n := range st.Left {

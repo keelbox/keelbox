@@ -332,6 +332,11 @@ func TestDoctorChecksRemoteControlAfterClaudeSignIn(t *testing.T) {
 	stub.write("check", "1", 0o644)
 	check("remote-control") // running, questions still open
 	stub.write("check", "0", 0o644)
+	stub.write("restarting", "", 0o644)
+	check("remote-control") // active at each check, but restarting between them
+	if err := os.Remove(filepath.Join(stub.dir, "restarting")); err != nil {
+		t.Fatal(err)
+	}
 	check("")
 }
 
@@ -361,5 +366,42 @@ func TestLocalDoctorUsesInvokingAccountForSignInRecord(t *testing.T) {
 	got, ok := decodeUpState(files.ReadFile(path))
 	if !ok || len(got.Left) != 0 || x.Files[path].Owner != "admin" || x.Files[path].Mode != 0o600 {
 		t.Fatalf("record after refresh: %+v, file: %+v", got, x.Files[path])
+	}
+}
+
+func TestSignInRefreshMergesChangesDuringRemoteCheck(t *testing.T) {
+	cfg := setUpBox(t)
+	cfg.Sessions.RemoteControl.Enabled = new(true)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	st := upState{Via: viaSSH, Stage: stageReady, Left: []string{"claude-code", "codex"}}
+	if err := saveUpState(cfg.Box, st); err != nil {
+		t.Fatal(err)
+	}
+	refreshSignIns(cfg, o, []string{"claude-code"}, func() bool {
+		// Another login finishes while doctor checks Remote Control.
+		noteSignedIn(cfg, o, []string{"codex"})
+		return true
+	})
+	if got, ok := loadUpState(cfg); !ok || len(got.Left) != 0 {
+		t.Fatalf("concurrent sign-in lost: %+v", got)
+	}
+}
+
+func TestSignInRefreshLeavesBusyBoxAlone(t *testing.T) {
+	cfg := setUpBox(t)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	if err := saveUpState(cfg.Box, upState{Stage: stageReady, Left: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockBox(cfg.Box, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	noteSignedIn(cfg, o, []string{"codex"})
+	if got, ok := loadUpState(cfg); !ok || strings.Join(got.Left, " ") != "codex" {
+		t.Fatalf("overwrote a busy box's record: %+v", got)
 	}
 }
