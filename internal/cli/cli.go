@@ -322,6 +322,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
+		return stopLoginVM(args[1], stderr)
+	}
 	if cmd == "__boxes" {
 		return cmdBoxes(stdout)
 	}

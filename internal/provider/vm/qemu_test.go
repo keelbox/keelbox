@@ -1,8 +1,10 @@
 package vm
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQEMUNetwork(t *testing.T) {
@@ -28,5 +30,24 @@ func TestQEMUNetwork(t *testing.T) {
 		if _, _, err := qemuNetwork(strings.Fields(s)); err == nil {
 			t.Errorf("accepted %s", s)
 		}
+	}
+}
+
+func TestLoginWaitsForDNS(t *testing.T) {
+	calls := 0
+	lookup := func() string {
+		calls++
+		if calls < 3 {
+			return ""
+		}
+		return "192.0.2.1"
+	}
+	if !waitForDNS(t.Context(), lookup, time.Millisecond) || calls != 3 {
+		t.Fatal("did not wait for DNS")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if waitForDNS(ctx, func() string { return "" }, time.Hour) {
+		t.Fatal("waited past cancellation")
 	}
 }

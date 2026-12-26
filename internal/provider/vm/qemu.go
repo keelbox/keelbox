@@ -30,9 +30,9 @@ func linuxProblem(ctx context.Context, arch string) string {
 		return "no usable /dev/kvm. Enable hardware virtualisation in the firmware or nested KVM on the outer host"
 	}
 	_ = dev.Close()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	uname, err := exec.CommandContext(ctx, "/usr/bin/uname", "-m").Output()
+	uname, err := exec.CommandContext(probe, "/usr/bin/uname", "-m").Output()
 	if err != nil || strings.TrimSpace(string(uname)) != machine(arch) {
 		return "use the native Linux build of keelbox on amd64 or arm64"
 	}
@@ -64,22 +64,42 @@ func linuxProblem(ctx context.Context, arch string) string {
 	if !slices.ContainsFunc(firmware, func(path string) bool { fi, err := os.Stat(path); return err == nil && fi.Mode().IsRegular() }) {
 		return "missing UEFI firmware" + install
 	}
-	out, err := exec.CommandContext(ctx, qemu(arch), "-accel", "help").Output()
+	out, err := exec.CommandContext(probe, qemu(arch), "-accel", "help").Output()
 	if err != nil || !slices.Contains(strings.Fields(string(out)), "kvm") {
 		return "QEMU needs KVM support" + install
 	}
-	out, err = exec.CommandContext(ctx, qemu(arch), "-netdev", "help").Output()
+	out, err = exec.CommandContext(probe, qemu(arch), "-netdev", "help").Output()
 	if err != nil || !slices.Contains(strings.Fields(string(out)), "socket") {
 		return "QEMU needs the socket network backend" + install
 	}
-	out, err = exec.CommandContext(ctx, "/usr/bin/passt", "--help").CombinedOutput()
+	out, err = exec.CommandContext(probe, "/usr/bin/passt", "--help").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
 		return "update passt to a version with --fd and --no-map-gw" + install
 	}
-	if resolver() == "" {
-		return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	if os.Getenv(LoginInstanceEnv) != "" {
+		// A lingering user manager can start before DHCP. Wait here,
+		// never by restarting a service the owner may have stopped.
+		ready, stop := context.WithTimeout(ctx, time.Minute)
+		defer stop()
+		if waitForDNS(ready, resolver, time.Second) {
+			return ""
+		}
+	} else if resolver() != "" {
+		return ""
 	}
-	return ""
+
+	return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+}
+
+func waitForDNS(ctx context.Context, lookup func() string, interval time.Duration) bool {
+	for lookup() == "" {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+	}
+	return true
 }
 
 // passt supplies the guest's DNS by DHCP. Skip local stubs and use the

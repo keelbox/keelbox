@@ -127,6 +127,21 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 		t.Fatal("a stale login service started the VM")
 	}
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	// Forget after the first read but before the login job has the lock.
+	stale, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, vmConfig("blue")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code, done := vmCommand(t.Context(), "start", stale, options{configFile: path}, nil, &out, &out); !done || code == 0 || r.Listening(t.Context()) {
+		t.Fatalf("started from a forgotten config: %s", out.String())
+	}
+	if err := os.Rename(vmConfig("blue"), path); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", t.TempDir()) // no access to a real user manager
 	wantRun(t, 0, "blue runs", "start", path)
 }

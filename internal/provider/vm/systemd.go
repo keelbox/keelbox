@@ -22,7 +22,11 @@ const LoginInstanceEnv = "KEELBOX_VM_LOGIN_INSTANCE"
 // Lima's systemd job calls limactl directly. Start through keelbox so the
 // same ownership, disk, port, KVM and network checks run at login too.
 func (r *Record) unit() (file, link string) {
-	dir := filepath.Join(os.Getenv("HOME"), ".config/systemd/user")
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(base) {
+		base = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	dir := filepath.Join(base, "systemd/user")
 	name := "keelbox-" + r.Instance() + ".service"
 	return filepath.Join(dir, name), filepath.Join(dir, "default.target.wants", name)
 }
@@ -47,6 +51,8 @@ Type=exec
 ExitType=cgroup
 Environment=` + LoginInstanceEnv + "=" + r.Instance() + `
 ExecStart=` + quote(exe) + " start " + quote(path) + `
+ExecStop=` + quote(exe) + " __vm-poweroff " + r.Box + `
+TimeoutStopSec=6min
 Restart=no
 
 [Install]
@@ -65,7 +71,7 @@ func userSystemd(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func (r *Record) setUnit(ctx context.Context, mode, path string) error {
+func (r *Record) setUnit(ctx context.Context, mode, path string, running bool) error {
 	file, link := r.unit()
 	content, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -90,13 +96,15 @@ func (r *Record) setUnit(ctx context.Context, mode, path string) error {
 				return err
 			}
 		}
-		if content != nil {
+		// Removing the unit from a running VM drops ExecStop on reload.
+		// Disable it now and leave its shutdown command until destroy.
+		if content != nil && !running {
 			if err := os.Remove(file); err != nil {
 				return err
 			}
 		}
 		// A logged-out user can also destroy the VM. The next user
-		// manager will find neither the unit nor its link.
+		// manager will find no link.
 		_, _ = userSystemd(ctx, "daemon-reload")
 		return nil
 	}
@@ -113,7 +121,7 @@ func (r *Record) setUnit(ctx context.Context, mode, path string) error {
 	}
 	text := r.unitText(exe, path)
 	if dest == file && string(content) == text {
-		return nil
+		return verifyUnit(ctx, file)
 	}
 	out, err := userSystemd(ctx, "show", "--property=Version", "--value")
 	if err != nil {
@@ -134,10 +142,30 @@ func (r *Record) setUnit(ctx context.Context, mode, path string) error {
 			return err
 		}
 	}
-	if _, err := userSystemd(ctx, "daemon-reload"); err != nil {
-		_ = os.Remove(link)
-		_ = os.Remove(file)
-		return err
+	if _, err = userSystemd(ctx, "daemon-reload"); err == nil {
+		err = verifyUnit(ctx, file)
 	}
-	return nil
+	if err != nil {
+		if dest == "" {
+			_ = os.Remove(link)
+		}
+		if content == nil {
+			_ = os.Remove(file)
+		} else {
+			_ = durable.WriteFile(file, content, 0o600)
+		}
+		_, _ = userSystemd(ctx, "daemon-reload")
+	}
+	return err
+}
+
+// A shell and its user manager can have different XDG_CONFIG_HOME values.
+func verifyUnit(ctx context.Context, file string) error {
+	name := filepath.Base(file)
+	out, err := userSystemd(ctx, "show", "--property=FragmentPath", "--value", name)
+	if err != nil || !sameDir(strings.TrimSpace(string(out)), file) {
+		return fmt.Errorf("systemd did not load %s. Check XDG_CONFIG_HOME and run systemctl --user daemon-reload", file)
+	}
+	_, err = userSystemd(ctx, "is-enabled", name)
+	return err
 }

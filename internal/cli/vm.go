@@ -186,6 +186,20 @@ func vmCommand(ctx context.Context, cmd string, cfg *config.Config, o options, p
 		return 1, true
 	}
 	defer unlock()
+	if cmd == "start" && os.Getenv(vm.LoginInstanceEnv) != "" {
+		// A concurrent forget can move the file between resolving the
+		// command and acquiring the lock. Never boot from the old copy.
+		current, err := loadConfig(o.configFile)
+		if err != nil {
+			fail(stderr, err)
+			return 1, true
+		}
+		if current.Box != cfg.Box || current.Target.Provider != config.ProviderVM {
+			failf(stderr, "the config changed before login startup. Check %s and run keelbox start %s", o.configFile, ref)
+			return 1, true
+		}
+		cfg = current
+	}
 	v := newVMRun(ctx, cfg, o, p, stdout, stderr)
 	defer v.view.close()
 	return run(v), true
@@ -376,6 +390,9 @@ func (v *vmRun) autostart(r *vm.Record) {
 		config.AutostartOff:   "it no longer starts by itself",
 		config.AutostartLogin: "it starts " + vmLoginWhen(),
 	}[mode])
+	if mode == config.AutostartLogin && v.vms.OS == "linux" {
+		v.view.note("systemd may allow only seconds for shutdown. Before logging out or shutting down this computer, run keelbox stop %s", v.ref)
+	}
 }
 
 func (v *vmRun) start() int {
@@ -621,5 +638,17 @@ func (v *vmRun) destroy() int {
 		stillValid(v.cfg, signedOut, v.stdout)
 	}
 	noteDestroyed(v.cfg, v.o, v.stdout, v.stderr)
+	return 0
+}
+
+func stopLoginVM(box string, stderr io.Writer) int {
+	instance := os.Getenv(vm.LoginInstanceEnv)
+	if instance == "" {
+		return 2
+	}
+	if err := openVMs().StopLogin(context.Background(), box, instance); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	return 0
 }

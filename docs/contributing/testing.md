@@ -301,6 +301,8 @@ Everything the provider does is also tested without Google Cloud: `internal/prov
 
 The Linux run checks KVM and the socket network in QEMU's arguments, the SSH listener's bind address, and that `forget` followed by `up` preserves the VM and its files. It skips the launchd checks and leaves the user's systemd manager alone.
 
+Test Linux login on a disposable host with a systemd user session. Set `autostart: login`, run `keelbox start BOX` and `keelbox stop BOX`, then start the installed service with `systemctl --user`. Stop the service with a slow shutdown job in the guest. Start the box again and check the job finished. Starting the service while the box already runs outside it should leave the box running.
+
 ## make e2e-mac-vm
 
 Boxes in VMs on this Mac, from nothing to deleted (`TestMacVM`). It builds the Mac client and the Linux binary in a fresh home under `/private/tmp`, with only macOS tools on `PATH` when the client runs. keelbox fetches Lima and the Ubuntu image, about 650 MB. Set `KEELBOX_E2E_DOWNLOADS=DIR` to reuse both files from an earlier run. Keep their original names. keelbox checks both files again. Your own boxes, `~/.lima` and Homebrew's Lima are untouched.

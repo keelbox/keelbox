@@ -405,7 +405,11 @@ func (v *VMs) remove(ctx context.Context, r *Record) error {
 	} else if err != nil {
 		return err
 	}
-	if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
+	if r.linux {
+		if err := r.dropJob(ctx); err != nil {
+			return err
+		}
+	} else if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
 		return err
 	}
 	if _, err := v.lima(ctx, 5*time.Minute, "delete", "--force", r.Instance()); err != nil {

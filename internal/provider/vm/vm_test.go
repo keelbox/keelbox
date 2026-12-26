@@ -772,12 +772,19 @@ func TestLinuxVM(t *testing.T) {
 
 func TestLinuxUserService(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "custom"))
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir)
 	script := `#!/bin/sh
 test "$1" = --user || exit 1
 case "$2" in
-show) echo "$VERSION" ;;
+show)
+  case "$3" in
+    --property=Version) echo "$VERSION" ;;
+    --property=FragmentPath) echo "${UNIT_DIR:-$XDG_CONFIG_HOME/systemd/user}/$5" ;;
+    *) exit 1 ;;
+  esac ;;
+is-enabled) test -z "$DISABLED" ;;
 daemon-reload) test -z "$FAIL_RELOAD" ;;
 *) exit 1 ;;
 esac
@@ -790,7 +797,7 @@ esac
 	v.ConfigPath = filepath.Join(dir, "box $HOME %n.yaml")
 	ctx := t.Context()
 	r := used(t, v, "devbox")
-	file := filepath.Join(dir, ".config/systemd/user", "keelbox-"+r.Instance()+".service")
+	file := filepath.Join(dir, "custom/systemd/user", "keelbox-"+r.Instance()+".service")
 	link := filepath.Join(filepath.Dir(file), "default.target.wants", filepath.Base(file))
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		t.Fatal(err)
@@ -814,6 +821,16 @@ esac
 		t.Fatal("failed login installation left enabled")
 	}
 	t.Setenv("FAIL_RELOAD", "")
+	t.Setenv("UNIT_DIR", dir)
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil || r.Autostart() != config.AutostartOff {
+		t.Fatal("accepted a unit from another directory")
+	}
+	t.Setenv("UNIT_DIR", "")
+	t.Setenv("DISABLED", "1")
+	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err == nil || r.Autostart() != config.AutostartOff {
+		t.Fatal("accepted a disabled unit")
+	}
+	t.Setenv("DISABLED", "")
 	if err := v.SetAutostart(ctx, r, config.AutostartLogin); err != nil || r.Autostart() != config.AutostartLogin {
 		t.Fatal(err)
 	}
@@ -821,7 +838,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"# Managed by keelbox", "/lima/" + r.Instance() + "/disk", `" start "`, `box $$HOME %%n.yaml"`, "Restart=no", "ExitType=cgroup", "Environment=KEELBOX_VM_LOGIN_INSTANCE=" + r.Instance()} {
+	for _, s := range []string{"# Managed by keelbox", "/lima/" + r.Instance() + "/disk", `" start "`, `box $$HOME %%n.yaml"`, "Restart=no", "ExitType=cgroup", " __vm-poweroff devbox", "TimeoutStopSec=6min", "Environment=KEELBOX_VM_LOGIN_INSTANCE=" + r.Instance()} {
 		if !strings.Contains(string(data), s) {
 			t.Errorf("missing %s: %s", s, data)
 		}
@@ -833,6 +850,14 @@ esac
 		t.Fatal("removed an unmarked instance's job")
 	}
 	in.Param = marks
+	in.Status = "Running"
+	if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil || r.Autostart() != config.AutostartOff {
+		t.Fatalf("disable: %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || !bytes.Contains(data, []byte("ExecStop=")) {
+		t.Fatalf("lost shutdown command: %v", err)
+	}
+	in.Status = "Stopped"
 	if err := v.Delete(ctx, r); err != nil {
 		t.Fatal(err)
 	}
@@ -840,5 +865,30 @@ esac
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("left %s", path)
 		}
+	}
+}
+
+func TestLoginShutdownChecksOwner(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs procfs cgroups")
+	}
+	v, l := vmtest.New(t)
+	v.OS, v.Arch = "linux", "amd64"
+	r := used(t, v, "blue")
+	in := l.Instances[r.Instance()]
+	in.Param = nil
+	stop := func(id string) error { return v.StopLogin(t.Context(), "blue", id) }
+	if err := stop(r.Instance()); err != nil {
+		t.Fatal("no QEMU process", err)
+	}
+	pid := filepath.Join(in.Dir, "qemu.pid")
+	if err := os.WriteFile(pid, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stop("kb-other"); err != nil {
+		t.Fatal("another service", err)
+	}
+	if err := stop(r.Instance()); err == nil || !strings.Contains(err.Error(), "marks") {
+		t.Fatalf("unmarked instance: %v", err)
 	}
 }
