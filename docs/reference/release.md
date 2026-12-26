@@ -112,24 +112,26 @@ With `cosign` installed, the installer also verifies the Sigstore bundle against
 
 ### Verifying a download by hand
 
-Apple silicon VM, release candidate (OpenSSH 8.1+). Start in an empty directory with the tag from `keelbox version`.
+Release candidate (OpenSSH 8.1+). Start in an empty directory. Use `arm64` for Apple silicon VMs, `amd64` for x86-64 boxes.
 
 ```sh
 (
   set -e
-  v=v0.6.0-rc.1
+  v=$(keelbox version | awk '$1 == "keelbox" {print $2; exit}')
+  arch=arm64
+  file=keelbox-linux-$arch
   b=https://github.com/keelbox/keelbox/releases/download/$v
-  for file in SHA256SUMS SHA256SUMS.sshsig keelbox-linux-arm64; do
-    curl --proto '=https' -fsSLO "$b/$file"
+  for asset in SHA256SUMS SHA256SUMS.sshsig "$file"; do
+    curl --proto '=https' -fsSLO "$b/$asset"
   done
   printf '%s\n' 'keelbox-release namespaces="keelbox-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINz4QTjDO5ApRe46EVbxBWTVZkz6mtN5YYHYCgxv6E8Y' > allowed_signers
   { printf 'keelbox-release %s\n' "$v"; cat SHA256SUMS; } > signed
   ssh-keygen -Y verify -n keelbox-release -I keelbox-release -f allowed_signers -s SHA256SUMS.sshsig < signed
-  grep '  keelbox-linux-arm64$' SHA256SUMS | shasum -a 256 -c -
+  grep "  ${file}$" SHA256SUMS | shasum -a 256 -c -
 )
 ```
 
-After a good signature and `keelbox-linux-arm64: OK`, put the binary beside `keelbox`. Candidates appear only on [keelbox/keelbox](https://github.com/keelbox/keelbox/releases).
+After a good signature and `OK`, put the binary beside `keelbox`. Candidates appear only on [keelbox/keelbox](https://github.com/keelbox/keelbox/releases).
 
 Stable Linux amd64 with OpenSSL 3. Save [the key](../../internal/release/keys/keelbox-release-1.pem) as `keelbox-release.pem`.
 
