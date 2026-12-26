@@ -354,10 +354,11 @@ func sameBuild(path, arch string) bool {
 
 // notListed is what to do about a release keelbox cannot fetch by itself.
 func notListed(v, arch, beside string) error {
+	tag := "v" + strings.TrimPrefix(v, "v")
 	return fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). "+
-		"Download %s from https://github.com/keelbox/keelbox/releases/tag/v%s, "+
-		"check it (https://keelbox.dev/docs/reference/release#verifying-a-download-by-hand) and save it as %s",
-		v, arch, release.AssetName(arch), strings.TrimPrefix(v, "v"), beside)
+		"Download %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
+		"check it (https://github.com/keelbox/keelbox/blob/%s/docs/reference/release.md#verifying-a-download-by-hand) and save it as %s",
+		v, arch, release.AssetName(arch), tag, tag, beside)
 }
 
 // ShipConfig prepares the config for the box: key files inlined, secret

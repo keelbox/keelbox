@@ -147,7 +147,7 @@ func TestNotListedSaysWhereTheBinaryGoes(t *testing.T) {
 	got := notListed("v1.2.3-rc.1", "arm64", beside).Error()
 	want := "the box needs keelbox v1.2.3-rc.1 for linux/arm64, and the stable channel does not list that version (it lists no release candidates). " +
 		"Download keelbox-linux-arm64 from https://github.com/keelbox/keelbox/releases/tag/v1.2.3-rc.1, " +
-		"check it (https://keelbox.dev/docs/reference/release#verifying-a-download-by-hand) and save it as " + beside
+		"check it (https://github.com/keelbox/keelbox/blob/v1.2.3-rc.1/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + beside
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
