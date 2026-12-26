@@ -229,13 +229,16 @@ func TestSignInChecksThatCouldNotRunAfterASignIn(t *testing.T) {
 func TestSignInsFoundDoneComeOffTheList(t *testing.T) {
 	ctx := context.Background()
 	for name, check := range map[string]func(*config.Config){
-		"doctor": func(cfg *config.Config) { doctorSignIns(ctx, cfg, options{}, false, io.Discard, io.Discard) },
+		"doctor": func(cfg *config.Config) {
+			doctorSignIns(ctx, cfg, options{configFile: boxConfigPath(cfg.Box)}, false, io.Discard, io.Discard)
+		},
 		"login": func(cfg *config.Config) {
-			signInAll(ctx, cfg, options{}, "", prompt.New(strings.NewReader(""), io.Discard, true), io.Discard, io.Discard)
+			signInAll(ctx, cfg, options{configFile: boxConfigPath(cfg.Box)}, "", prompt.New(strings.NewReader(""), io.Discard, true), io.Discard, io.Discard)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := setUpBox(t)
+			writeSignInConfig(t, boxConfigPath(cfg.Box), cfg)
 			stub := stubSSH(t)
 			left := func() string {
 				st, ok := loadUpState(cfg)
@@ -262,5 +265,42 @@ func TestSignInsFoundDoneComeOffTheList(t *testing.T) {
 				t.Errorf("only gh is missing: left %q", got)
 			}
 		})
+	}
+}
+
+// A standalone config can name a different server with the same box name.
+func TestSignInCheckLeavesOtherBoxAlone(t *testing.T) {
+	other := setUpBox(t)
+	registered := labBox(t, "192.0.2.20", 22)
+	if err := saveUpState(registered.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSignInConfig(t, boxConfigPath(registered.Box), registered)
+	writeSignInConfig(t, "other.yaml", other)
+	stub := stubSSH(t)
+	stub.vendor("codex", 0)
+	var out bytes.Buffer
+	doctorSignIns(t.Context(), other, options{configFile: "other.yaml"}, false, &out, io.Discard)
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "codex signed in") {
+		t.Fatalf("Codex not checked: %s", out.String())
+	}
+	noteSignedIn(other, options{configFile: "other.yaml"}, []string{"codex"})
+	noteSignedIn(registered, options{configFile: boxConfigPath(registered.Box), local: true}, []string{"codex"})
+	if st, ok := loadUpState(registered); !ok || strings.Join(st.Left, " ") != "codex" {
+		t.Fatalf("changed registered sign-ins: %+v", st)
+	}
+}
+
+func writeSignInConfig(t *testing.T, path string, cfg *config.Config) {
+	t.Helper()
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

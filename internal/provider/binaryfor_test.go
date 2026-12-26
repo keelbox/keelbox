@@ -22,17 +22,17 @@ func otherArch() string {
 	return "amd64"
 }
 
-// linuxBuilds builds a small Linux program three times in a repository of
-// its own: from its first commit, from that commit with a change, and from
-// a second commit. It returns the first commit and the three files.
-func linuxBuilds(t *testing.T) (commit, clean, modified, later string) {
+// Build small programs with real Go version-control metadata. Keep the
+// binaries outside the checkout so writing one does not dirty the next.
+func linuxBuilds(t *testing.T) (string, map[string]string) {
 	t.Helper()
 	dir, out := t.TempDir(), t.TempDir()
+	goos, arch := "linux", otherArch()
 	do := func(name string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(name, args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+otherArch(), "GOFLAGS=", "GOWORK=off",
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch, "GOFLAGS=", "GOWORK=off",
 			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
 		b, err := cmd.CombinedOutput()
@@ -41,35 +41,52 @@ func linuxBuilds(t *testing.T) (commit, clean, modified, later string) {
 		}
 		return strings.TrimSpace(string(b))
 	}
-	source := func(body string) {
-		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {"+body+"}\n"), 0o600); err != nil {
+	source := func(name, body string) {
+		path := filepath.Join(dir, "cmd", name)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "main.go"), []byte("package main\n\nfunc main() {"+body+"}\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	build := func(name string) string {
+	files := map[string]string{}
+	build := func(name, command string) {
 		p := filepath.Join(out, name)
-		do("go", "build", "-trimpath", "-buildvcs=true", "-o", p, ".")
-		return p
+		do("go", "build", "-trimpath", "-buildvcs=true", "-o", p, "./cmd/"+command)
+		files[name] = p
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/t\n\ngo 1.24\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/keelbox/keelbox\n\ngo 1.24\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	source("")
+	source("keelbox", "")
+	source("other", "")
 	do("git", "init", "-q")
 	do("git", "add", ".")
 	do("git", "commit", "-q", "-m", "one")
-	commit, clean = do("git", "rev-parse", "HEAD"), build("clean")
-	source(" println() ")
-	modified = build("modified")
+	commit := do("git", "rev-parse", "HEAD")
+	build("clean", "keelbox")
+	build("other", "other")
+	arch = "amd64"
+	if otherArch() == arch {
+		arch = "arm64"
+	}
+	build("wrongArch", "keelbox")
+	goos, arch = "darwin", otherArch()
+	build("mac", "keelbox")
+	goos = "linux"
+	source("keelbox", " println() ")
+	build("modified", "keelbox")
 	do("git", "commit", "-q", "-a", "-m", "two")
-	return commit, clean, modified, build("later")
+	build("later", "keelbox")
+	return commit, files
 }
 
 // A release uploads the keelbox-linux-<arch> beside it only when it is of
 // the same build. A file left there by another version is passed over for
 // this version's own, and a development build takes what is there.
 func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
-	commit, clean, modified, later := linuxBuilds(t)
+	commit, files := linuxBuilds(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
@@ -99,12 +116,15 @@ func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ name, version, beside, want string }{
-		{"the same build", "v1.2.3", clean, sibling},
-		{"the same commit, changed", "v1.2.3", modified, cached},
-		{"another commit", "v1.2.3", later, cached},
+		{"the same build", "v1.2.3", files["clean"], sibling},
+		{"another command", "v1.2.3", files["other"], cached},
+		{"another CPU", "v1.2.3", files["wrongArch"], cached},
+		{"a Mac binary", "v1.2.3", files["mac"], cached},
+		{"the same commit, changed", "v1.2.3", files["modified"], cached},
+		{"another commit", "v1.2.3", files["later"], cached},
 		{"no Go binary", "v1.2.3", notKeelbox, cached},
 		{"nothing", "v1.2.3", "", cached},
-		{"a development build and another commit", "dev", later, sibling},
+		{"a development build and another commit", "dev", files["later"], sibling},
 	} {
 		version.Version, version.Commit = c.version, commit
 		_ = os.Remove(sibling)

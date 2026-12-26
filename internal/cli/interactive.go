@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -445,7 +446,7 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 		}
 		out = append(out, st)
 	}
-	noteSignedIn(cfg, done)
+	noteSignedIn(cfg, o, done)
 	return out
 }
 
@@ -798,7 +799,7 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 		}
 	}
 	res := signInAll(ctx, cfg, o, only, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
-	noteSignedIn(cfg, res.signed)
+	noteSignedIn(cfg, o, res.signed)
 	// What login did before a Ctrl-C it says itself; one at a question
 	// before any sign-in changed nothing, and Main says that.
 	stopSaid.Store(res.interrupted != "" || len(res.signed) > 0)
@@ -825,9 +826,18 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 }
 
 // noteSignedIn takes sign-ins that are done off the list keelbox up left.
-func noteSignedIn(cfg *config.Config, signed []string) {
+func noteSignedIn(cfg *config.Config, o options, signed []string) {
+	// A standalone config can name another server. With --local the
+	// sign-ins belong to this computer, whatever the config says.
+	if len(signed) == 0 || o.local || o.inUp {
+		return
+	}
+	path, err := filepath.Abs(o.configFile)
+	if err != nil || path != boxConfigPath(cfg.Box) || !isRegistered(cfg.Box) {
+		return
+	}
 	st, ok := loadUpState(cfg)
-	if !ok || len(st.Left) == 0 || len(signed) == 0 {
+	if !ok || len(st.Left) == 0 {
 		return
 	}
 	var left []string

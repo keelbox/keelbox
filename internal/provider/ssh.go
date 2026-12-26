@@ -316,7 +316,7 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return self, nil
 	}
 	sibling := filepath.Join(filepath.Dir(self), release.AssetName(arch))
-	if _, err := os.Stat(sibling); err == nil && (!release.IsRelease(version.Version) || sameBuild(sibling)) {
+	if _, err := os.Stat(sibling); err == nil && (!release.IsRelease(version.Version) || sameBuild(sibling, arch)) {
 		return sibling, nil
 	}
 	f, err := release.NewFetcher()
@@ -336,19 +336,20 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 	return bin, nil
 }
 
-// sameBuild reports whether the keelbox at path was built from the commit
-// this one was. A Linux binary cannot say its version on a Mac, but Go
-// writes the commit into it.
-func sameBuild(path string) bool {
+// sameBuild checks Go's build metadata without running the file. A single
+// commit produces several commands and binaries for different platforms.
+func sameBuild(path, arch string) bool {
 	info, err := buildinfo.ReadFile(path)
-	if err != nil {
+	const module = "github.com/keelbox/keelbox"
+	if err != nil || info.Main.Path != module || info.Path != module+"/cmd/keelbox" {
 		return false
 	}
 	built := map[string]string{}
 	for _, s := range info.Settings {
 		built[s.Key] = s.Value
 	}
-	return version.Commit != "" && built["vcs.revision"] == version.Commit && built["vcs.modified"] == "false"
+	return built["GOOS"] == "linux" && built["GOARCH"] == arch &&
+		version.Commit != "" && built["vcs.revision"] == version.Commit && built["vcs.modified"] == "false"
 }
 
 // notListed is what to do about a release keelbox cannot fetch by itself.

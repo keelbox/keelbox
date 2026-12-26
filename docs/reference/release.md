@@ -112,7 +112,26 @@ With `cosign` installed, the installer also verifies the Sigstore bundle against
 
 ### Verifying a download by hand
 
-Save the current public key, [`keelbox-release-1.pem`](../../internal/release/keys/keelbox-release-1.pem), as `keelbox-release.pem`:
+Apple silicon VM, release candidate (OpenSSH 8.1+). Start in an empty directory with the tag from `keelbox version`.
+
+```sh
+(
+  set -e
+  v=v0.6.0-rc.1
+  b=https://github.com/keelbox/keelbox/releases/download/$v
+  for file in SHA256SUMS SHA256SUMS.sshsig keelbox-linux-arm64; do
+    curl --proto '=https' -fsSLO "$b/$file"
+  done
+  printf '%s\n' 'keelbox-release namespaces="keelbox-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINz4QTjDO5ApRe46EVbxBWTVZkz6mtN5YYHYCgxv6E8Y' > allowed_signers
+  { printf 'keelbox-release %s\n' "$v"; cat SHA256SUMS; } > signed
+  ssh-keygen -Y verify -n keelbox-release -I keelbox-release -f allowed_signers -s SHA256SUMS.sshsig < signed
+  grep '  keelbox-linux-arm64$' SHA256SUMS | shasum -a 256 -c -
+)
+```
+
+After a good signature and `keelbox-linux-arm64: OK`, put the binary beside `keelbox`. Candidates appear only on [keelbox/keelbox](https://github.com/keelbox/keelbox/releases).
+
+Stable Linux amd64 with OpenSSL 3. Save [the key](../../internal/release/keys/keelbox-release-1.pem) as `keelbox-release.pem`.
 
 ```sh
 v=vX.Y.Z; b=https://github.com/keelbox/releases/releases/download/$v
@@ -122,15 +141,7 @@ openssl pkeyutl -verify -pubin -inkey keelbox-release.pem -rawin -in signed -sig
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-OpenSSL prints `Signature Verified Successfully`. Then compare the binary's checksum with `checksums` in `https://get.keelbox.dev/stable.json`. Release candidates are not listed there, and are only on [keelbox/keelbox](https://github.com/keelbox/keelbox/releases).
-
-Without OpenSSL 3, download `SHA256SUMS.sshsig` and use `ssh-keygen`:
-
-```sh
-ssh-keygen -Y verify -n keelbox-release -I keelbox-release -f allowed_signers -s SHA256SUMS.sshsig < signed
-```
-
-`allowed_signers` holds one line, `keelbox-release namespaces="keelbox-release" ssh-ed25519 AAAA...`, with the key from `release_keys_ssh` in `get/install.sh`. `ssh-keygen` prints a line starting `Good "keelbox-release" signature`.
+For stable also compare with `checksums` in `https://get.keelbox.dev/stable.json`.
 
 ### keelbox self-update
 
@@ -144,13 +155,13 @@ For every target but `local`, keelbox uploads a Linux binary of its own version 
 
 1. `--binary PATH`;
 2. itself, when it is Linux on the box's architecture;
-3. `keelbox-linux-<arch>` beside itself, if of the same build (a development build takes any);
+3. `keelbox-linux-<arch>` beside itself, from the same clean commit for the target CPU (development builds take any);
 4. the cache, `<user cache dir>/keelbox/X.Y.Z/keelbox-linux-<arch>`;
 5. a download of exactly this version from an allowed release host, then cached.
 
 A download is accepted only if `SHA256SUMS` carries a release key signature and the binary matches both `SHA256SUMS` and the index's `checksums`. The user cache directory is `~/Library/Caches` on macOS, and `$XDG_CACHE_HOME` or `~/.cache` on Linux.
 
-A release candidate is never downloaded: [fetch and check](#verifying-a-download-by-hand) its Linux binary yourself.
+[Fetch and check](#verifying-a-download-by-hand) candidates manually.
 
 A development build, whose `version` shows a git description or `dev`, never downloads: pass `--binary`. The box always runs the keelbox version that applied it, so the manifest `plan` showed is the one `apply` uses.
 
