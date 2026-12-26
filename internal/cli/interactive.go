@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // shell runs commands on the box as one account: over SSH from a laptop, or
@@ -407,6 +409,7 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 	accounts := map[bool]*account{}
 	var down error
 	var done []string
+	var claude *shell
 	var out []signInState
 	for _, si := range signIns(cfg) {
 		if only != "" && si.name != only {
@@ -443,10 +446,19 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 		}
 		if st.done {
 			done = append(done, si.name)
+			if si.name == config.AgentClaudeCode {
+				claude = st.sh
+			}
 		}
 		out = append(out, st)
 	}
-	noteSignedIn(cfg, o, done)
+	refreshSignIns(cfg, o, done, func() bool {
+		if claude == nil || rcAnswers(ctx, cfg, claude) != rcBoth {
+			return false
+		}
+		active, sub, _ := rcState(ctx, claude)
+		return active == "active" && sub == "running"
+	})
 	return out
 }
 
@@ -827,18 +839,38 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 
 // noteSignedIn takes sign-ins that are done off the list keelbox up left.
 func noteSignedIn(cfg *config.Config, o options, signed []string) {
+	refreshSignIns(cfg, o, signed, nil)
+}
+
+// Only probe Remote Control when it could clear a pending step. A login
+// that started the service has already checked it.
+func refreshSignIns(cfg *config.Config, o options, signed []string, remoteRunning func() bool) {
 	// A standalone config can name another server. With --local the
 	// sign-ins belong to this computer, whatever the config says.
 	if len(signed) == 0 || o.local || o.inUp {
 		return
 	}
 	path, err := filepath.Abs(o.configFile)
-	if err != nil || path != boxConfigPath(cfg.Box) || !isRegistered(cfg.Box) {
+	if err != nil || path != boxConfigPath(cfg.Box) || !boxNameRe.MatchString(cfg.Box) {
 		return
 	}
-	st, ok := loadUpState(cfg)
-	if !ok || len(st.Left) == 0 {
+	env := &engine.Env{Cfg: cfg, X: &system.Real{}}
+	if os.Geteuid() == 0 {
+		env.Facts.InvokingUser = os.Getenv("SUDO_USER")
+	}
+	st, save := signInRecord(env)
+	if len(st.Left) == 0 {
 		return
+	}
+	// When Claude Code was skipped, up listed it once for both steps.
+	// Signing in on the box alone does not start Remote Control.
+	if cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control") &&
+		(contains(st.Left, config.AgentClaudeCode) || contains(st.Left, "remote-control")) {
+		if remoteRunning != nil && remoteRunning() {
+			signed = append(signed, "remote-control")
+		} else if !contains(st.Left, "remote-control") {
+			st.Left = append(st.Left, "remote-control")
+		}
 	}
 	var left []string
 	for _, n := range st.Left {
@@ -846,11 +878,34 @@ func noteSignedIn(cfg *config.Config, o options, signed []string) {
 			left = append(left, n)
 		}
 	}
-	if len(left) == len(st.Left) {
-		return
+	if len(left) != len(st.Left) {
+		st.Left = left
+		save(st)
 	}
-	st.Left = left
-	_ = saveUpState(cfg.Box, st)
+}
+
+// A local doctor runs under sudo. The registry still belongs to the
+// invoking account, so read and replace its record as that account.
+func signInRecord(env *engine.Env) (upState, func(upState)) {
+	cfg := env.Cfg
+	if user := env.Facts.InvokingUser; user != "" {
+		files := env.FS(user)
+		if info, err := files.Stat(boxConfigPath(cfg.Box)); err != nil || !info.Exists {
+			return upState{}, nil
+		}
+		path := upStatePath(cfg.Box)
+		st, _ := decodeUpState(files.ReadFile(path))
+		return st, func(st upState) {
+			if data, err := encodeUpState(st); err == nil {
+				_ = files.WriteFile(path, data, 0o600, user, "")
+			}
+		}
+	}
+	if !isRegistered(cfg.Box) {
+		return upState{}, nil
+	}
+	st, _ := loadUpState(cfg)
+	return st, func(st upState) { _ = saveUpState(cfg.Box, st) }
 }
 
 var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)

@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Sign-in checks run a vendor's status command over ssh and use its exit
@@ -302,5 +304,62 @@ func writeSignInConfig(t *testing.T, path string, cfg *config.Config) {
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Signing in to Claude Code on the box leaves the Remote Control questions
+// and the service to check before ls can call the box ready.
+func TestDoctorChecksRemoteControlAfterClaudeSignIn(t *testing.T) {
+	cfg, _, stub := rcBox(t, 1, 0, "")
+	cfg.Sessions.RemoteControl.Enabled = new(true)
+	path := boxConfigPath(cfg.Box)
+	writeSignInConfig(t, path, cfg)
+	if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"claude-code"}}); err != nil {
+		t.Fatal(err)
+	}
+	stub.vendor("claude", 0)
+	check := func(want string) {
+		t.Helper()
+		doctorSignIns(t.Context(), cfg, options{configFile: path}, false, io.Discard, io.Discard)
+		if st, ok := loadUpState(cfg); !ok || strings.Join(st.Left, " ") != want {
+			t.Fatalf("left %v, want %q", st.Left, want)
+		}
+	}
+	check("remote-control")
+	stub.write("check", "0", 0o644)
+	check("remote-control") // answered, service down
+	stub.write("unit-up", "", 0o644)
+	stub.write("check", "1", 0o644)
+	check("remote-control") // running, questions still open
+	stub.write("check", "0", 0o644)
+	check("")
+}
+
+func TestLocalDoctorUsesInvokingAccountForSignInRecord(t *testing.T) {
+	isolate(t)
+	t.Setenv("SUDO_USER", "")
+	cfg := &config.Config{Box: "lab"}
+	cfg.Target.Provider = config.ProviderLocal
+	x := system.NewFake()
+	x.AddUser("admin", 1001)
+	env := &engine.Env{Cfg: cfg, X: x}
+	env.Facts.InvokingUser = "admin"
+	x.Files[boxesDir()] = &system.FakeFile{Owner: "admin", Dir: true, Mode: 0o700}
+	files := x.UserFS("admin")
+	path := upStatePath(cfg.Box)
+	for name, data := range map[string]string{boxConfigPath(cfg.Box): "box: lab", path: `{"stage":"ready","left":["codex"]}`} {
+		if err := files.WriteFile(name, []byte(data), 0o600, "admin", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, save := signInRecord(env)
+	if strings.Join(st.Left, " ") != "codex" {
+		t.Fatalf("could not read admin's record: %+v", st)
+	}
+	st.Left = nil
+	save(st)
+	got, ok := decodeUpState(files.ReadFile(path))
+	if !ok || len(got.Left) != 0 || x.Files[path].Owner != "admin" || x.Files[path].Mode != 0o600 {
+		t.Fatalf("record after refresh: %+v, file: %+v", got, x.Files[path])
 	}
 }
