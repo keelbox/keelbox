@@ -340,3 +340,17 @@ func TestNewFetcherEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// A version the index does not list, such as a release candidate, is told
+// apart from a download that failed a check.
+func TestBinaryOfAVersionNotListed(t *testing.T) {
+	c := newChannel(t)
+	f := c.fetcher(t)
+	if _, err := f.Binary(context.Background(), "v1.3.0-rc.1", "arm64"); !errors.Is(err, ErrNotListed) {
+		t.Errorf("a release candidate: %v", err)
+	}
+	c.bin = []byte("tampered")
+	if _, err := f.Binary(context.Background(), "v1.2.3", "arm64"); err == nil || errors.Is(err, ErrNotListed) {
+		t.Errorf("a tampered binary: %v", err)
+	}
+}

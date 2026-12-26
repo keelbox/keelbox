@@ -1155,7 +1155,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 |---|---|---|
 | `--local` | all that take a config | Run on this machine, whatever `target.provider` says. |
 | `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Once a box is set up, root and the image's account no longer log in, so leave it out. |
-| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
+| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` of the same build beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
 | `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | One line for every step and every command run on the box. |
 | `--allow-downgrade` | `apply`, `update`, `self-update` | Move the box, or this binary, to an older release. |
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |

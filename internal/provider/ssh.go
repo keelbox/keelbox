@@ -7,6 +7,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -294,15 +295,20 @@ func dpkgArch(uname string) (string, error) {
 	return "", fmt.Errorf("unsupported remote architecture %q", strings.TrimSpace(uname))
 }
 
+// selfExe is this keelbox's own path; tests stand in for it.
+var selfExe = os.Executable
+
 // binaryFor picks the keelbox binary to upload for a remote architecture
 // (docs/adr/0006-laptop-cli-and-box-binary.md): an explicit --binary, this
-// executable when it already matches, a keelbox-linux-<arch> built beside it,
-// or the same version from the release channel, verified and cached.
+// executable when it already matches, a keelbox-linux-<arch> beside it, or
+// the same version from the release channel, verified and cached. A release
+// passes over a file beside it that is of another build
+// (docs/adr/0114-the-linux-binary-beside-a-release.md).
 func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 	if s.Binary != "" {
 		return s.Binary, nil
 	}
-	self, err := os.Executable()
+	self, err := selfExe()
 	if err != nil {
 		return "", err
 	}
@@ -310,7 +316,7 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return self, nil
 	}
 	sibling := filepath.Join(filepath.Dir(self), release.AssetName(arch))
-	if _, err := os.Stat(sibling); err == nil {
+	if _, err := os.Stat(sibling); err == nil && (!release.IsRelease(version.Version) || sameBuild(sibling)) {
 		return sibling, nil
 	}
 	f, err := release.NewFetcher()
@@ -321,10 +327,36 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 	if errors.Is(err, release.ErrDevBuild) {
 		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s; run make build or pass --binary", arch, runtime.GOOS, runtime.GOARCH)
 	}
+	if errors.Is(err, release.ErrNotListed) {
+		return "", notListed(version.Version, arch, sibling)
+	}
 	if err != nil {
 		return "", fmt.Errorf("fetch keelbox %s for linux/%s: %w", version.Version, arch, err)
 	}
 	return bin, nil
+}
+
+// sameBuild reports whether the keelbox at path was built from the commit
+// this one was. A Linux binary cannot say its version on a Mac, but Go
+// writes the commit into it.
+func sameBuild(path string) bool {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	built := map[string]string{}
+	for _, s := range info.Settings {
+		built[s.Key] = s.Value
+	}
+	return version.Commit != "" && built["vcs.revision"] == version.Commit && built["vcs.modified"] == "false"
+}
+
+// notListed is what to do about a release keelbox cannot fetch by itself.
+func notListed(v, arch, beside string) error {
+	return fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). "+
+		"Download %s from https://github.com/keelbox/keelbox/releases/tag/v%s, "+
+		"check it (https://keelbox.dev/docs/reference/release#verifying-a-download-by-hand) and save it as %s",
+		v, arch, release.AssetName(arch), strings.TrimPrefix(v, "v"), beside)
 }
 
 // ShipConfig prepares the config for the box: key files inlined, secret

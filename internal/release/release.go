@@ -50,6 +50,10 @@ var ReleaseHosts = []string{
 // ErrDevBuild is returned for a build with no matching release.
 var ErrDevBuild = errors.New("a development build has no release to download")
 
+// ErrNotListed is returned for a version the channel index does not list,
+// such as a release candidate.
+var ErrNotListed = errors.New("not in the channel index")
+
 // maxBinary bounds a download; keelbox is a few megabytes.
 const maxBinary = 64 << 20
 
@@ -233,7 +237,7 @@ func (f *Fetcher) Fetch(ctx context.Context, idx *Index, version, platform, dest
 	asset := PlatformAsset(platform)
 	indexSum, ok := idx.Checksum(version, platform)
 	if !ok {
-		return fmt.Errorf("the channel index lists no checksum for keelbox %s %s; refusing to download it", version, platform)
+		return fmt.Errorf("%w: it lists no checksum for keelbox %s %s; refusing to download it", ErrNotListed, version, platform)
 	}
 	dir := strings.TrimRight(f.BaseURL, "/")
 	if dir == "" {
