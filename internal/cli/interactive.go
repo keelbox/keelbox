@@ -396,7 +396,8 @@ type signInState struct {
 // codes only. A check that could not run is not an answer: its state
 // carries the reason, and the other sign-ins are still checked, each
 // account with its own shell. Once the box itself does not answer, the
-// rest are not tried: each would wait out the same timeout.
+// rest are not tried: each would wait out the same timeout. What it finds
+// done comes off the list keelbox ls shows, wherever it was done.
 func signInStates(ctx context.Context, cfg *config.Config, o options, only string, stderr io.Writer) []signInState {
 	type account struct {
 		sh  *shell
@@ -404,6 +405,7 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 	}
 	accounts := map[bool]*account{}
 	var down error
+	var done []string
 	var out []signInState
 	for _, si := range signIns(cfg) {
 		if only != "" && si.name != only {
@@ -438,8 +440,12 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 			}
 			st.done = ok
 		}
+		if st.done {
+			done = append(done, si.name)
+		}
 		out = append(out, st)
 	}
+	noteSignedIn(cfg, done)
 	return out
 }
 
@@ -818,7 +824,7 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 	return 0
 }
 
-// noteSignedIn takes sign-ins done now off the list keelbox up left.
+// noteSignedIn takes sign-ins that are done off the list keelbox up left.
 func noteSignedIn(cfg *config.Config, signed []string) {
 	st, ok := loadUpState(cfg)
 	if !ok || len(st.Left) == 0 || len(signed) == 0 {
@@ -829,6 +835,9 @@ func noteSignedIn(cfg *config.Config, signed []string) {
 		if !contains(signed, n) {
 			left = append(left, n)
 		}
+	}
+	if len(left) == len(st.Left) {
+		return
 	}
 	st.Left = left
 	_ = saveUpState(cfg.Box, st)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/prompt"
 )
 
@@ -219,5 +220,47 @@ func TestSignInChecksThatCouldNotRunAfterASignIn(t *testing.T) {
 	if remoteControlLogin(ctx, cfg, sh, nil, signInView{}, &buf, &buf) || strings.Contains(buf.String(), "waits for the claude-code sign-in") ||
 		!strings.Contains(buf.String(), "Claude Code Remote Control not checked: "+refusedAs+". Then: keelbox login lab claude-code\n") {
 		t.Errorf("keelbox login:\n%s", buf.String())
+	}
+}
+
+// Someone who signs in on the box itself tells keelbox nothing. The next
+// check that finds the sign-in done, by doctor or login, takes it off the
+// list keelbox ls shows; one that is missing or was not checked stays.
+func TestSignInsFoundDoneComeOffTheList(t *testing.T) {
+	ctx := context.Background()
+	for name, check := range map[string]func(*config.Config){
+		"doctor": func(cfg *config.Config) { doctorSignIns(ctx, cfg, options{}, false, io.Discard, io.Discard) },
+		"login": func(cfg *config.Config) {
+			signInAll(ctx, cfg, options{}, "", prompt.New(strings.NewReader(""), io.Discard, true), io.Discard, io.Discard)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := setUpBox(t)
+			stub := stubSSH(t)
+			left := func() string {
+				st, ok := loadUpState(cfg)
+				if !ok {
+					t.Fatal("no state")
+				}
+				return strings.Join(st.Left, " ")
+			}
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"tailscale", "claude-code", "codex", "gh", "remote-control"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub.vendor("tailscale", 0)
+			stub.fails("agent", 255, "agent@192.0.2.10: Permission denied (publickey).")
+			check(cfg)
+			if got := left(); got != "claude-code codex gh remote-control" {
+				t.Errorf("the agent's three were not checked: left %q", got)
+			}
+			stub.works("agent")
+			stub.vendor("claude", 0)
+			stub.vendor("codex", 0)
+			stub.vendor("gh", 1)
+			check(cfg)
+			if got := left(); got != "gh remote-control" {
+				t.Errorf("only gh is missing: left %q", got)
+			}
+		})
 	}
 }
