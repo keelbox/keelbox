@@ -94,7 +94,9 @@ func New(t *testing.T) (*vm.VMs, *Lima) {
 		pins.Lima.SHA256[k] = sum(l.Tarball)
 	}
 	pins.UbuntuImage.SHA256 = map[string]string{"arm64": sum(l.Image), "amd64": sum(l.Image)}
-	// A short path: the VM's sockets have to fit.
+	// Keep the socket path short even on macOS. Only the link lives in
+	// /tmp: forget renames the config, so the VM and the test home must
+	// stay on the same filesystem when TMPDIR is on another volume.
 	dir, err := os.MkdirTemp("/tmp", "kbvm-")
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +109,11 @@ func New(t *testing.T) (*vm.VMs, *Lima) {
 		}
 		_ = os.RemoveAll(dir)
 	})
-	v := vm.New(filepath.Join(dir, "vm"), filepath.Join(dir, "cache"), &pins)
+	root := filepath.Join(dir, "data")
+	if err := os.Symlink(t.TempDir(), root); err != nil {
+		t.Fatal(err)
+	}
+	v := vm.New(filepath.Join(root, "vm"), filepath.Join(root, "cache"), &pins)
 	v.OS, v.Arch = "darwin", "arm64"
 	v.Run, v.HTTP = l, &http.Client{Transport: l}
 	v.FirstPort += os.Getpid() * 37 % 750 // packages are tested side by side
