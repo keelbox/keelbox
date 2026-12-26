@@ -516,9 +516,6 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 	var res loginResult
 	// Only the sign-in asked for is checked, with only its account.
 	states := signInStates(ctx, cfg, o, only, stderr)
-	// Login can restart Remote Control. Record its final outcome together
-	// with sign-ins found complete, including on an early return.
-	defer func() { noteSignedIn(cfg, o, append(signedInAlready(states), res.signed...)) }()
 	if only != "" && len(states) == 0 {
 		res.err = noSuchSignIn(cfg, o, only)
 		return res
@@ -553,6 +550,13 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 	// --api names the sign-in to run, so it runs where already signed in too:
 	// that is how an account moves from a plan to API billing.
 	again := o.force || o.api
+	// A retry can invalidate the old session. Keep the initial result
+	// only for sign-ins we leave alone, and record the rest on return.
+	var already []string
+	if !again {
+		already = signedInAlready(states)
+	}
+	defer func() { noteSignedIn(cfg, o, append(already, res.signed...)) }()
 	var todo []string
 	for _, st := range states {
 		if st.unchecked != nil {

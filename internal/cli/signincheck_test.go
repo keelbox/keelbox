@@ -484,3 +484,34 @@ func TestSignInRefreshDuringRecordWrite(t *testing.T) {
 		t.Fatalf("missed sign-in while record was being written: %+v", st)
 	}
 }
+
+// A fresh login can invalidate a working session. The status before it
+// must not clear a pending sign-in if the final check fails.
+func TestLoginRetryRecordsOnlyFinalStatus(t *testing.T) {
+	for _, flag := range []string{"--force", "--api"} {
+		t.Run(flag, func(t *testing.T) {
+			cfg := setUpBox(t)
+			o := options{configFile: boxConfigPath(cfg.Box), force: flag == "--force", api: flag == "--api"}
+			writeSignInConfig(t, o.configFile, cfg)
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"codex"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub := stubSSH(t)
+			stub.write("bin/codex", "#!/bin/sh\ntest ! -f \"$KB_SSH_STUB/retried\"\n", 0o755)
+			stub.write("session", "#!/bin/sh\ntouch \"$KB_SSH_STUB/retried\"\n", 0o755)
+			login := func() loginResult {
+				p := prompt.New(strings.NewReader(""), io.Discard, true)
+				return signInAll(t.Context(), cfg, o, config.AgentCodex, p, io.Discard, io.Discard)
+			}
+			res := login()
+			if st, ok := loadUpState(cfg); !ok || !contains(res.failed, "codex") || !contains(st.Left, "codex") {
+				t.Fatalf("failed retry: %+v, left %v", res, st.Left)
+			}
+			stub.vendor("codex", 0)
+			res = login()
+			if st, ok := loadUpState(cfg); !ok || !contains(res.signed, "codex") || len(st.Left) != 0 {
+				t.Fatalf("successful retry: %+v, left %v", res, st.Left)
+			}
+		})
+	}
+}
