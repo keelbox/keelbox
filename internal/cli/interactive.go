@@ -400,8 +400,7 @@ type signInState struct {
 // codes only. A check that could not run is not an answer: its state
 // carries the reason, and the other sign-ins are still checked, each
 // account with its own shell. Once the box itself does not answer, the
-// rest are not tried: each would wait out the same timeout. What it finds
-// done comes off the list keelbox ls shows, wherever it was done.
+// rest are not tried: each would wait out the same timeout.
 func signInStates(ctx context.Context, cfg *config.Config, o options, only string, stderr io.Writer) []signInState {
 	type account struct {
 		sh  *shell
@@ -409,8 +408,6 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 	}
 	accounts := map[bool]*account{}
 	var down error
-	var done []string
-	var claude *shell
 	var out []signInState
 	for _, si := range signIns(cfg) {
 		if only != "" && si.name != only {
@@ -445,21 +442,20 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 			}
 			st.done = ok
 		}
-		if st.done {
-			done = append(done, si.name)
-			if si.name == config.AgentClaudeCode {
-				claude = st.sh
-			}
-		}
 		out = append(out, st)
 	}
-	refreshSignIns(cfg, o, done, func() bool {
-		if claude == nil || rcAnswers(ctx, cfg, claude) != rcBoth {
-			return false
-		}
-		return rcStable(ctx, func() (string, string, string) { return rcState(ctx, claude) })
-	})
 	return out
+}
+
+// signedInAlready lists the sign-ins found complete before any prompts.
+func signedInAlready(states []signInState) []string {
+	var done []string
+	for _, st := range states {
+		if st.done {
+			done = append(done, st.name)
+		}
+	}
+	return done
 }
 
 // allDown is why no sign-in could be checked, when that is one reason for
@@ -520,6 +516,9 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 	var res loginResult
 	// Only the sign-in asked for is checked, with only its account.
 	states := signInStates(ctx, cfg, o, only, stderr)
+	// Login can restart Remote Control. Record its final outcome together
+	// with sign-ins found complete, including on an early return.
+	defer func() { noteSignedIn(cfg, o, append(signedInAlready(states), res.signed...)) }()
 	if only != "" && len(states) == 0 {
 		res.err = noSuchSignIn(cfg, o, only)
 		return res
@@ -811,7 +810,6 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 		}
 	}
 	res := signInAll(ctx, cfg, o, only, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
-	noteSignedIn(cfg, o, res.signed)
 	// What login did before a Ctrl-C it says itself; one at a question
 	// before any sign-in changed nothing, and Main says that.
 	stopSaid.Store(res.interrupted != "" || len(res.signed) > 0)
@@ -858,7 +856,15 @@ func refreshSignIns(cfg *config.Config, o options, signed []string, remoteRunnin
 	if os.Geteuid() == 0 {
 		env.Facts.InvokingUser = os.Getenv("SUDO_USER")
 	}
-	st, _ := signInRecord(env)
+	st, save := signInRecord(env)
+	if save == nil {
+		return
+	}
+	// A writer can have truncated the record just before this read.
+	// Retry under the lock before deciding there is nothing to refresh.
+	if st.Stage == "" {
+		withSignInLock(env, func() { st, _ = signInRecord(env) })
+	}
 	if len(st.Left) == 0 {
 		return
 	}
@@ -870,8 +876,11 @@ func refreshSignIns(cfg *config.Config, o options, signed []string, remoteRunnin
 
 	// The service check can take several seconds. Only lock for the
 	// read and write, and keep any progress another login made meanwhile.
-	update := func() { mergeSignIns(env, signed) }
-	lock := boxLockPath(cfg.Box)
+	withSignInLock(env, func() { mergeSignIns(env, signed) })
+}
+
+func withSignInLock(env *engine.Env, update func()) {
+	lock := boxLockPath(env.Cfg.Box)
 	if user := env.Facts.InvokingUser; user != "" {
 		_ = system.WithUserLock(env.FS(user), lock, update)
 		return

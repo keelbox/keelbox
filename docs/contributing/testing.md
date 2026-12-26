@@ -115,6 +115,8 @@ After each cut the binary's checksum must match. `KEELBOX_E2E_DURABLE_ROUNDS=N` 
 
 `work_test.go` (`TestWorkOnBox`) runs on its own LXD VM with no agent CLIs and `users.agent.git` set ([ADR 0064](../adr/0064-work-on-the-box.md)): the agent's `user.name`, `user.email` and `init.defaultBranch` after apply, an alias and a default branch of the agent's own kept through the next apply and a changed email put back; then the agent makes a project in each state (not a repository, no remote, commits not pushed, uncommitted changes, clean and pushed), one whose name holds an escape sequence and a symlink to `/etc`. `keelbox status` from the laptop and as the agent, doctor's `projects` warning and `status --json` (what `keelbox destroy` reads) must agree, with no escape sequence and no symlink in any of them and nothing root-owned left in the projects; doctor is ok once everything is pushed; and with the key removed nothing is written and doctor warns that commits will fail. The destroy question itself is tested against the fake Hetzner API in `internal/cli`. Run it with `KEELBOX_E2E_TARGET=lxd KEELBOX_E2E_VM_PREFIX=kb-name- go test -tags e2e -run 'TestWorkOnBox$' -v ./test/e2e/` (about 3 minutes).
 
+`TestLocalDoctorSignIns` runs `doctor` through sudo in a fresh LXD VM with a stand-in for Codex. It checks that a busy registry stays untouched and that a later refresh leaves the record owned by the invoking user with mode 0600.
+
 ### keelbox up
 
 `up_test.go` (`TestUp`) runs `keelbox up` as an agent or CI would, with no terminal and every answer a flag, with its own `HOME`, so the registry, `known_hosts` and the file credential store start empty. On LXD:

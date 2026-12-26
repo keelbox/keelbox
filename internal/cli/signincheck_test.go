@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
@@ -403,5 +404,83 @@ func TestSignInRefreshLeavesBusyBoxAlone(t *testing.T) {
 	noteSignedIn(cfg, o, []string{"codex"})
 	if got, ok := loadUpState(cfg); !ok || strings.Join(got.Left, " ") != "codex" {
 		t.Fatalf("overwrote a busy box's record: %+v", got)
+	}
+}
+
+// Login can still fail after Claude's status check. Only the final result
+// tells us whether to remove Remote Control from the list.
+func TestLoginRecordsFinalRemoteControlResult(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answers     int
+		wantRunning bool
+	}{
+		{"unanswered", 1, false},
+		{"restart fails", 0, false},
+		{"stable", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, stub := rcBox(t, tc.answers, 0, "")
+			cfg.Sessions.RemoteControl.Enabled = new(true)
+			o := options{configFile: boxConfigPath(cfg.Box)}
+			writeSignInConfig(t, o.configFile, cfg)
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"remote-control"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub.write("unit-up", "", 0o644)
+			if tc.name == "unanswered" {
+				// An active unit with no restarts still needs both answers.
+				stub.write("bin/systemctl", `#!/bin/sh
+case " $* " in
+  *" is-active "*) exit 0 ;;
+  *" show -p NRestarts --value "*) echo 0 ;;
+  *" show "*) printf 'ActiveState=active\nSubState=running\nNRestarts=0\n' ;;
+esac
+`, 0o755)
+			} else if !tc.wantRunning {
+				// Between the vendor status check and the service step,
+				// the service stops and cannot be restarted.
+				stub.write("bin/claude", `#!/bin/sh
+d="$KB_SSH_STUB"
+if [ -f "$d/checked" ]; then rm -f "$d/unit-up"; fi
+touch "$d/checked"
+`, 0o755)
+			}
+			p := prompt.New(strings.NewReader(""), io.Discard, false)
+			res := signInAll(t.Context(), cfg, o, config.AgentClaudeCode, p, io.Discard, io.Discard)
+			st, ok := loadUpState(cfg)
+			if !ok || contains(res.signed, "remote-control") != tc.wantRunning || contains(st.Left, "remote-control") == tc.wantRunning {
+				t.Fatalf("result %+v, left %v", res, st.Left)
+			}
+		})
+	}
+}
+
+func TestSignInRefreshDuringRecordWrite(t *testing.T) {
+	cfg := setUpBox(t)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	unlock, err := lockBox(cfg.Box, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upStatePath(cfg.Box), nil, 0o600); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	// The writer has truncated the file and still holds the lock.
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		err := saveUpState(cfg.Box, upState{Stage: stageReady, Left: []string{"codex"}})
+		unlock()
+		done <- err
+	}()
+	noteSignedIn(cfg, o, []string{"codex"})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := loadUpState(cfg); !ok || len(st.Left) != 0 {
+		t.Fatalf("missed sign-in while record was being written: %+v", st)
 	}
 }

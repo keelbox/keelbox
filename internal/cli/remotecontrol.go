@@ -185,15 +185,15 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 		v.line(stdout, name, v.st.Dim("○"), "Claude Code Remote Control waits for the claude-code sign-in")
 		return false
 	}
-	if ok, _ := sh.succeeds(ctx, rcActive); ok && !rcRestartedSince(ctx, sh) {
-		v.line(stdout, name, v.st.Tick(), "Claude Code Remote Control running")
-		return true
-	}
 	// A server whose first-run questions are known to be unanswered cannot
 	// stay up: go straight to the questions, without starting it and
 	// waiting most of a minute to see it fail.
 	answers := rcAnswers(ctx, cfg, sh)
 	if answers != rcNotBoth {
+		if rcAlreadyRunning(ctx, sh) {
+			v.line(stdout, name, v.st.Tick(), "Claude Code Remote Control running")
+			return true
+		}
 		_, _ = sh.succeeds(ctx, rcRestart)
 		if rcRunning(ctx, sh) {
 			v.line(stdout, name, v.st.Tick(), running)
@@ -213,7 +213,7 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 		}
 		v.line(stdout, name, v.st.Dim("…"), starting)
 		_, _ = sh.succeeds(ctx, rcRestart)
-		if rcRunning(ctx, sh) {
+		if rcRunning(ctx, sh) && (answers != rcNotBoth || rcAnswers(ctx, cfg, sh) == rcBoth) {
 			v.line(stdout, name, v.st.Tick(), running)
 			return true
 		}
@@ -348,10 +348,9 @@ func rcEndWhenAnswered(ctx, running context.Context, cfg *config.Config, sh *she
 	}
 }
 
-// rcRestartedSince reports a unit that systemd is restarting after failures.
-func rcRestartedSince(ctx context.Context, sh *shell) bool {
-	out, err := sh.output(ctx, userctl+"show -p NRestarts --value "+modules.RemoteControlUnit)
-	return err != nil || strings.TrimSpace(out) != "0"
+// rcAlreadyRunning checks an existing service without waiting for a start.
+func rcAlreadyRunning(ctx context.Context, sh *shell) bool {
+	return rcStable(ctx, func() (string, string, string) { return rcState(ctx, sh) })
 }
 
 // remoteControlLine is the state for keelbox sessions, from exit codes.
