@@ -821,7 +821,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"# Managed by keelbox", "/lima/" + r.Instance() + "/disk", `" start "`, `box $$HOME %%n.yaml"`, "Restart=no", "ExitType=cgroup"} {
+	for _, s := range []string{"# Managed by keelbox", "/lima/" + r.Instance() + "/disk", `" start "`, `box $$HOME %%n.yaml"`, "Restart=no", "ExitType=cgroup", "Environment=KEELBOX_VM_LOGIN_INSTANCE=" + r.Instance()} {
 		if !strings.Contains(string(data), s) {
 			t.Errorf("missing %s: %s", s, data)
 		}

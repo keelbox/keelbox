@@ -260,6 +260,14 @@ func (v *vmRun) ready(create bool) error {
 	case r == nil:
 		return noVMHere(v.cfg, v.ref)
 	}
+	if instance := os.Getenv(vm.LoginInstanceEnv); instance != "" && v.vms.OS == "linux" {
+		if instance != r.Instance() {
+			return fmt.Errorf("the login service for %s now points to a different VM. Restore its original config at %s", instance, v.o.configFile)
+		}
+		if v.cfg.Target.VM.Autostart != config.AutostartLogin {
+			return fmt.Errorf("automatic startup is off for %s. To start it manually and remove the login service: keelbox start %s", r.Box, v.ref)
+		}
+	}
 	forgetDestroyedMark(v.cfg.Box)
 	return v.boot(r)
 }

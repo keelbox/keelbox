@@ -100,6 +100,37 @@ func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
 	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
 }
 
+func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	r, err := vmOf(cfg)
+	if err != nil || r == nil {
+		t.Fatalf("VM: %v, %v", r, err)
+	}
+	// The service can outlive the config that enabled it.
+	calls := len(lima.Calls)
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	wantRun(t, 1, "automatic startup is off", "start", boxConfigPath("blue"))
+
+	s := config.StarterFor("blue", config.ProviderVM)
+	s.Keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}
+	s.VM.Autostart = config.AutostartLogin
+	path := register(t, s)
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", "kb-000000000000")
+	wantRun(t, 1, "different VM", "start", path)
+	if len(lima.Calls) != calls || r.Listening(t.Context()) {
+		t.Fatal("a stale login service started the VM")
+	}
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	t.Setenv("PATH", t.TempDir()) // no access to a real user manager
+	wantRun(t, 0, "blue runs", "start", path)
+}
+
 func TestVMLifecycle(t *testing.T) {
 	isolate(t)
 	lima, applies := onMac(t)

@@ -15,6 +15,10 @@ import (
 	"github.com/keelbox/keelbox/internal/durable"
 )
 
+// LoginInstanceEnv identifies the VM whose login service requested a start.
+// The config at the saved path can have been replaced since installation.
+const LoginInstanceEnv = "KEELBOX_VM_LOGIN_INSTANCE"
+
 // Lima's systemd job calls limactl directly. Start through keelbox so the
 // same ownership, disk, port, KVM and network checks run at login too.
 func (r *Record) unit() (file, link string) {
@@ -41,6 +45,7 @@ Description=Start the keelbox VM ` + r.Instance() + `
 [Service]
 Type=exec
 ExitType=cgroup
+Environment=` + LoginInstanceEnv + "=" + r.Instance() + `
 ExecStart=` + quote(exe) + " start " + quote(path) + `
 Restart=no
 
