@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,8 +317,12 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return self, nil
 	}
 	sibling := filepath.Join(filepath.Dir(self), release.AssetName(arch))
-	if _, err := os.Stat(sibling); err == nil && (!release.IsRelease(version.Version) || sameBuild(sibling, arch)) {
-		return sibling, nil
+	skipped := false
+	if _, err := os.Stat(sibling); err == nil {
+		if !release.IsRelease(version.Version) || sameBuild(sibling, arch) {
+			return sibling, nil
+		}
+		skipped = true
 	}
 	f, err := release.NewFetcher()
 	if err != nil {
@@ -328,10 +333,17 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s; run make build or pass --binary", arch, runtime.GOOS, runtime.GOARCH)
 	}
 	if errors.Is(err, release.ErrNotListed) {
-		return "", notListed(version.Version, arch, sibling)
+		return "", notListed(version.Version, arch, sibling, skipped)
 	}
 	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) || errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%w. Check your connection and run the command again, or pass --binary PATH", err)
+		}
 		return "", fmt.Errorf("fetch keelbox %s for linux/%s: %w", version.Version, arch, err)
+	}
+	if skipped && s.Stderr != nil {
+		fmt.Fprintf(s.Stderr, "keelbox: note: skipped %s (another build). Using the official %s release.\n", sibling, version.Version)
 	}
 	return bin, nil
 }
@@ -353,12 +365,16 @@ func sameBuild(path, arch string) bool {
 }
 
 // notListed is what to do about a release keelbox cannot fetch by itself.
-func notListed(v, arch, beside string) error {
+func notListed(v, arch, beside string, skipped bool) error {
 	tag := "v" + strings.TrimPrefix(v, "v")
+	why := ""
+	if skipped {
+		why = fmt.Sprintf("Skipped %s because it is from another build. ", beside)
+	}
 	return fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). "+
-		"Download %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
+		"%sDownload %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
 		"check it (https://github.com/keelbox/keelbox/blob/%s/docs/reference/release.md#verifying-a-download-by-hand) and save it as %s",
-		v, arch, release.AssetName(arch), tag, tag, beside)
+		v, arch, why, release.AssetName(arch), tag, tag, beside)
 }
 
 // ShipConfig prepares the config for the box: key files inlined, secret

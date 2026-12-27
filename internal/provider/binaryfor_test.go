@@ -1,7 +1,9 @@
 package provider
 
 import (
-	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,14 +84,14 @@ func linuxBuilds(t *testing.T) (string, map[string]string) {
 	return commit, files
 }
 
-// A release uploads the keelbox-linux-<arch> beside it only when it is of
-// the same build. A file left there by another version is passed over for
-// this version's own, and a development build takes what is there.
-func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
-	commit, files := linuxBuilds(t)
+// Set up an empty cache and a place beside keelbox for a Linux binary.
+func setupBinaryFor(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("KEELBOX_RELEASE_URL", "")
+	t.Setenv("KEELBOX_INDEX_URL", "")
 	exe := filepath.Join(home, "bin", "keelbox")
 	sibling := filepath.Join(home, "bin", release.AssetName(otherArch()))
 	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
@@ -98,6 +100,15 @@ func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
 	ov, oc, oe := version.Version, version.Commit, selfExe
 	t.Cleanup(func() { version.Version, version.Commit, selfExe = ov, oc, oe })
 	selfExe = func() (string, error) { return exe, nil }
+	return sibling
+}
+
+// A release uploads the keelbox-linux-<arch> beside it only when it is of
+// the same build. A file left there by another version is passed over for
+// this version's own, and a development build takes what is there.
+func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
+	commit, files := linuxBuilds(t)
+	sibling := setupBinaryFor(t)
 
 	// This version's own binary is in the cache, so nothing is downloaded.
 	f, err := release.NewFetcher()
@@ -111,7 +122,7 @@ func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
 	if err := os.WriteFile(cached, nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	notKeelbox := filepath.Join(home, "text")
+	notKeelbox := filepath.Join(t.TempDir(), "text")
 	if err := os.WriteFile(notKeelbox, []byte("not a binary"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -133,22 +144,62 @@ func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, err := (&SSH{}).binaryFor(context.Background(), otherArch()); err != nil || got != c.want {
+		var notes strings.Builder
+		if got, err := (&SSH{Stderr: &notes}).binaryFor(t.Context(), otherArch()); err != nil || got != c.want {
 			t.Errorf("beside it %s: %q, %v; want %q", c.name, got, err, c.want)
+		}
+		wantNote := ""
+		if c.beside != "" && c.want == cached {
+			wantNote = "keelbox: note: skipped " + sibling + " (another build). Using the official v1.2.3 release.\n"
+		}
+		if notes.String() != wantNote {
+			t.Errorf("beside it %s: got %q, want %q", c.name, notes.String(), wantNote)
 		}
 	}
 }
 
-// The stable channel lists no release candidate, so keelbox cannot fetch
-// one's Linux binary: it says where that is, how to check it and where it
-// goes.
-func TestNotListedSaysWhereTheBinaryGoes(t *testing.T) {
-	const beside = "/home/sam/.local/bin/keelbox-linux-arm64"
-	got := notListed("v1.2.3-rc.1", "arm64", beside).Error()
-	want := "the box needs keelbox v1.2.3-rc.1 for linux/arm64, and the stable channel does not list that version (it lists no release candidates). " +
-		"Download keelbox-linux-arm64 from https://github.com/keelbox/keelbox/releases/tag/v1.2.3-rc.1, " +
-		"check it (https://github.com/keelbox/keelbox/blob/v1.2.3-rc.1/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + beside
-	if got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
+func TestBinaryForReleaseErrors(t *testing.T) {
+	sibling := setupBinaryFor(t)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"version":"v1.2.3","releases":%q}`, release.ReleaseHosts[0])
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("KEELBOX_INDEX_URL", srv.URL)
+	old := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = old })
+
+	var notes strings.Builder
+	s := &SSH{Stderr: &notes}
+	arch := otherArch()
+	version.Version = "v1.2.3-rc.1"
+	for _, skipped := range []bool{false, true} {
+		why := ""
+		if skipped {
+			if err := os.WriteFile(sibling, []byte("another build"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			why = "Skipped " + sibling + " because it is from another build. "
+		}
+		want := "the box needs keelbox v1.2.3-rc.1 for linux/" + arch + ", and the stable channel does not list that version (it lists no release candidates). " +
+			why + "Download " + release.AssetName(arch) + " from https://github.com/keelbox/keelbox/releases/tag/v1.2.3-rc.1, " +
+			"check it (https://github.com/keelbox/keelbox/blob/v1.2.3-rc.1/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + sibling
+		if _, err := s.binaryFor(t.Context(), arch); err == nil || err.Error() != want {
+			t.Errorf("got  %v\nwant %s", err, want)
+		}
+	}
+
+	version.Version = "v1.2.3"
+	const checksumFix = "Run keelbox self-update or open an issue at https://github.com/keelbox/keelbox/issues/new"
+	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.HasSuffix(err.Error(), checksumFix) || strings.Contains(err.Error(), "--binary") {
+		t.Errorf("missing checksum: %v", err)
+	}
+	srv.Close()
+	const offlineFix = "Check your connection and run the command again, or pass --binary PATH"
+	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.HasSuffix(err.Error(), offlineFix) {
+		t.Errorf("offline: %v", err)
+	}
+	if notes.Len() != 0 {
+		t.Errorf("unexpected note on failure: %q", notes.String())
 	}
 }

@@ -251,7 +251,8 @@ func (f *Fetcher) Fetch(ctx context.Context, idx *Index, version, platform, dest
 	indexSum, ok := idx.Checksum(version, platform)
 	if !ok {
 		if idx.listsVersion(version) {
-			return fmt.Errorf("the channel index lists no checksum for keelbox %s %s; refusing to download it", version, platform)
+			return fmt.Errorf("the channel index lists no checksum for keelbox %s %s, so keelbox refuses to download it. "+
+				"Run keelbox self-update or open an issue at https://github.com/keelbox/keelbox/issues/new", version, platform)
 		}
 		return fmt.Errorf("%w: it lists no checksum for keelbox %s %s; refusing to download it", ErrNotListed, version, platform)
 	}
