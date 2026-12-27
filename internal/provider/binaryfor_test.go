@@ -1,7 +1,10 @@
 package provider
 
 import (
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/keelbox/keelbox/internal/release"
 	"github.com/keelbox/keelbox/internal/version"
@@ -99,6 +103,8 @@ func setupBinaryFor(t *testing.T) string {
 	}
 	ov, oc, oe := version.Version, version.Commit, selfExe
 	t.Cleanup(func() { version.Version, version.Commit, selfExe = ov, oc, oe })
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
 	selfExe = func() (string, error) { return exe, nil }
 	return sibling
 }
@@ -150,11 +156,20 @@ func TestBinaryForTakesOnlyItsOwnBuildFromBeside(t *testing.T) {
 		}
 		wantNote := ""
 		if c.beside != "" && c.want == cached {
-			wantNote = "keelbox: note: skipped " + sibling + " (another build). Using the official v1.2.3 release.\n"
+			wantNote = "keelbox: note: skipped " + sibling + " (could not confirm a matching build for linux/" + otherArch() + "). Using the official v1.2.3 release.\n"
 		}
 		if notes.String() != wantNote {
 			t.Errorf("beside it %s: got %q, want %q", c.name, notes.String(), wantNote)
 		}
+	}
+}
+
+func TestBinaryForDevelopmentBuild(t *testing.T) {
+	sibling := setupBinaryFor(t)
+	version.Version = "dev"
+	_, err := (&SSH{}).binaryFor(t.Context(), otherArch())
+	if err == nil || !strings.Contains(err.Error(), "make build") || !strings.Contains(err.Error(), sibling) || strings.Contains(err.Error(), "--binary") {
+		t.Errorf("development build: %v", err)
 	}
 }
 
@@ -165,9 +180,7 @@ func TestBinaryForReleaseErrors(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("KEELBOX_INDEX_URL", srv.URL)
-	old := http.DefaultTransport
 	http.DefaultTransport = srv.Client().Transport
-	t.Cleanup(func() { http.DefaultTransport = old })
 
 	var notes strings.Builder
 	s := &SSH{Stderr: &notes}
@@ -179,10 +192,10 @@ func TestBinaryForReleaseErrors(t *testing.T) {
 			if err := os.WriteFile(sibling, []byte("another build"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			why = "Skipped " + sibling + " because it is from another build. "
+			why = "Skipped " + sibling + " (could not confirm a matching build for linux/" + arch + "). "
 		}
 		want := "the box needs keelbox v1.2.3-rc.1 for linux/" + arch + ", and the stable channel does not list that version (it lists no release candidates). " +
-			why + "Download " + release.AssetName(arch) + " from https://github.com/keelbox/keelbox/releases/tag/v1.2.3-rc.1, " +
+			why + "To use a local copy, download " + release.AssetName(arch) + " from https://github.com/keelbox/keelbox/releases/tag/v1.2.3-rc.1, " +
 			"check it (https://github.com/keelbox/keelbox/blob/v1.2.3-rc.1/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + sibling
 		if _, err := s.binaryFor(t.Context(), arch); err == nil || err.Error() != want {
 			t.Errorf("got  %v\nwant %s", err, want)
@@ -190,16 +203,72 @@ func TestBinaryForReleaseErrors(t *testing.T) {
 	}
 
 	version.Version = "v1.2.3"
-	const checksumFix = "Run keelbox self-update or open an issue at https://github.com/keelbox/keelbox/issues/new"
-	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.HasSuffix(err.Error(), checksumFix) || strings.Contains(err.Error(), "--binary") {
+	const checksumFix = "Open an issue at https://github.com/keelbox/keelbox/issues/new"
+	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.HasSuffix(err.Error(), checksumFix) ||
+		!strings.Contains(err.Error(), "Skipped "+sibling) || strings.Contains(err.Error(), "self-update") || strings.Contains(err.Error(), "connection") {
 		t.Errorf("missing checksum: %v", err)
 	}
 	srv.Close()
-	const offlineFix = "Check your connection and run the command again, or pass --binary PATH"
-	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.HasSuffix(err.Error(), offlineFix) {
+	if _, err := s.binaryFor(t.Context(), arch); err == nil || !strings.Contains(err.Error(), "Skipped "+sibling) ||
+		!strings.Contains(err.Error(), "run the command again") || strings.Contains(err.Error(), "--binary") {
 		t.Errorf("offline: %v", err)
 	}
 	if notes.Len() != 0 {
 		t.Errorf("unexpected note on failure: %q", notes.String())
+	}
+}
+
+type indexReply struct {
+	resp *http.Response
+	err  error
+}
+
+func (r indexReply) RoundTrip(*http.Request) (*http.Response, error) { return r.resp, r.err }
+
+func TestBinaryForDownloadErrors(t *testing.T) {
+	sibling := setupBinaryFor(t)
+	version.Version = "1.2.3"
+	want := "Check your connection and any proxy settings, then run the command again. Alternatively, download " +
+		release.AssetName(otherArch()) + " from https://github.com/keelbox/keelbox/releases/tag/v1.2.3, " +
+		"check it (https://github.com/keelbox/keelbox/blob/v1.2.3/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + sibling
+	for name, reply := range map[string]indexReply{
+		"TLS timeout": {err: errors.New("net/http: TLS handshake timeout")},
+		"EOF":         {err: io.EOF},
+		"cut body":    {resp: &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}},
+		"certificate": {err: x509.UnknownAuthorityError{}},
+		"407":         {resp: &http.Response{StatusCode: 407, Status: "407 Proxy Authentication Required"}},
+		"403":         {resp: &http.Response{StatusCode: 403, Status: "403 Forbidden"}},
+		"503":         {resp: &http.Response{StatusCode: 503, Status: "503 Service Unavailable"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			http.DefaultTransport = reply
+			_, err := (&SSH{}).binaryFor(t.Context(), otherArch())
+			if !errors.Is(err, release.ErrDownload) || !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "--binary") {
+				t.Errorf("download advice: %v", err)
+			}
+		})
+	}
+}
+
+func TestBinaryForUnreadableFile(t *testing.T) {
+	sibling := setupBinaryFor(t)
+	if err := os.WriteFile(sibling, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(sibling); err == nil {
+		t.Skip("can read a file with mode 000")
+	}
+	version.Version = "v1.2.3-rc.1"
+	index := fmt.Sprintf(`{"version":"v1.2.3","releases":%q}`, release.ReleaseHosts[0])
+	for _, reply := range []indexReply{
+		{resp: &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(index))}},
+		{err: io.EOF},
+	} {
+		http.DefaultTransport = reply
+		_, err := (&SSH{}).binaryFor(t.Context(), otherArch())
+		if err == nil || !strings.Contains(err.Error(), sibling) || !strings.Contains(err.Error(), "permission") ||
+			strings.Contains(err.Error(), "another build") || strings.Contains(err.Error(), "save it as") {
+			t.Errorf("unreadable file: %v", err)
+		}
 	}
 }

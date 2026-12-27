@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -303,7 +302,7 @@ var selfExe = os.Executable
 // (docs/adr/0006-laptop-cli-and-box-binary.md): an explicit --binary, this
 // executable when it already matches, a keelbox-linux-<arch> beside it, or
 // the same version from the release channel, verified and cached. A release
-// passes over a file beside it that is of another build
+// skips a file beside it unless it can confirm a matching build
 // (docs/adr/0114-the-linux-binary-beside-a-release.md).
 func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 	if s.Binary != "" {
@@ -317,43 +316,59 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return self, nil
 	}
 	sibling := filepath.Join(filepath.Dir(self), release.AssetName(arch))
-	skipped := false
-	if _, err := os.Stat(sibling); err == nil {
-		if !release.IsRelease(version.Version) || sameBuild(sibling, arch) {
+	var skipped string
+	var unreadable bool
+	if fi, err := os.Stat(sibling); err == nil {
+		if !release.IsRelease(version.Version) {
 			return sibling, nil
 		}
-		skipped = true
+		info, err := buildinfo.ReadFile(sibling)
+		if err == nil && sameBuild(info, arch) {
+			return sibling, nil
+		}
+		skipped = fmt.Sprintf("%s (could not confirm a matching build for linux/%s)", sibling, arch)
+		_, unreadable = errors.AsType[*os.PathError](err)
+		unreadable = unreadable || !fi.Mode().IsRegular()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		unreadable = true
+	}
+	if unreadable {
+		skipped = sibling + " (could not read the file)"
 	}
 	f, err := release.NewFetcher()
 	if err != nil {
 		return "", err
 	}
 	bin, err := f.Binary(ctx, version.Version, arch)
+	if err == nil {
+		if skipped != "" && s.Stderr != nil {
+			fmt.Fprintf(s.Stderr, "keelbox: note: skipped %s. Using the official %s release.\n", skipped, version.Version)
+		}
+		return bin, nil
+	}
 	if errors.Is(err, release.ErrDevBuild) {
-		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s; run make build or pass --binary", arch, runtime.GOOS, runtime.GOARCH)
+		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s. Run make build and copy dist/%s to %s",
+			arch, runtime.GOOS, runtime.GOARCH, release.AssetName(arch), sibling)
+	}
+	if skipped != "" {
+		skipped = "Skipped " + skipped + ". "
 	}
 	if errors.Is(err, release.ErrNotListed) {
-		return "", notListed(version.Version, arch, sibling, skipped)
+		return "", fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). %sTo use a local copy, %s",
+			version.Version, arch, skipped, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
-	if err != nil {
-		var op *net.OpError
-		if errors.As(err, &op) || errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("%w. Check your connection and run the command again, or pass --binary PATH", err)
-		}
-		return "", fmt.Errorf("fetch keelbox %s for linux/%s: %w", version.Version, arch, err)
+	if errors.Is(err, release.ErrDownload) {
+		err = fmt.Errorf("%w. Check your connection and any proxy settings, then run the command again. Alternatively, %s",
+			err, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
-	if skipped && s.Stderr != nil {
-		fmt.Fprintf(s.Stderr, "keelbox: note: skipped %s (another build). Using the official %s release.\n", sibling, version.Version)
-	}
-	return bin, nil
+	return "", fmt.Errorf("%sCould not fetch keelbox %s for linux/%s: %w", skipped, version.Version, arch, err)
 }
 
 // sameBuild checks Go's build metadata without running the file. A single
 // commit produces several commands and binaries for different platforms.
-func sameBuild(path, arch string) bool {
-	info, err := buildinfo.ReadFile(path)
+func sameBuild(info *buildinfo.BuildInfo, arch string) bool {
 	const module = "github.com/keelbox/keelbox"
-	if err != nil || info.Main.Path != module || info.Path != module+"/cmd/keelbox" {
+	if info.Main.Path != module || info.Path != module+"/cmd/keelbox" {
 		return false
 	}
 	built := map[string]string{}
@@ -364,17 +379,14 @@ func sameBuild(path, arch string) bool {
 		version.Commit != "" && built["vcs.revision"] == version.Commit && built["vcs.modified"] == "false"
 }
 
-// notListed is what to do about a release keelbox cannot fetch by itself.
-func notListed(v, arch, beside string, skipped bool) error {
-	tag := "v" + strings.TrimPrefix(v, "v")
-	why := ""
-	if skipped {
-		why = fmt.Sprintf("Skipped %s because it is from another build. ", beside)
+func localBinaryFix(v, arch, beside string, unreadable bool) string {
+	if unreadable {
+		return "check that you have permission to read the file"
 	}
-	return fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). "+
-		"%sDownload %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
+	tag := "v" + strings.TrimPrefix(v, "v")
+	return fmt.Sprintf("download %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
 		"check it (https://github.com/keelbox/keelbox/blob/%s/docs/reference/release.md#verifying-a-download-by-hand) and save it as %s",
-		v, arch, why, release.AssetName(arch), tag, tag, beside)
+		release.AssetName(arch), tag, tag, beside)
 }
 
 // ShipConfig prepares the config for the box: key files inlined, secret

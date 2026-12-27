@@ -149,6 +149,10 @@ func TestBinaryRefuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want refusal containing %q, got %v", tc.want, err)
 			}
+			// Only the absent signature is an HTTP error (404).
+			if errors.Is(err, ErrDownload) != (c.sig == nil) {
+				t.Errorf("wrong download error classification: %v", err)
+			}
 			if _, err := os.Stat(f.CachedPath("1.2.3", "arm64")); err == nil {
 				t.Error("unverified binary cached")
 			}
@@ -166,7 +170,7 @@ func TestRedirectToPlainHTTPRefused(t *testing.T) {
 	client := tls.Client()
 	client.CheckRedirect = noDowngrade
 	f := &Fetcher{HTTP: client}
-	if _, err := f.get(context.Background(), tls.URL, 10); err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+	if _, err := f.get(context.Background(), tls.URL, 10); err == nil || !strings.Contains(err.Error(), "refusing redirect") || errors.Is(err, ErrDownload) {
 		t.Errorf("HTTPS to HTTP redirect followed: %v", err)
 	}
 }
@@ -356,7 +360,7 @@ func TestBinaryOfAVersionNotListed(t *testing.T) {
 }
 
 func TestBinaryMissingPlatformOfListedVersion(t *testing.T) {
-	for _, current := range []string{"v1.2.3", "v1.3.0"} {
+	for current, wantUpdate := range map[string]bool{"v1.2.2": false, "v1.2.3": false, "v1.2.10": true} {
 		t.Run(current, func(t *testing.T) {
 			c := newChannel(t)
 			c.index.Version = current
@@ -366,6 +370,9 @@ func TestBinaryMissingPlatformOfListedVersion(t *testing.T) {
 			_, err := c.fetcher(t).Binary(t.Context(), "v1.2.3", "amd64")
 			if err == nil || errors.Is(err, ErrNotListed) || !strings.Contains(err.Error(), "lists no checksum") {
 				t.Fatalf("missing checksum for a listed version: %v", err)
+			}
+			if strings.Contains(err.Error(), "keelbox self-update") != wantUpdate {
+				t.Errorf("channel %s, requested v1.2.3: %v", current, err)
 			}
 		})
 	}
