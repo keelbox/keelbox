@@ -35,7 +35,22 @@ func (r *Record) unitMark() string {
 	return "# Managed by keelbox for " + r.Instance() + "\n"
 }
 
+// os.Executable resolves Homebrew's links to a versioned Cellar path
+// that can disappear on upgrade. Only use a stable link to this same binary.
+func serviceExecutable(exe string) string {
+	prefix, _, brew := strings.Cut(exe, "/Cellar/keelbox/")
+	if brew && prefix != "" {
+		for _, name := range []string{"opt/keelbox/bin/keelbox", "bin/keelbox"} {
+			if link := filepath.Join(prefix, name); sameDir(link, exe) {
+				return link
+			}
+		}
+	}
+	return exe
+}
+
 func (r *Record) unitText(exe, path string) string {
+	exe = serviceExecutable(exe)
 	quote := func(s string) string { return strconv.Quote(strings.NewReplacer("%", "%%", "$", "$$").Replace(s)) }
 	// A forgotten box has its registered config put aside until the next up.
 	condition := ""

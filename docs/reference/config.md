@@ -68,7 +68,7 @@ Where the box runs and how keelbox reaches it.
 | `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
 | `target.vm.memory_gib` | int | `4` | At least 4. The host keeps 4 GB. |
 | `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
-| `target.vm.autostart` | string | `off` | `login` starts the VM at macOS login or when the Linux systemd user manager starts. `keelbox start` puts a change in force. |
+| `target.vm.autostart` | string | `off` | `login` starts the VM at macOS login or when the Linux systemd user manager starts. `keelbox start` puts a change in force. On Linux it also refreshes the service to use the stable Homebrew link when it points to this installation. |
 
 With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` defaults to `lan`, and `auto` and `closed` are errors: the host reaches its VM from a private address.
 
