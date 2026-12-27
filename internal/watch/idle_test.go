@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 func TestIdleWindow(t *testing.T) {
@@ -177,12 +178,27 @@ func TestWatchOnlyPowersOffAfterQuietSamples(t *testing.T) {
 	b.OK("readlink /proc/6/exe", "/usr/bin/rootlesskit")
 	const off = "systemctl --no-block poweroff"
 	b.OK(off, "")
-	for i, container := range []string{"", "running", "", ""} {
-		b.OK("(as agent) docker --host", container)
+	// A container seen only by the final check must reset the interval
+	// just as one seen on the first check does.
+	for i := range 6 {
+		calls := 0
+		b.OnFunc("(as agent) docker --host", func(system.Cmd) (system.Result, error) {
+			calls++
+			if i == 1 || i == 3 && calls == 2 {
+				return system.Result{Stdout: "running"}, nil
+			}
+			return system.Result{}, nil
+		})
 		if err := Run(t.Context(), b.e, nil, night.Add(time.Duration(i)*2*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
-		if b.Ran(off) != (i == 3) {
+		if i == 3 {
+			st, _ := ReadState(b.Fake)
+			if st.Idle == nil || st.Idle.Busy != "a container is running" || !st.Idle.Since.IsZero() {
+				t.Errorf("final check did not reset the interval: %+v", st.Idle)
+			}
+		}
+		if b.Ran(off) != (i == 5) {
 			st, _ := ReadState(b.Fake)
 			t.Fatalf("sample %d: idle %+v", i, st.Idle)
 		}

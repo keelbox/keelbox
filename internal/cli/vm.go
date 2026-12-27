@@ -263,7 +263,7 @@ var applyVM = applyBox
 // ready has the box's VM up. With create it makes one, unless this computer
 // holds one for the box already.
 func (v *vmRun) ready(create bool) error {
-	l, err := poolLock()
+	l, err := poolLock(v.ctx)
 	if err != nil {
 		return err
 	}
@@ -419,15 +419,22 @@ func (v *vmRun) start() int {
 
 func (v *vmRun) stop() int {
 	box := v.cfg.Box
-	r, err := v.here()
+	// Even a failed first boot can have a pending reservation.
+	r, err := v.vms.Load(box)
 	if err != nil {
 		return v.fail(err)
+	}
+	if r == nil || !r.Created && !r.Starting {
+		return v.fail(noVMHere(v.cfg, v.ref))
 	}
 	st, err := v.vms.Inspect(v.ctx, r)
 	if err != nil {
 		return v.fail(err)
 	}
 	if !st.Running {
+		if err := v.vms.RecordStopped(r); err != nil {
+			return v.fail(err)
+		}
 		fmt.Fprintf(v.stdout, "%s is stopped already.\n", box)
 		return 0
 	}
@@ -572,12 +579,12 @@ func (v *vmRun) resize() int {
 			return code
 		}
 	}
-	l, err := poolLock()
+	l, err := poolLock(v.ctx)
 	if err != nil {
 		return v.fail(err)
 	}
 	defer l.Unlock()
-	if st.Running || r.Autostart() == config.AutostartLogin {
+	if st.Running || r.Starting || r.Autostart() == config.AutostartLogin {
 		if err := v.fitsPool(to.MemoryGiB); err != nil {
 			return v.fail(err)
 		}

@@ -89,7 +89,9 @@ keelbox pool awake devbox
 keelbox pool off
 ```
 
-With a budget, `attach` starts a stopped VM. Here two 4 GiB VMs fit. The host shares CPUs. Running VMs, even forgotten ones, and login VMs count. Leave room for overhead.
+With a budget, `attach` starts a stopped VM. Here two 4 GiB VMs fit. The host shares CPUs. Running VMs, even forgotten ones, and login VMs count. Leave room for overhead. On Linux, VMs set to start at login start one at a time, even without a budget.
+
+Idle shutdown needs a VM created with idle support. Older Mac VMs lack the boot marker. Keep using manual `stop`, or create a new VM under another name and move your work.
 
 On a running VM, set 2 to 1440 idle minutes. Omit minutes to see the last check. The timer starts at the first quiet check. Checks run every two minutes. Activity or missed checks reset it. Open agents and containers keep the VM awake.
 

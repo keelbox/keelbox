@@ -21,11 +21,30 @@ import (
 
 // Take the box lock first. A start holds this lock from counting the other
 // VMs until Lima reports it running. No lock is held during provisioning.
-func poolLock() (*runlock.Lock, error) {
+func poolLock(ctx context.Context) (*runlock.Lock, error) {
 	if err := os.MkdirAll(configDir(), 0700); err != nil {
 		return nil, err
 	}
-	l, err := runlock.Apply(filepath.Join(configDir(), "vm-pool.lock"), 30*time.Second)
+	path := filepath.Join(configDir(), "vm-pool.lock")
+	// systemd starts the login jobs together and does not retry. The
+	// first can spend a minute waiting for DHCP before it even boots.
+	if os.Getenv(vm.LoginInstanceEnv) != "" {
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			l, err := runlock.Apply(path, 0)
+			if !errors.Is(err, runlock.ErrBusy) {
+				return l, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	l, err := runlock.Apply(path, 30*time.Second)
 	if errors.Is(err, runlock.ErrBusy) {
 		return nil, errors.New("another VM is changing size or starting. Wait for it to finish and retry")
 	}
@@ -127,7 +146,7 @@ func cmdPool(ctx context.Context, args []string, out, stderr io.Writer) int {
 }
 
 func showPool(ctx context.Context, args []string, out io.Writer) error {
-	l, err := poolLock()
+	l, err := poolLock(ctx)
 	if err != nil {
 		return err
 	}
@@ -231,12 +250,18 @@ func setIdle(ctx context.Context, args []string, out io.Writer) error {
 
 // Only an explicit attach may wake a VM. Check the session name first.
 func wakeForAttach(ctx context.Context, cfg *config.Config, o options, out, stderr io.Writer) error {
-	var stopped vmStopped
-	if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); !errors.As(err, &stopped) {
+	r, err := vmOf(cfg)
+	if err != nil || r == nil {
 		return err
 	}
 	limit, err := poolLimit()
 	if err != nil || limit == 0 {
+		return err
+	}
+	// Another process can take the loopback port while the VM is off.
+	// Lima knows whether to wake it. Start will pick a free port.
+	st, err := openVMs().Inspect(ctx, r)
+	if err != nil || st.Running && !r.Starting && !r.Stopping {
 		return err
 	}
 	unlock, err := lockBox(cfg.Box, "keelbox attach "+cfg.Box)
@@ -246,5 +271,6 @@ func wakeForAttach(ctx context.Context, cfg *config.Config, o options, out, stde
 	defer unlock()
 	v := newVMRun(ctx, cfg, o, nil, out, stderr)
 	defer v.view.close()
+	defer refreshSSHConfig("start")
 	return v.ready(false)
 }

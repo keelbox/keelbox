@@ -141,7 +141,13 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 	if reboot != "" {
 		return Restart(ctx, e, reboot, now)
 	}
-	if stop && err == nil && idlePolicy(e.X) == policy && vmActivity(ctx, e, obs, s.AgentUsage, now, now) == "" {
+	if stop && err == nil && idlePolicy(e.X) == policy {
+		// Activity during dispatch must start a fresh interval even if
+		// it ends before the next watch run.
+		if busy := vmActivity(ctx, e, obs, s.AgentUsage, now, now); busy != "" {
+			st.idleDue(policy, st.Idle.Boot, now, busy)
+			return writeState(e.X, st)
+		}
 		_, err = e.X.Run(ctx, system.C("systemctl", "--no-block", "poweroff"))
 	}
 	return err

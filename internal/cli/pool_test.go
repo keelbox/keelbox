@@ -1,13 +1,42 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/provider/vm"
 )
+
+func TestLoginQueuesForPoolLock(t *testing.T) {
+	isolate(t)
+	first, err := poolLock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(vm.LoginInstanceEnv, "kb-000000000001")
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	if l, err := poolLock(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		l.Unlock()
+		first.Unlock()
+		t.Fatalf("login ignored cancellation or bypassed a held lock: %v", err)
+	}
+	// A second login can take its turn as soon as the first finishes.
+	time.AfterFunc(150*time.Millisecond, first.Unlock)
+	next, err := poolLock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Unlock()
+}
 
 func TestPoolLifecycle(t *testing.T) {
 	isolate(t)
@@ -74,4 +103,67 @@ func TestPoolIdleArguments(t *testing.T) {
 	for _, args := range [][]string{{"idle", "blue", "0"}, {"idle", "blue", "1"}, {"idle", "blue", "1441"}, {"awake", "../blue"}, {"awake", "blue", "2"}, {"idle", "blue", "2;true"}} {
 		wantRun(t, 1, "use keelbox pool idle", append([]string{"pool"}, args...)...)
 	}
+}
+
+func TestPoolAttachReassignsOccupiedPort(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	if _, err := writeSSHConfig(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := vmOf(cfg)
+	if err != nil || r == nil {
+		t.Fatalf("VM: %v, %v", r, err)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(r.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := wakeForAttach(t.Context(), cfg, options{}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	now, err := vmOf(cfg)
+	if err != nil || now == nil || now.Port == r.Port || !now.Listening(t.Context()) {
+		t.Fatalf("VM did not wake on a new port: %v %v", now, err)
+	}
+	data, err := os.ReadFile(sshConfigPath())
+	if err != nil || !strings.Contains(string(data), "Port "+strconv.Itoa(now.Port)+"\n") {
+		t.Fatalf("SSH alias still points to the old port: %s, %v", data, err)
+	}
+}
+
+func TestPoolStopReleasesFailedStart(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vmBox(t, "blue")
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	lima.Fail["start"] = errors.New("boot failed")
+	wantRun(t, 1, "boot failed", "start", "blue")
+	wantRun(t, 0, "8 of 8", "pool")
+	wantRun(t, 1, "already reserved", "resize", "blue", "--memory", "12", "--yes")
+	wantRun(t, 0, "stopped already", "stop", "blue", "--yes")
+	wantRun(t, 0, "0 of 8", "pool")
+	delete(lima.Fail, "start")
+	wantRun(t, 0, "blue runs", "start", "blue")
+}
+
+func TestPoolStopReleasesFailedFirstBoot(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vmBox(t, "blue")
+	wantRun(t, 0, "", "pool", "8")
+	lima.Fail["start"] = errors.New("boot failed")
+	wantRun(t, 1, "boot failed", "create", "blue")
+	wantRun(t, 0, "8 of 8", "pool")
+	wantRun(t, 0, "stopped already", "stop", "blue", "--yes")
+	wantRun(t, 0, "0 of 8", "pool")
+	delete(lima.Fail, "start")
+	wantRun(t, 0, "", "create", "blue")
 }

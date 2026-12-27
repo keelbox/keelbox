@@ -312,8 +312,11 @@ const stopLimit = 5 * time.Minute
 // stop too.
 func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
-	if err != nil || !st.Running {
+	if err != nil {
 		return err
+	}
+	if !st.Running {
+		return v.RecordStopped(r)
 	}
 	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
@@ -329,7 +332,16 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 	if err != nil {
 		return v.notOff(ctx, r, err)
 	}
-	r.Stopping = false
+	return v.RecordStopped(r)
+}
+
+// RecordStopped clears pending transitions only after Lima confirmed the
+// VM is stopped. Its next start will wait for fresh host keys as usual.
+func (v *VMs) RecordStopped(r *Record) error {
+	if !r.Starting && !r.Stopping {
+		return nil
+	}
+	r.Starting, r.Stopping = false, false
 	return v.save(r)
 }
 
