@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -247,6 +248,16 @@ func TestBinaryForDownloadErrors(t *testing.T) {
 				t.Errorf("download advice: %v", err)
 			}
 		})
+	}
+}
+
+// Ctrl-C is not a connection problem.
+func TestBinaryForCancelled(t *testing.T) {
+	setupBinaryFor(t)
+	version.Version = "1.2.3"
+	http.DefaultTransport = indexReply{err: context.Canceled}
+	if _, err := (&SSH{}).binaryFor(t.Context(), otherArch()); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "connection") {
+		t.Errorf("cancelled download: %v", err)
 	}
 }
 

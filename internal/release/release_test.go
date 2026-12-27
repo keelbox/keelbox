@@ -149,9 +149,9 @@ func TestBinaryRefuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want refusal containing %q, got %v", tc.want, err)
 			}
-			// Only the absent signature is an HTTP error (404).
-			if errors.Is(err, ErrDownload) != (c.sig == nil) {
-				t.Errorf("wrong download error classification: %v", err)
+			// Connection advice must never follow a refusal.
+			if errors.Is(err, ErrDownload) {
+				t.Errorf("refusal reported as a failed download: %v", err)
 			}
 			if _, err := os.Stat(f.CachedPath("1.2.3", "arm64")); err == nil {
 				t.Error("unverified binary cached")
@@ -159,6 +159,30 @@ func TestBinaryRefuses(t *testing.T) {
 		})
 	}
 }
+
+// A signature that could not be fetched is not a missing one.
+func TestSignatureServerError(t *testing.T) {
+	c := newChannel(t)
+	f := c.fetcher(t)
+	next := f.HTTP.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	f.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS.sig") {
+			return &http.Response{StatusCode: 503, Status: "503 Service Unavailable", Body: http.NoBody, Request: r}, nil
+		}
+		return next.RoundTrip(r)
+	})}
+	_, err := f.Binary(context.Background(), "1.2.3", "arm64")
+	if !errors.Is(err, ErrDownload) || strings.Contains(err.Error(), "no release key signature") {
+		t.Errorf("want a failed download, got %v", err)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRedirectToPlainHTTPRefused(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("x")) }))

@@ -58,6 +58,14 @@ var ErrNotListed = errors.New("not in the channel index")
 // failures must not prompt the user to fetch the binary by hand.
 var ErrDownload = errors.New("download")
 
+// statusError is an HTTP answer other than 200.
+type statusError struct {
+	code   int
+	status string
+}
+
+func (e statusError) Error() string { return e.status }
+
 var errNoChecksum = errors.New("the channel index lists no checksum")
 
 // maxBinary bounds a download; keelbox is a few megabytes.
@@ -303,8 +311,13 @@ func (f *Fetcher) signedSums(ctx context.Context, dir, version string) ([]byte, 
 		return nil, err
 	}
 	sig, err := f.get(ctx, dir+"SHA256SUMS.sig", 1<<10)
+	if st, ok := errors.AsType[statusError](err); ok && (st.code == http.StatusNotFound || st.code == http.StatusGone) {
+		// Not a connection problem: someone may have replaced the files.
+		return nil, fmt.Errorf("release %s has no release key signature, so keelbox refuses it. "+
+			"Open an issue at https://github.com/keelbox/keelbox/issues/new", version)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("release %s has no release key signature: %w", version, err)
+		return nil, err
 	}
 	if err := VerifySums(version, sums, sig, f.keys()); err != nil {
 		return nil, fmt.Errorf("release %s: %w; refusing it", version, err)
@@ -386,7 +399,7 @@ func (f *Fetcher) get(ctx context.Context, url string, limit int64) ([]byte, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w %s: %s", ErrDownload, url, resp.Status)
+		return nil, fmt.Errorf("%w %s: %w", ErrDownload, url, statusError{resp.StatusCode, resp.Status})
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

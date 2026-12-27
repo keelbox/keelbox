@@ -357,7 +357,7 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return "", fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). %sTo use a local copy, %s",
 			version.Version, arch, skipped, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
-	if errors.Is(err, release.ErrDownload) {
+	if errors.Is(err, release.ErrDownload) && !errors.Is(err, context.Canceled) {
 		err = fmt.Errorf("%w. Check your connection and any proxy settings, then run the command again. Alternatively, %s",
 			err, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
