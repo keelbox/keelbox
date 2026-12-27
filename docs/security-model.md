@@ -158,6 +158,10 @@ The clean-shutdown marker and power state are in `/var/lib/keelbox/power/`, whic
 
 Every agent process, rootless Docker included, runs in one systemd slice with a memory ceiling (90% of RAM unless `users.agent.limits.memory` says otherwise), lower CPU and IO weight than system services, and a CPU quota with `users.agent.limits.cpu`, in root-owned drop-ins. At the ceiling the kernel stops one agent process and the watch run raises `out-of-memory`. apply denies the agent cron and at, which would run jobs outside the slice. Checked by doctor (`agent-limits`), tests against a simulated box and the end-to-end test.
 
+Doctor compares the running slice's memory, swap and CPU limits with the config and current capacity. A later systemd drop-in can override a limit. Doctor names the file and warns. Without the memory controller the ceiling does not apply and doctor fails.
+
+After [a resize](guides/resize-park-resume.md#when-you-resize-the-machine-yourself), the watch run can update only the agent slice, its work-slice marks and the primer for the new size. It postpones a lower ceiling until the agent's memory use, excluding file cache but counting shmem, leaves 10% free under it. An apply or another systemd reload may lower it sooner and stop work.
+
 The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, but not the ceiling, quota or weights. With `limits: {memory: none}` and no other limit, the agent can use the whole machine. IO weight needs the `bfq` scheduler. The limits do not cover system Docker's containers, other accounts or package installs.
 
 ### Tampered downloads

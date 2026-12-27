@@ -372,6 +372,8 @@ Flags:
 
 Each finding is `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. Only the box's scheduled doctor records its result and sends notifications. What a finding means: [check the box and fix problems](../guides/troubleshooting.md).
 
+Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM.
+
 ### status
 
 <!-- keelbox status --help: begin -->
@@ -393,7 +395,7 @@ Flags:
 ```
 <!-- keelbox status --help: end -->
 
-`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there.
+`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there. The agent sees live memory use and the ceiling without sudo.
 
 `--all` reads the [status snapshot](box-files.md#the-status-snapshot) each box writes every two minutes, over ssh as the admin, with a 12-second limit per box.
 

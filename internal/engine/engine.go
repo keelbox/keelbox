@@ -230,7 +230,7 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 				res.Failed = append(res.Failed, Change{Module: m.Name(), Step: s.Name, Detail: "skipped: " + s.User + "'s step " + first + " failed"})
 				continue
 			}
-			change, err := applyStep(run, e, m.Name(), s)
+			change, err := ApplyStep(run, e, m.Name(), s)
 			var d *DeferredError
 			switch {
 			case errors.As(err, &d):
@@ -255,8 +255,9 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 	return res, nil
 }
 
-// applyStep converges one step and returns the change made, if any.
-func applyStep(ctx context.Context, e *Env, module string, s Step) (*Change, error) {
+// ApplyStep converges one step and returns the change made, if any.
+// The watch run passes its own deadline for the few steps it runs.
+func ApplyStep(ctx context.Context, e *Env, module string, s Step) (*Change, error) {
 	st, err := s.Check(ctx, e)
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: check: %w", module, s.Name, err)

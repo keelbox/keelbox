@@ -15,11 +15,13 @@ func TestReadAndUsage(t *testing.T) {
 	x.AddFile(dir+"/io.weight", "default 50\n", 0o644)
 	x.AddFile(dir+"/memory.high", "max\n", 0o644)
 	x.AddFile(dir+"/memory.max", "4294967296\n", 0o644)
+	x.AddFile(dir+"/memory.swap.max", "536870912\n", 0o644)
 	x.AddFile(dir+"/memory.current", "1073741824\n", 0o644)
 	x.AddFile(dir+"/cpu.stat", "usage_usec 240000000\nnr_periods 10\nnr_throttled 4\nthrottled_usec 5\n", 0o644)
 	x.AddFile(dir+"/memory.events", "high 0\nmax 0\noom_kill 1\n", 0o644)
 	c, found := Read(x, 1001)
-	if !found || c.QuotaPercent != 300 || c.CPUWeight != 50 || c.IOWeight != 50 || c.MemoryHigh != -1 || c.MemoryMax != 4<<30 || c.Throttled != 4 || c.OOMKills != 1 {
+	if !found || c.QuotaPercent != 300 || c.CPUWeight != 50 || c.IOWeight != 50 || c.MemoryHigh != -1 || c.MemoryMax != 4<<30 ||
+		c.MemorySwapMax != 512<<20 || c.Throttled != 4 || c.OOMKills != 1 {
 		t.Fatalf("%+v %v", c, found)
 	}
 	if _, found := Read(x, 1002); found {
@@ -45,5 +47,25 @@ func TestReadAndUsage(t *testing.T) {
 	}
 	if Size(2900000000) != "2.7 GB" || Size(512<<20) != "512 MB" || Size(-1) != "no limit" {
 		t.Error("Size")
+	}
+}
+
+func TestWorkingSet(t *testing.T) {
+	x := system.NewFake()
+	for _, tc := range []struct {
+		stat string
+		want int64
+	}{
+		{"file 600\nshmem 200\n", 600},
+		{"file 600\nshmem 0\n", 400},
+		{"file 600\n", 1000},
+		{"file 600\nshmem invalid\n", 1000},
+		{"file 100\nshmem 200\n", 1000},
+		{"file 1100\nshmem 0\n", 1000},
+	} {
+		x.AddFile(Dir(1001)+"/memory.stat", tc.stat, 0o444)
+		if got := WorkingSet(x, 1001, 1000); got != tc.want {
+			t.Errorf("with %q, got %d, want %d", tc.stat, got, tc.want)
+		}
 	}
 }

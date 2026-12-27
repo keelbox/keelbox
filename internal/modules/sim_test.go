@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
@@ -55,6 +56,8 @@ type sim struct {
 	managerXDG bool
 	// sliceHigh is MemoryHigh of the agent's user manager's slices.
 	sliceHigh map[string]string
+	// sliceDropIns is systemd's load order when other files also set limits.
+	sliceDropIns []string
 	// tmuxEnv is the agent's running tmux server's global environment;
 	// nil while no server runs.
 	tmuxEnv map[string]string
@@ -216,6 +219,47 @@ func (s *sim) content(p string) string {
 		return string(f.Data)
 	}
 	return ""
+}
+
+// A running slice keeps its limits until systemd reads the unit again.
+// In particular, changing MemTotal alone does not change memory.max.
+func (s *sim) reloadAgentSlice() {
+	uid := s.Users["agent"].UID
+	dir := agentlimits.Dir(uid)
+	if !s.has(dir + "/cpu.max") {
+		return
+	}
+	paths := s.sliceDropIns
+	if paths == nil {
+		paths = []string{fmt.Sprintf(agentSliceDropIn, uid)}
+	}
+	var unit strings.Builder
+	for _, p := range paths {
+		unit.WriteString(s.content(p))
+	}
+	conf := engine.ParseEnvFile(unit.String())
+	quota := "max"
+	if pct, err := strconv.Atoi(strings.TrimSuffix(conf["CPUQuota"], "%")); err == nil {
+		quota = strconv.Itoa(pct * 1000)
+	}
+	s.AddFile(dir+"/cpu.max", quota+" 100000\n", 0o644)
+	s.AddFile(dir+"/cpu.weight", conf["CPUWeight"]+"\n", 0o644)
+	for field, name := range map[string]string{"MemoryMax": "memory.max", "MemorySwapMax": "memory.swap.max"} {
+		value := conf[field]
+		switch {
+		case value == "":
+			value = "max"
+		case strings.HasSuffix(value, "%"):
+			pct, _ := strconv.ParseInt(strings.TrimSuffix(value, "%"), 10, 64)
+			var kb int64
+			_, _ = fmt.Sscanf(s.content("/proc/meminfo"), "MemTotal: %d", &kb)
+			value = fmt.Sprint((kb * 1024 * pct / 100) &^ 4095)
+		default:
+			n, _ := strconv.ParseInt(value, 10, 64)
+			value = fmt.Sprint(n &^ 4095)
+		}
+		s.AddFile(dir+"/"+name, value+"\n", 0o644)
+	}
 }
 
 func res(out string) (system.Result, error) { return system.Result{Stdout: out}, nil }
@@ -728,6 +772,8 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res("") // lingering runs every user manager
 		}
 		switch arg(0) {
+		case "daemon-reload":
+			s.reloadAgentSlice()
 		case "mask", "unmask":
 			for _, u := range a[1:] {
 				s.units["masked:"+u] = arg(0) == "mask"
@@ -757,6 +803,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		case "stop":
 			s.units[unit] = false
 		case "show":
+			if strings.Contains(c.String(), "-p DropInPaths") {
+				return res(strings.Join(s.sliceDropIns, " ") + "\n")
+			}
 			return res("0.0.0.0/0 ::/0\n")
 		}
 		return res("")

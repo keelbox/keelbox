@@ -524,7 +524,7 @@ func StatusRows(x system.Executor, watchdogOn bool) [][2]string {
 	switch {
 	case !watchdogOn:
 		rows = append(rows, [2]string{"watchdog", "off (sessions.watchdog: false)"})
-	case !found:
+	case !found || st.Heartbeat.IsZero():
 		rows = append(rows, [2]string{"watchdog", "no watch run yet"})
 	default:
 		v := "ok; nothing restarted"

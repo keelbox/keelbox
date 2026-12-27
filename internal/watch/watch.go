@@ -57,9 +57,16 @@ type State struct {
 	// Reboot is what the watch run saw of the box's use while a reboot
 	// was needed, and when it last rebooted.
 	Reboot *RebootState `json:"reboot,omitempty"`
+	// Size is what the agent's limits were set for. PendingSize is a
+	// possible change. Record a hold and a failure once per change.
+	Size        *boxSize `json:"size,omitempty"`
+	PendingSize *boxSize `json:"pending_size,omitempty"`
+	SizeHeld    bool     `json:"size_held,omitempty"`
+	SizeFailed  bool     `json:"size_failed,omitempty"`
 }
 
-// ReadState reads the state; found is false before the first run.
+// ReadState reads the state. Apply can record the size before the first
+// watch run, when Heartbeat is still zero.
 func ReadState(x system.Executor) (State, bool) {
 	var s State
 	data, err := x.ReadFile(StatePath)
@@ -78,7 +85,7 @@ func writeState(x system.Executor, s State) error {
 }
 
 // Run is one watch run.
-func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.Time) error {
+func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.Time, resize ResizeFunc) error {
 	st, _ := ReadState(e.X)
 	prev := st.Heartbeat
 	st.Heartbeat = now
@@ -97,7 +104,10 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 		resumeConversations(ctx, e, now)
 	}
 	before, _, _ := snapshot.Read(e.X)
-	s := Collect(ctx, e, now)
+	host := snapshot.ReadHost(ctx, e.X)
+	followSize(ctx, e, &st, host, now, resize)
+	// Sample the slice after any reload so status shows what is in force.
+	s := collect(ctx, e, now, host)
 	s.Sessions = sessionsOf(e, obs)
 	diskAlerts(e, &st, s.Disk, now)
 	memoryAlert(ctx, e, before.AgentUsage, s.AgentUsage, now)
@@ -161,8 +171,12 @@ func tailnetState(ctx context.Context, e *engine.Env) func() string {
 // as the agent, within a few seconds: internal/projects). A part that cannot be read is
 // left out rather than failing the run. Run adds the sessions.
 func Collect(ctx context.Context, e *engine.Env, now time.Time) snapshot.Status {
+	return collect(ctx, e, now, snapshot.ReadHost(ctx, e.X))
+}
+
+func collect(ctx context.Context, e *engine.Env, now time.Time, host *snapshot.Host) snapshot.Status {
 	s := snapshot.Status{Written: now, Box: e.Cfg.Box, Keelbox: version.Version, Release: e.M.Release,
-		Agent: e.Cfg.Users.Agent.Name, Host: snapshot.ReadHost(ctx, e.X), ReportsOff: !e.Cfg.ReportsEnabled()}
+		Agent: e.Cfg.Users.Agent.Name, Host: host, ReportsOff: !e.Cfg.ReportsEnabled()}
 	recs, _ := logbook.Read(e.X)
 	if last := logbook.Last(recs, logbook.KindApply); last != nil {
 		s.LastApply = &snapshot.Apply{Time: last.Time, Result: last.Result, Keelbox: last.Keelbox}

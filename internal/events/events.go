@@ -165,6 +165,7 @@ var kinds = []Kind{
 	{Name: "agent-limit", Sources: []string{SourceAgent}, Level: Warn, Fields: agentFields, Default: true},
 	{Name: "agent-error", Sources: []string{SourceAgent}, Level: Info, Fields: agentFields, Default: true},
 	{Name: "watch-recovered", Sources: []string{SourceWatch}, Level: Info, Fields: rootFields("unit", "detail"), Default: true},
+	{Name: "box-resized", Sources: []string{SourceWatch}, Level: Warn, Fields: rootFields("old_size", "new_size", "ceiling", "detail"), Default: true},
 	{Name: "watch-gave-up", Sources: []string{SourceWatch}, Level: Urgent, Fields: rootFields("unit", "detail", "fix"), Default: true},
 	{Name: "doctor-failed", Sources: []string{SourceDoctor}, Level: Urgent, Fields: rootFields("check", "detail", "fix"), Default: true},
 	{Name: "doctor-warning", Sources: []string{SourceDoctor}, Level: Warn, Fields: rootFields("check", "detail", "fix"), Default: true},

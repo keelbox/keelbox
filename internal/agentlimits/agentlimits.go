@@ -8,6 +8,7 @@ package agentlimits
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func Dir(uid int) string { return fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%d
 // services run, inside the slice.
 func AppDir(uid int) string { return fmt.Sprintf("%s/user@%d.service/app.slice", Dir(uid), uid) }
 
-// Reader reads files as root.
+// Reader reads the part of the cgroup tree its account can see.
 type Reader interface {
 	ReadFile(path string) ([]byte, error)
 }
@@ -38,8 +39,11 @@ type Counters struct {
 	CPUWeight    int
 	IOWeight     int
 	// MemoryHigh is the slow-down mark: the slice's, or else its app.slice's.
-	MemoryHigh int64
-	MemoryMax  int64
+	MemoryHigh    int64
+	MemoryMax     int64
+	MemorySwapMax int64
+	// A missing controller is different from a control set to "max".
+	HasCPUQuota, HasMemoryMax, HasMemorySwapMax bool
 	// AppSlice reports whether the user manager's app.slice is there.
 	AppSlice bool
 	Memory   int64 // memory.current
@@ -60,6 +64,22 @@ func Read(x Reader, uid int) (c Counters, found bool) { return ReadAs(x, x, uid)
 // calls refuse a path another account can change (ADR 0015), so the mark on
 // app.slice is read as the agent.
 func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
+	c, found = ReadSlice(x, uid)
+	if !found {
+		return c, false
+	}
+	if b, err := agent.ReadFile(AppDir(uid) + "/memory.high"); err == nil {
+		c.AppSlice = true
+		if c.MemoryHigh < 0 {
+			c.MemoryHigh = parseBytes(strings.TrimSpace(string(b)))
+		}
+	}
+	return c, true
+}
+
+// ReadSlice reads just the account slice, without entering the user
+// manager's delegated subtree.
+func ReadSlice(x Reader, uid int) (c Counters, found bool) {
 	dir := Dir(uid)
 	read := func(name string) (string, bool) {
 		b, err := x.ReadFile(dir + "/" + name)
@@ -67,9 +87,11 @@ func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
 	}
 	cpuMax, ok := read("cpu.max")
 	stat, statOK := read("cpu.stat")
-	if !ok && !statOK {
+	m, memOK := read("memory.max")
+	if !ok && !statOK && !memOK {
 		return Counters{}, false
 	}
+	c.HasCPUQuota, c.HasMemoryMax = ok, memOK
 	c.QuotaPercent = parseCPUMax(cpuMax)
 	w, _ := read("cpu.weight")
 	c.CPUWeight, _ = strconv.Atoi(w)
@@ -79,14 +101,10 @@ func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
 	}
 	h, _ := read("memory.high")
 	c.MemoryHigh = parseBytes(h)
-	if b, err := agent.ReadFile(AppDir(uid) + "/memory.high"); err == nil {
-		c.AppSlice = true
-		if c.MemoryHigh < 0 {
-			c.MemoryHigh = parseBytes(strings.TrimSpace(string(b)))
-		}
-	}
-	m, _ := read("memory.max")
 	c.MemoryMax = parseBytes(m)
+	swap, swapOK := read("memory.swap.max")
+	c.HasMemorySwapMax = swapOK
+	c.MemorySwapMax = parseBytes(swap)
 	cur, _ := read("memory.current")
 	c.Memory = parseBytes(cur)
 	kv := keyValues(stat)
@@ -95,6 +113,27 @@ func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
 	kv = keyValues(ev)
 	c.HighEvents, c.MaxEvents, c.OOMKills = kv["high"], kv["max"], kv["oom_kill"]
 	return c, true
+}
+
+// WorkingSet discounts file cache the kernel can reclaim. The file count
+// includes shmem (including tmpfs), which needs memory or swap. Without
+// both counts, allow for everything the slice holds.
+func WorkingSet(x Reader, uid int, current int64) int64 {
+	b, err := x.ReadFile(Dir(uid) + "/memory.stat")
+	if err != nil {
+		return current
+	}
+	stat := keyValues(string(b))
+	file, f := stat["file"]
+	shmem, s := stat["shmem"]
+	if !f || !s || file <= shmem {
+		return current
+	}
+	cache := file - shmem
+	if cache > math.MaxInt64 || int64(cache) > current {
+		return current
+	}
+	return current - int64(cache)
 }
 
 // parseCPUMax reads cpu.max ("300000 100000", or "max 100000").
@@ -126,8 +165,9 @@ func keyValues(s string) map[string]uint64 {
 	out := map[string]uint64{}
 	for _, l := range strings.Split(s, "\n") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
-			n, _ := strconv.ParseUint(v, 10, 64)
-			out[k] = n
+			if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+				out[k] = n
+			}
 		}
 	}
 	return out

@@ -26,7 +26,7 @@ const (
 // knows no kinds reads it as an apply.
 const (
 	KindApply = "apply"
-	KindWatch = "watch" // the watch run restarted something
+	KindWatch = "watch" // a restart or a change of size
 	// KindAgents is an agent CLI upgrade or rollback by the agent store
 	// (ADR 0088). Nothing writes it; it is kept so such records on a box
 	// still read.

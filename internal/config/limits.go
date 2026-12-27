@@ -107,6 +107,18 @@ func (c *Config) AgentLimits() (Limits, bool) {
 	return out, true
 }
 
+// MemoryMax is the ceiling in bytes, or -1 without one or without the
+// RAM needed to resolve a percentage.
+func (l Limits) MemoryMax(ram int64) int64 {
+	if l.MemoryBytes > 0 {
+		return l.MemoryBytes
+	}
+	if l.MemoryPercent > 0 && ram > 0 {
+		return ram / 100 * int64(l.MemoryPercent)
+	}
+	return -1
+}
+
 // MemoryHighPercent is where the agent slows down: 90% of the ceiling.
 func (l Limits) MemoryHighPercent() int { return l.MemoryPercent * 9 / 10 }
 

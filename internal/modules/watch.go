@@ -9,6 +9,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
 	"github.com/keelbox/keelbox/internal/reports"
+	snap "github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/watch"
 )
@@ -118,6 +119,7 @@ func (Watch) Steps(e *engine.Env) []engine.Step {
 	agent := e.AgentUser()
 	steps := []engine.Step{
 		engine.DirStep("watch-dir", watch.Dir, 0o755, "root", "root"),
+		watch.SizeStep(),
 		engine.DirStep("power-dir", watch.PowerDir, 0o755, "root", "root"),
 		unitFileStep("boot-unit-file", watch.BootUnit, bootUnit, false),
 		engine.ServiceStep("boot-unit", watch.BootUnit),
@@ -135,6 +137,12 @@ func (Watch) Steps(e *engine.Env) []engine.Step {
 	return append(steps, pathSteps("events-path", eventsPathUnit(agent.Home))...)
 }
 
+// Before the first watch run there is no heartbeat to go stale.
+func lastWatchRun(heartbeat time.Time) (age time.Duration, stale bool) {
+	age = time.Since(heartbeat).Round(time.Second)
+	return age, !heartbeat.IsZero() && age > watch.StaleAfter
+}
+
 func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	const mod = "watch"
 	var out []engine.Finding
@@ -146,11 +154,11 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	st, found := watch.ReadState(e.X)
-	age := time.Since(st.Heartbeat).Round(time.Second)
+	age, stale := lastWatchRun(st.Heartbeat)
 	switch {
-	case !found:
+	case !found || st.Heartbeat.IsZero():
 		out = append(out, warn(mod, "last-run", "no watch run yet; it starts within two minutes of apply"))
-	case age > watch.StaleAfter:
+	case stale:
 		out = append(out, fail(mod, "last-run", fmt.Sprintf("last watch run %s ago, over %s: journalctl -u %s", age, watch.StaleAfter, watch.Service)))
 	default:
 		out = append(out, ok(mod, "last-run", fmt.Sprintf("%s ago", age)))
@@ -159,4 +167,27 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		out = append(out, ok(mod, "event-queue", fmt.Sprintf("%d queued", len(q))))
 	}
 	return out
+}
+
+// Resize is the watch run's entire allowance from apply (ADR 0115).
+// Keep the deadline through each check, change and re-check. In particular
+// do not run the rest of Primer, which manages files in the agent's home.
+func Resize(ctx context.Context, e *engine.Env, host *snap.Host) error {
+	steps := []engine.Step{agentSliceStep()}
+	if _, on := limitsSlowDown(e.Cfg); on {
+		steps = append(steps, workSliceSteps()...)
+	}
+	for _, step := range steps {
+		if _, err := engine.ApplyStep(ctx, e, "host", step); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if e.Cfg.PrimerEnabled() {
+		_, err := engine.ApplyStep(ctx, e, "primer", primerStep(renderPrimer(e, host)))
+		return err
+	}
+	return nil
 }

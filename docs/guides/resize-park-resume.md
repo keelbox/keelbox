@@ -14,6 +14,12 @@ keelbox shuts the server down, changes its size, starts it, applies the config a
 
 The menu lists the sizes the cloud can deliver in the server's location now, with a disk at least as large as the box's. The disk keeps its size, so you can change back to any size listed. On AWS the instance is replaced and its disk grows with the plan, so the box cannot be made smaller again. Resize there first saves the disk as a snapshot, with the same limit as [park](#park).
 
+## When you resize the machine yourself
+
+If you change the CPU count or RAM outside keelbox, the watch run updates the agent's limits and primer after two matching readings two minutes apart. RAM must change by at least 5% and 64 MiB. Your config stays as written.
+
+Finish heavy jobs before shrinking. If the agent's work leaves less than 10% free under the new ceiling, the watch run reports the delay once and retries. A systemd reload or `keelbox apply acme` can lower the ceiling immediately and stop work. Check `keelbox status acme`.
+
 ## Park
 
 A switched-off server is still billed: [where a box can run](where-to-run.md#a-new-cloud-server) says for what on each cloud. Park shuts the server down, saves its disk as a snapshot, waits until the cloud reports the snapshot complete, and only then deletes the server. If the shutdown or snapshot fails, it starts the server again and deletes nothing. The snapshot is billed, and the public address is released.

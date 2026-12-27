@@ -18,6 +18,7 @@ import (
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // keelbox on the box, run by the agent account. The agent has no sudo, so
@@ -116,9 +117,13 @@ func agentHelp(box string) string {
 		"  keelbox version\n"
 }
 
-// agentStatus is keelbox status for the agent: what root's services last
-// wrote to world-readable files (the snapshot, the previews status). It
-// runs nothing as root and reads no root-only file.
+// The agent can read its own slice without sudo, even between snapshots.
+var ownSlice = func() (agentlimits.Counters, bool) {
+	return agentlimits.ReadSlice(&system.Real{}, os.Getuid())
+}
+
+// agentStatus reads the agent's slice and the world-readable snapshot
+// and previews status. It runs nothing as root.
 func agentStatus(stdout, stderr io.Writer) int {
 	s, err := readSnapshot()
 	switch {
@@ -153,8 +158,14 @@ func agentStatus(stdout, stderr io.Writer) int {
 		}
 		row("disk", strings.Join(ds, ", ")+" used")
 	}
-	if u := s.AgentUsage; u != nil && u.MemoryMax > 0 {
-		row("agent", fmt.Sprintf("%s of %s memory limit", agentlimits.Size(u.Memory), agentlimits.Size(u.MemoryMax)))
+	if c, found := ownSlice(); found && c.Memory >= 0 {
+		v := agentlimits.Size(c.Memory) + " used, no memory limit"
+		if c.MemoryMax >= 0 {
+			v = fmt.Sprintf("%s of %s memory limit", agentlimits.Size(c.Memory), agentlimits.Size(c.MemoryMax))
+		}
+		row("agent", v)
+	} else if u := s.AgentUsage; u != nil && u.MemoryMax > 0 {
+		row("agent", fmt.Sprintf("%s of %s memory limit at last watch run", agentlimits.Size(u.Memory), agentlimits.Size(u.MemoryMax)))
 	}
 	if s.Updates != nil {
 		row("updates", updatesCell(s.Updates))

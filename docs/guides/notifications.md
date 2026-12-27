@@ -30,7 +30,7 @@ The test ignores mutes and quiet hours, and exits 1 if a channel fails. `keelbox
 
 ## What is sent
 
-The box sends a message when an agent finishes a turn, waits for your answer or stops on a usage limit or error; when a scheduled doctor check starts failing or passes again; when a disk fills, memory runs out or the box comes back after an unclean shutdown; when updates or a reboot wait; when an apply ends with no computer following it; and when a package request waits for `keelbox approve`.
+The box sends a message when an agent finishes a turn, waits for your answer or stops on a usage limit or error; when a scheduled doctor check starts failing or passes again; when a disk fills, memory runs out, the box changes size or it returns after an unclean shutdown; when updates or a reboot wait; when an apply ends with no computer following it; and when a package request waits for `keelbox approve`.
 
 Each kind has a level (info, warn or urgent). A channel's `level` is the lowest it receives. `notify.mute` drops kinds you do not want, and during `notify.quiet_hours` messages below urgent wait for a digest. Every kind is listed under [events](../reference/config.md#events).
 

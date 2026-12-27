@@ -49,7 +49,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := Run(context.Background(), e, []events.Sender{events.Nop{}}, now); err != nil {
+	if err := Run(context.Background(), e, []events.Sender{events.Nop{}}, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, found := ReadState(x)
@@ -88,7 +88,7 @@ func TestRun(t *testing.T) {
 func TestRunWithoutAnythingToRead(t *testing.T) {
 	e, x := env(t, "")
 	now := time.Now().UTC()
-	if err := Run(context.Background(), e, nil, now); err != nil {
+	if err := Run(context.Background(), e, nil, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	s, found, err := snapshot.Read(x)
