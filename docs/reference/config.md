@@ -81,7 +81,7 @@ With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` def
 | `host.hostname` | string | `box` | Same rule as `box`. Added to `/etc/hosts` when it does not resolve. `keelbox up` writes the machine's own hostname here when it differs from the box name. |
 | `host.timezone` | string | `UTC` | A zone name in `/usr/share/zoneinfo`, such as `Europe/London`. |
 | `host.locale` | string | `C.UTF-8` | A UTF-8 locale such as `en_GB.UTF-8`, generated if needed and set as `LANG`. |
-| `host.swap` | size | `2G` | Such as `512M` or `2G`; `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. |
+| `host.swap` | size | `2G` | Use a size such as `512M` or `2G`. `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. A container uses its host's swap. |
 | `host.packages` | list | none | Extra apt packages. Removing a name leaves the package installed. |
 | `host.unattended_upgrades` | bool | `true` | Unattended security updates, and [updates](release.md#updates-between-applies) from the Tailscale, Docker and GitHub CLI repositories keelbox added. `false` turns them off. |
 | `host.auto_reboot` | string | `nightly` | When the box reboots for an installed update: [values below](#auto_reboot). |

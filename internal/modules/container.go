@@ -46,11 +46,14 @@ type lxcHost struct {
 	name string // the container's name, or NAME when it cannot be known
 }
 
+// containerProbe succeeds in any container and prints "lxc" in LXC,
+// LXD, Incus and Proxmox containers.
+var containerProbe = system.Cmd{Name: "systemd-detect-virt", Args: []string{"--container"}, Timeout: 10 * time.Second}
+
 // lxcContainer reports whether the box is an LXC container, and on which
-// kind of host. systemd-detect-virt prints "lxc" in LXC, LXD, Incus and
-// Proxmox containers, "none" outside a container.
+// kind of host.
 func lxcContainer(ctx context.Context, e *engine.Env) (lxcHost, bool) {
-	out, _ := system.Output(ctx, e.X, system.Cmd{Name: "systemd-detect-virt", Args: []string{"--container"}, Timeout: 10 * time.Second})
+	out, _ := system.Output(ctx, e.X, containerProbe)
 	if out != "lxc" {
 		return lxcHost{}, false
 	}
