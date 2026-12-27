@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0-rc.2](https://github.com/keelbox/keelbox/compare/v0.6.0-rc.1...v0.6.0-rc.2) (2026-12-27)
+
+### Bug Fixes
+
+* Update the agent's memory and CPU limits when a box changes size outside keelbox. The box follows within a few minutes, waits while a lower ceiling could stop the agent's work, and leaves limits you set yourself alone. `keelbox apply` and `keelbox doctor` compare the limits in force. ([#72](https://github.com/keelbox/keelbox/pull/72))
+* Check that a Linux binary beside keelbox is from the same build before uploading it, and say when it was skipped. `keelbox doctor` and `keelbox login` clear sign-ins that are already done. ([#65](https://github.com/keelbox/keelbox/pull/65), [#74](https://github.com/keelbox/keelbox/pull/74))
+* Leave swap to the host in a container, where `keelbox apply` could stop with `swapon failed`. ([#73](https://github.com/keelbox/keelbox/pull/73))
+* Connect when the temporary directory's path is 23 to 39 characters long. ([#70](https://github.com/keelbox/keelbox/pull/70))
+* Update Lima, which runs the VM on a Mac, to 2.3.2. ([#66](https://github.com/keelbox/keelbox/pull/66))
+
 ## [0.6.0-rc.1](https://github.com/keelbox/keelbox/compare/v0.5.1...v0.6.0-rc.1) (2026-12-25)
 
 ### Features
