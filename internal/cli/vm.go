@@ -268,6 +268,11 @@ func (v *vmRun) ready(create bool) error {
 		return err
 	}
 	defer l.Unlock()
+	return v.readyLocked(create)
+}
+
+// readyLocked runs with both the box lock and the pool lock held.
+func (v *vmRun) readyLocked(create bool) error {
 	r, err := vmOf(v.cfg)
 	switch {
 	case err != nil:

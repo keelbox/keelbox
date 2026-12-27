@@ -147,19 +147,33 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 	}
 	// Even a quiet container may be serving a project. Query each daemon
 	// as its owner, without opening the system socket to the agent.
-	if e.Cfg.Docker() {
-		socket := fmt.Sprintf("unix:///run/user/%d/docker.sock", e.AgentUser().UID)
-		for _, docker := range []system.Cmd{
-			system.C("docker", "--host", "unix:///var/run/docker.sock", "ps", "-q"),
-			system.As(e.AgentUser().Name, "docker", "--host", socket, "ps", "-q"),
-		} {
-			out, err := bounded(ctx, e.X, docker)
+	agent := e.AgentUser()
+	for _, daemon := range []struct{ user, socket string }{
+		{"", "/run/docker.sock"},
+		{agent.Name, fmt.Sprintf("/run/user/%d/docker.sock", agent.UID)},
+	} {
+		// Disabling Docker management leaves existing daemons running.
+		// Skip only a socket known to be absent on an unmanaged VM.
+		if !e.Cfg.Docker() {
+			var fs system.FS = e.X
+			if daemon.user != "" {
+				fs = e.X.UserFS(daemon.user)
+			}
+			info, err := fs.Stat(daemon.socket)
 			if err != nil {
 				return "Docker status unavailable"
 			}
-			if out != "" {
-				return "a container is running"
+			if !info.Exists {
+				continue
 			}
+		}
+		docker := system.As(daemon.user, "docker", "--host", "unix://"+daemon.socket, "ps", "-q")
+		out, err := bounded(ctx, e.X, docker)
+		if err != nil {
+			return "Docker status unavailable"
+		}
+		if out != "" {
+			return "a container is running"
 		}
 	}
 	panes := map[string]bool{}

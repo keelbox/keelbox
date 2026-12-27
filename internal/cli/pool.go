@@ -130,30 +130,45 @@ func (v *vmRun) fitsPool(gib int) error {
 	return nil
 }
 
+type poolUsageError string
+
+func (e poolUsageError) Error() string { return string(e) }
+
 func cmdPool(ctx context.Context, args []string, out, stderr io.Writer) int {
+	var err error
 	if len(args) > 0 && (args[0] == "idle" || args[0] == "awake") {
-		if err := setIdle(ctx, args, out); err != nil {
-			fail(stderr, err)
-			return 1
-		}
+		err = setIdle(ctx, args, out)
+	} else {
+		err = showPool(ctx, args, out)
+	}
+	if err == nil {
 		return 0
 	}
-	if err := showPool(ctx, args, out); err != nil {
-		fail(stderr, err)
-		return 1
+	fail(stderr, err)
+	if _, ok := errors.AsType[poolUsageError](err); ok {
+		return 2
 	}
-	return 0
+	return 1
 }
 
 func showPool(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) > 1 {
+		return poolUsageError("use keelbox pool, keelbox pool GIB or keelbox pool off")
+	}
+	var limit int
+	if len(args) == 1 && args[0] != "off" {
+		var err error
+		limit, err = strconv.Atoi(args[0])
+		host := vmHost(ctx)
+		if err != nil || limit < vm.MinMemoryGiB || limit > host.MaxMemoryGiB() {
+			return poolUsageError(fmt.Sprintf("set a VM budget of %d to %d GiB with keelbox pool GIB", vm.MinMemoryGiB, host.MaxMemoryGiB()))
+		}
+	}
 	l, err := poolLock(ctx)
 	if err != nil {
 		return err
 	}
 	defer l.Unlock()
-	if len(args) > 1 {
-		return errors.New("use keelbox pool, keelbox pool GIB or keelbox pool off")
-	}
 	if len(args) == 1 && args[0] == "off" {
 		if err := os.Remove(poolPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -165,13 +180,7 @@ func showPool(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var limit int
 	if len(args) == 1 {
-		limit, err = strconv.Atoi(args[0])
-		host := vmHost(ctx)
-		if err != nil || limit < vm.MinMemoryGiB || limit > host.MaxMemoryGiB() {
-			return fmt.Errorf("set a VM budget of %d to %d GiB with keelbox pool GIB", vm.MinMemoryGiB, host.MaxMemoryGiB())
-		}
 		if limit < used {
 			return fmt.Errorf("%d GiB reserved. Stop a box first or run keelbox pool %d", used, used)
 		}
@@ -190,7 +199,7 @@ func showPool(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func setIdle(ctx context.Context, args []string, out io.Writer) error {
-	usage := errors.New("use keelbox pool idle BOX MINUTES (2 to 1440) or keelbox pool awake BOX")
+	const usage = poolUsageError("use keelbox pool idle BOX [MINUTES] (2 to 1440) or keelbox pool awake BOX")
 	if len(args) < 2 || !boxNameRe.MatchString(args[1]) {
 		return usage
 	}
@@ -269,8 +278,17 @@ func wakeForAttach(ctx context.Context, cfg *config.Config, o options, out, stde
 		return err
 	}
 	defer unlock()
+	l, err := poolLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer l.Unlock()
+	// A concurrent pool off may have disabled wake while we waited.
+	if limit, err := poolLimit(); err != nil || limit == 0 {
+		return err
+	}
 	v := newVMRun(ctx, cfg, o, nil, out, stderr)
 	defer v.view.close()
 	defer refreshSSHConfig("start")
-	return v.ready(false)
+	return v.readyLocked(false)
 }

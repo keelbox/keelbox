@@ -131,6 +131,33 @@ func TestVMIdleChecks(t *testing.T) {
 	}
 }
 
+func TestIdleChecksExistingDockerWhenUnmanaged(t *testing.T) {
+	b := newBox(t, "runtime: {docker: false}\n")
+	b.OK("loginctl list-sessions", "")
+	b.OK("(as agent) tmux list-panes", "4 1600000000")
+	b.OK("(as agent) tmux list-clients", "")
+	b.OK("(as agent) find ", "")
+	b.OK("ps -u", "4 bash")
+	check := func(want string) {
+		t.Helper()
+		got := vmActivity(t.Context(), b.e, Observed{TmuxUp: true}, &snapshot.AgentUsage{CPUs: 2}, night.Add(-2*time.Minute), night)
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	check("")
+	b.AddFile("/run/docker.sock", "", 0660)
+	b.OK("docker --host", "running")
+	check("a container is running")
+	b.Fail("docker --host")
+	check("Docker status unavailable")
+	b.OK("docker --host", "")
+	check("")
+	b.AddFile("/run/user/1001/docker.sock", "", 0600)
+	b.OK("(as agent) docker --host", "running")
+	check("a container is running")
+}
+
 func TestIdleStatus(t *testing.T) {
 	_, x := env(t, "")
 	id := "012345abcdef"

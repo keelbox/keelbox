@@ -150,6 +150,11 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 		if err := v.remove(ctx, r); err != nil {
 			return nil, err
 		}
+		// Its failed start no longer reserves memory, even if creating
+		// the replacement fails before Lima writes a new instance.
+		if err := v.RecordStopped(r); err != nil {
+			return nil, err
+		}
 	} else {
 		id := make([]byte, 6)
 		if _, err := rand.Read(id); err != nil {

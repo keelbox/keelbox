@@ -135,6 +135,19 @@ func vmPoolChecks(t *testing.T, h vmHome, agent func(int, string) string, admin 
 	defer agent(0, "docker stop -t 1 kb-pool-check")
 	admin("systemctl start keelbox-watch.service")
 	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
+
+	// Turning off Docker management leaves the existing daemon and
+	// container running. Reset the idle policy to require a fresh sample.
+	h.run(0, "pool", "idle", "kb-one", "61")
+	admin(`set -eu
+cfg=/etc/keelbox/keelbox.yaml
+saved=$(mktemp /etc/keelbox/pool-check.XXXXXX)
+cp -p "$cfg" "$saved"
+trap 'mv -f "$saved" "$cfg"' EXIT
+sed -i 's/^\([[:space:]]*docker:\) true$/\1 false/' "$cfg"
+grep -q '^[[:space:]]*docker: false$' "$cfg"
+systemctl start keelbox-watch.service`)
+	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
 }
 
 // vmSSHChecks checks the admin's authorised keys and Lima's idle
