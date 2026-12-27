@@ -212,7 +212,7 @@ func holdCeiling(ctx context.Context, e *engine.Env, mem memInfo) bool {
 	if c.MemoryMax >= 0 && (c.MemoryMax <= ceiling || sameCeiling(l, mem, c.MemoryMax)) {
 		return false
 	}
-	if sliceOwners(ctx, e, u.UID)["MemoryMax"] != fmt.Sprintf(agentSliceDropIn, u.UID) {
+	if path := sliceOwners(ctx, e, u.UID)["MemoryMax"]; path != "" && path != fmt.Sprintf(agentSliceDropIn, u.UID) {
 		return false
 	}
 	var reader agentlimits.Reader = e.X

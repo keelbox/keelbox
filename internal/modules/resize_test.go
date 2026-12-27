@@ -25,9 +25,10 @@ func (s *sim) resize(ram, swap int64, cpus int) {
 // Match the CLI's post-apply size recording without running a real box.
 func applyResizeBox(t *testing.T, e *engine.Env) (engine.Applied, error) {
 	t.Helper()
+	host := snap.ReadHost(t.Context(), e.X)
 	res, err := engine.Apply(t.Context(), e, All())
 	if err == nil {
-		err = watch.RecordSize(t.Context(), e)
+		err = watch.RecordSize(t.Context(), e, host)
 	}
 	return res, err
 }
@@ -439,6 +440,19 @@ func TestWatchOnlyWaitsForALowerKeelboxCeiling(t *testing.T) {
 				t.Error("primer or slow-down mark left behind")
 			}
 		})
+	}
+}
+
+// Without an answer about the drop-ins, assume the ceiling is keelbox's.
+func TestWatchWaitsWhenTheOwnerIsUnknown(t *testing.T) {
+	s, e, dir := resizeBox(t, "")
+	s.sliceDropIns = []string{"/unreadable.conf"}
+	s.resize(2<<30, 2<<30, 4)
+	s.AddFile(dir+"/memory.current", fmt.Sprint(1900<<20), 0o644)
+	watchTick(t, e)
+	watchTick(t, e)
+	if st, _ := watch.ReadState(s); !st.SizeHeld || s.Ran("systemctl daemon-reload") {
+		t.Fatal("lowered the ceiling under running work")
 	}
 }
 

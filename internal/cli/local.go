@@ -309,9 +309,12 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	if fromRelease != "" {
 		fmt.Fprintf(out, "Moving the box from release %s to %s.\n", fromRelease, e.M.Release)
 	}
+	// The limits are set early in the run. Were the box resized during it,
+	// recording the size at the end would hide that from the watch run.
+	host := snapshot.ReadHost(ctx, e.X)
 	res, err := engine.Apply(ctx, e, mods)
 	if err == nil {
-		if sizeErr := watch.RecordSize(ctx, e); sizeErr != nil {
+		if sizeErr := watch.RecordSize(ctx, e, host); sizeErr != nil {
 			err = fmt.Errorf("record the box's size: %w. Run keelbox apply %s", sizeErr, e.Cfg.Box)
 		}
 	}

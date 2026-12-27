@@ -20,7 +20,7 @@ If you change the CPU count or RAM outside keelbox, the watch run updates the ag
 
 In a container keelbox writes the ceiling in bytes, using the smaller of `MemTotal` and the container's memory limit. Elsewhere systemd resolves the percentage. Your [slice drop-ins](../reference/config.md#users) stay in place. The last file to set each property wins.
 
-Finish heavy jobs before shrinking. The watch run waits until the agent's work leaves 10% free under the lower ceiling. It reports the delay once. If your drop-in sets the ceiling, the watch run skips this wait. `keelbox apply acme` can lower the ceiling immediately and stop work. A systemd reload can do the same for a percentage. Check `keelbox status acme`.
+Finish heavy jobs before shrinking. The watch run waits until the agent's work leaves 10% free under the lower ceiling. It reports the delay once. If your drop-in sets the ceiling, the watch run skips this wait. A percentage there follows the new size at the next systemd reload, which can stop work. `keelbox apply acme` can lower the ceiling immediately and stop work. A systemd reload can do the same for a percentage. Check `keelbox status acme`.
 
 The watch run retries a failed reload. If the reload succeeds but a limit stays wrong, it updates the primer and records the size. Run `keelbox doctor acme` to check the live limits.
 

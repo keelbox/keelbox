@@ -59,10 +59,11 @@ func (st *State) setSize(s *boxSize) {
 	st.SizeHeld, st.SizeFailed = false, false
 }
 
-// RecordSize saves the baseline after apply, leaving the heartbeat to watch.
-func RecordSize(ctx context.Context, e *engine.Env) error {
+// RecordSize saves the size from before an apply as the baseline, leaving
+// the heartbeat to watch.
+func RecordSize(ctx context.Context, e *engine.Env, host *snapshot.Host) error {
 	st, _ := ReadState(e.X)
-	next := st.sizeOf(snapshot.ReadHost(ctx, e.X))
+	next := st.sizeOf(host)
 	if next == nil || st.Size != nil && *st.Size == *next {
 		return nil
 	}
