@@ -42,6 +42,8 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/run/keelbox.lock` | 0600 root | Held exclusively by `apply`. Unattended runs hold it shared and skip while an apply holds it. |
 | `/run/keelbox-daytwo.lock` | 0600 root | Held by one unattended run at a time. |
 | `/run/keelbox-installs.lock` | 0600 root | Held by the install service, `keelbox approve` and `keelbox deny`, the only writers of `requests.json`. |
+| `/run/keelbox-vm` | root | The local VM's instance ID, written at boot. |
+| `/var/lib/keelbox/watch/vm-idle` | 0600 root | Optional idle shutdown interval and instance ID. |
 | `/var/lib/keelbox/watch/state.json` | 0644 root, dir 0755 | The watch run's heartbeat and state: watchdog restarts and give-ups, disk alerts sent, last session save, pending update count. Doctor fails when the heartbeat is over 10 minutes old. |
 | `/var/lib/keelbox/watch/resume.json` | 0600 root | Written before keelbox reboots the box and at every orderly shutdown: each tmux pane that ran Claude Code or Codex and the command that reopens its conversation. Removed once replayed after boot, or 20 minutes after the boot if a pane did not come back. |
 | `/var/lib/keelbox/power/state.json` | 0644 root, dir 0755 | The current boot and the last unclean shutdown found, and when it was reported. |

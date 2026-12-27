@@ -846,6 +846,10 @@ func cmdAttach(ctx context.Context, cfg *config.Config, o options, stdout, stder
 		failf(stderr, "session name %q: use letters, digits, '.', '_' and '-' (tmux treats ':' as a separator)\n", name)
 		return 2
 	}
+	if err := wakeForAttach(ctx, cfg, o, stdout, stderr); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	sh, err := boxShell(ctx, cfg, o, cfg.Users.Agent.Name, stdout, stderr)
 	if err != nil {
 		fail(stderr, err)

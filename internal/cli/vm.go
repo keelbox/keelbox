@@ -19,7 +19,7 @@ import (
 
 // A box in a VM on this computer (docs/adr/0112-ubuntu-vm-on-a-mac.md): how it is
 // reached, and the commands about the VM itself. Everything else about the
-// box runs over SSH, as on a server. Only create, start and up boot a VM.
+// box runs over SSH, as on a server. A memory budget also enables wake on attach.
 
 // openVMs are the VMs on this computer; tests replace it.
 var openVMs = func() *vm.VMs {
@@ -158,14 +158,14 @@ func noVMHere(cfg *config.Config, ref string) error {
 }
 
 // vmCommand runs the commands about a box's VM. Any other command goes on
-// (done is false) once the VM is up: none of them boots it.
+// (done is false) once the VM is up. Attach checks for a stopped VM itself.
 func vmCommand(ctx context.Context, cmd string, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) (code int, done bool) {
 	ref := boxRef(cfg, o.configFile)
 	run := map[string]func(*vmRun) int{
 		"create": (*vmRun).create, "start": (*vmRun).start, "stop": (*vmRun).stop, "resize": (*vmRun).resize, "destroy": (*vmRun).destroy,
 	}[cmd]
 	if run == nil {
-		if cmd == "ssh" {
+		if cmd == "ssh" || cmd == "attach" {
 			// boxShell checks vmDown after validating the command. For
 			// ssh BOX -- CMD, runOnBox reports a failed login as 255.
 			return 0, false
@@ -263,6 +263,11 @@ var applyVM = applyBox
 // ready has the box's VM up. With create it makes one, unless this computer
 // holds one for the box already.
 func (v *vmRun) ready(create bool) error {
+	l, err := poolLock()
+	if err != nil {
+		return err
+	}
+	defer l.Unlock()
 	r, err := vmOf(v.cfg)
 	switch {
 	case err != nil:
@@ -296,6 +301,9 @@ func (v *vmRun) make() (*vm.Record, error) {
 	}
 	c, err := v.cfg.Resolve() // reads the key files
 	if err != nil {
+		return nil, err
+	}
+	if err := v.fitsPool(size.MemoryGiB); err != nil {
 		return nil, err
 	}
 	const making = "Creating the VM"
@@ -339,6 +347,9 @@ func (v *vmRun) boot(r *vm.Record) error {
 	startingVM := !st.Running || r.Stopping || r.Starting
 	if startingVM {
 		if err := vmUnsupported(v.ctx, v.cfg.Box); err != nil {
+			return err
+		}
+		if err := v.fitsPool(st.Size.MemoryGiB); err != nil {
 			return err
 		}
 		const starting = "Starting the VM"
@@ -560,6 +571,18 @@ func (v *vmRun) resize() int {
 		if code := v.confirm(cmd, note, "Resize "+box+" now?"); code != 0 {
 			return code
 		}
+	}
+	l, err := poolLock()
+	if err != nil {
+		return v.fail(err)
+	}
+	defer l.Unlock()
+	if st.Running || r.Autostart() == config.AutostartLogin {
+		if err := v.fitsPool(to.MemoryGiB); err != nil {
+			return v.fail(err)
+		}
+	}
+	if st.Running {
 		// From the shutdown to the start, Ctrl-C waits: stopped in between,
 		// the box would stay off.
 		v.ctx = context.WithoutCancel(v.ctx)

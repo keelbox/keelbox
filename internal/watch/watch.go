@@ -39,6 +39,7 @@ const (
 
 // State is what the watch run keeps between runs (0644 root).
 type State struct {
+	Idle *idleSample `json:"vm_idle,omitempty"`
 	// Heartbeat is when the last run started.
 	Heartbeat time.Time `json:"heartbeat"`
 	// BootID is the boot the last run saw, so a run can tell the box
@@ -116,6 +117,8 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 			s.Power.Unclean = true
 		}
 	}
+	policy := idlePolicy(e.X)
+	stop := st.idleDue(policy, bootID(e.X), now, policy != "" && reboot == "" && idleVM(ctx, e, obs, s.AgentUsage, now))
 	if err := writeState(e.X, st); err != nil {
 		return err
 	}
@@ -125,6 +128,9 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 	_, err := events.Dispatch(ctx, e.X, senders, now)
 	if reboot != "" {
 		return Restart(ctx, e, reboot, now)
+	}
+	if stop && err == nil && idlePolicy(e.X) == policy && idleVM(ctx, e, obs, s.AgentUsage, now) {
+		_, err = e.X.Run(ctx, system.C("systemctl", "--no-block", "poweroff"))
 	}
 	return err
 }

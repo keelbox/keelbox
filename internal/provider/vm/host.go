@@ -106,10 +106,13 @@ func (h Host) Suggested() Size {
 	return Size{CPUs: min(max(h.CPUs/2, MinCPUs), 4), MemoryGiB: min(max(h.MemoryGiB/4, MinMemoryGiB), 8), DiskGiB: 64}
 }
 
+// MaxMemoryGiB leaves space for the host.
+func (h Host) MaxMemoryGiB() int { return h.MemoryGiB - hostMemoryGiB }
+
 // Fits returns why a box cannot run in a VM of this size on this computer, or
 // nil.
 func (h Host) Fits(s Size) error {
-	switch most := h.MemoryGiB - hostMemoryGiB; {
+	switch most := h.MaxMemoryGiB(); {
 	case s.CPUs < MinCPUs || s.CPUs > h.CPUs:
 		return fmt.Errorf("a VM here gets %d to %d CPUs, not %d", MinCPUs, h.CPUs, s.CPUs)
 	case s.MemoryGiB < MinMemoryGiB || s.MemoryGiB > most:

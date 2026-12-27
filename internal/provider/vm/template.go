@@ -104,6 +104,8 @@ END
 // them from there, so no key is taken from the connection it vouches for.
 const systemScript = `#!/bin/sh
 set -eu
+# Tie the guest watch to this Lima instance on each boot.
+printf '%s\n' "$PARAM_id" > /run/keelbox-vm
 # Only the admin touches files in the admin's home.
 runuser -u @ADMIN@ -- /bin/sh -eu <<'ADMIN_KEYS'
 umask 077

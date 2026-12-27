@@ -21,6 +21,8 @@ Set up:
   init [path]               write a commented config to edit by hand
   create [box]              create the box's cloud server or its VM on this computer, then apply
   resize [box]              change the size of the box's cloud server or VM
+  pool [GIB|off|idle BOX MINUTES|awake BOX]
+      show local VMs or set their shared memory budget
   start [box]               start the box's VM on this computer
   stop [box]                shut the box's VM on this computer down; its disk is kept
   park [box]                stop paying for the server while the box is not needed; the disk is kept
@@ -465,6 +467,24 @@ Flags:
 
 What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#resize).
 
+### pool
+
+<!-- keelbox pool --help: begin -->
+```text
+keelbox pool [GIB|off|idle BOX MINUTES|awake BOX]: show local VMs or set their shared memory budget.
+A budget enables wake on attach. Stopped VMs cost no memory unless set to start at login.
+Idle shutdown is separate and off by default. It ends running processes and keeps the disk.
+
+Examples:
+  keelbox pool
+  keelbox pool 8               allow 8 GiB in total
+  keelbox pool idle devbox 30  shut down after 30 idle minutes
+  keelbox pool awake devbox    disable idle shutdown
+```
+<!-- keelbox pool --help: end -->
+
+[Budget and idle checks](../guides/mac-vm.md#share-memory-across-boxes)
+
 ### start
 
 <!-- keelbox start --help: begin -->
@@ -491,7 +511,7 @@ Flags:
 ```
 <!-- keelbox stop --help: end -->
 
-- Use `start` or `up` to boot a stopped VM. Stopping it again succeeds.
+- Boot with `start`, `up` or, with a budget, `attach`.
 - `start` and `stop` exit 1 for a VM on another computer and 2 for other providers.
 
 ### park
@@ -594,7 +614,7 @@ Flags:
 ```
 <!-- keelbox forget --help: end -->
 
-Declining prints `Nothing changed.` and exits 1. Without a terminal and without `--yes`, forget exits 2. A parked box's snapshot stays, billed. A VM stays too. What stays on the machine: [remove a box](../guides/removing-a-box.md).
+Declining prints `Nothing changed.` (exit 1). Non-interactive forget needs `--yes` (exit 2). VMs and billed snapshots stay. What stays on the machine: [remove a box](../guides/removing-a-box.md).
 
 ### notify
 
@@ -1199,6 +1219,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | Path | Contents |
 |---|---|
 | `boxes/<box>.yaml` | Config from `up`. |
+| `vm-memory-gib`, `vm-pool.lock` | VM budget and lock. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
 | `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
 | `up-draft.json` | Answers until `up` writes the config. |
@@ -1215,7 +1236,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `known_hosts` | Pinned host keys. |
 | `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
-The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Ubuntu image is cached there too. Login jobs live in `~/Library/LaunchAgents/` on macOS and `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Turning automatic startup off removes the Linux service link. A running VM keeps the service file for shutdown until `destroy`.
+The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). keelbox caches Ubuntu there. Login jobs use `~/Library/LaunchAgents/` on macOS and `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Disabling autostart unlinks the Linux service. Running VMs keep it for shutdown until `destroy`.
 
 ## Environment
 
