@@ -231,3 +231,42 @@ func TestPoolFailedCreateRetry(t *testing.T) {
 	wantRun(t, 0, "0 of 8", "pool")
 	wantRun(t, 0, "", "create", "green")
 }
+
+func TestPoolRefusesUnknownStartSize(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	blue := vmBox(t, "blue")
+	vmBox(t, "green")
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	wantRun(t, 0, "", "create", "green")
+	r, err := vmOf(blue)
+	if err != nil || r == nil {
+		t.Fatalf("VM: %v, %v", r, err)
+	}
+	// A missing memory field in Lima's listing decodes to zero.
+	in := lima.Instances[r.Instance()]
+	in.Memory = 0
+	wantRun(t, 1, "unknown size for blue", "start", "blue")
+	if err := wakeForAttach(t.Context(), blue, options{}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "unknown size for blue") {
+		t.Fatalf("wake with missing memory: %v", err)
+	}
+	in.Memory = 8
+	wantRun(t, 0, "blue  stopped", "pool")
+	wantRun(t, 0, "8 of 8", "pool")
+}
+
+func TestPoolIdleInvalidConfig(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	vmBox(t, "blue")
+	if err := os.WriteFile(boxConfigPath("blue"), []byte("box: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"idle", "blue"}, {"idle", "blue", "5"}, {"awake", "blue"}} {
+		if code, out := keelboxRun(append([]string{"pool"}, args...)...); code != 2 || out == "" {
+			t.Errorf("pool %v: exit %d, want config error (2): %s", args, code, out)
+		}
+	}
+}

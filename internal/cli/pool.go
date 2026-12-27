@@ -104,8 +104,8 @@ func poolUsage(ctx context.Context, vms *vm.VMs, exclude string, out io.Writer) 
 		case r.Autostart() == config.AutostartLogin:
 			state = "reserved for login"
 		}
-		if st.Size.MemoryGiB < vm.MinMemoryGiB {
-			return 0, fmt.Errorf("unknown size for %s. Check its VM before starting another box", box)
+		if err := checkPoolSize(box, st.Size.MemoryGiB); err != nil {
+			return 0, err
 		}
 		if state != "stopped" {
 			used += st.Size.MemoryGiB
@@ -115,9 +115,20 @@ func poolUsage(ctx context.Context, vms *vm.VMs, exclude string, out io.Writer) 
 	return used, nil
 }
 
+// Lima can omit memory from a listing. Never count a VM as free.
+func checkPoolSize(box string, gib int) error {
+	if gib < vm.MinMemoryGiB {
+		return fmt.Errorf("unknown size for %s. Check its memory in Lima, then retry keelbox pool", box)
+	}
+	return nil
+}
+
 func (v *vmRun) fitsPool(gib int) error {
 	limit, err := poolLimit()
 	if err != nil || limit == 0 {
+		return err
+	}
+	if err := checkPoolSize(v.cfg.Box, gib); err != nil {
 		return err
 	}
 	used, err := poolUsage(v.ctx, v.vms, v.cfg.Box, io.Discard)
@@ -223,7 +234,7 @@ func setIdle(ctx context.Context, args []string, out io.Writer) error {
 	defer unlock()
 	cfg, err := loadConfig(boxConfigPath(box))
 	if err != nil {
-		return err
+		return poolUsageError(err.Error())
 	}
 	r, err := vmOf(cfg)
 	if err != nil {

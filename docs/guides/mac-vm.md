@@ -89,7 +89,7 @@ keelbox pool awake devbox
 keelbox pool off
 ```
 
-With an 8 GiB budget, two 4 GiB VMs fit. `attach` wakes stopped VMs. The host shares CPUs. Running VMs, even forgotten ones, and login VMs count. Leave room for overhead. Linux login starts run one at a time, even without a budget.
+An 8 GiB budget fits two 4 GiB VMs. `attach` wakes stopped VMs. Unknown memory sizes block starts. The host shares CPUs. Running VMs, including forgotten ones, and login VMs count. Allow for overhead. Linux login starts run sequentially with or without a budget.
 
 Idle shutdown needs a VM created with idle support. Older Mac VMs lack the boot marker. Keep using manual `stop`, or create a new VM under another name and move your work.
 
