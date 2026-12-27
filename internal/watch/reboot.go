@@ -107,15 +107,35 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 	return ""
 }
 
-func agentActivity(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string {
+// Either CLI may never have run. Skip missing directories, but propagate
+// errors from looking for conversations in an existing one.
+func findAgentFiles(ctx context.Context, e *engine.Env, paths []string, args ...string) (string, error) {
 	agent := e.AgentUser()
-	if agent.Home != "" {
-		// Claude Code and Codex write each conversation as they go.
-		out, _ := bounded(ctx, e.X, system.As(agent.Name, "find", agent.Home+"/.claude/projects", agent.Home+"/.codex/sessions",
-			"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit"))
-		if strings.TrimSpace(out) != "" {
-			return "an agent conversation was written in the last " + minutes(recently)
+	var dirs []string
+	for _, path := range paths {
+		dir := agent.Home + "/" + path
+		info, err := e.FS(agent.Name).Stat(dir)
+		if err != nil {
+			return "", err
 		}
+		if info.Exists {
+			dirs = append(dirs, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		return "", nil
+	}
+	return bounded(ctx, e.X, system.As(agent.Name, "find", append(dirs, args...)...))
+}
+
+func agentActivity(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string {
+	out, err := findAgentFiles(ctx, e, []string{".claude/projects", ".codex/sessions"},
+		"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit")
+	if err != nil {
+		return "agent conversation history unavailable"
+	}
+	if out != "" {
+		return "an agent conversation was written in the last " + minutes(recently)
 	}
 	if why := claudeAtWork(ctx, e); why != "" {
 		return why
@@ -254,12 +274,16 @@ func Restart(ctx context.Context, e *engine.Env, why string, now time.Time) erro
 	if _, err := e.X.Run(ctx, system.C("systemd-run", "--quiet", "--on-active="+strconv.Itoa(int(RebootDelay.Seconds())), "--timer-property=AccuracySec=1s", "systemctl", "reboot")); err != nil {
 		return fmt.Errorf("scheduling the reboot: %w", err)
 	}
-	rec := logbook.Record{Time: now, Kind: logbook.KindPower, Result: logbook.ResultOK,
-		Changes: []engine.Change{{Module: "power", Step: "reboot", Detail: "rebooted: " + why}}}
-	if err := logbook.Action(e.X, rec); err != nil && e.Log != nil {
-		fmt.Fprintf(e.Log, "keelbox: the reboot is not in the logbook: %v\n", err)
-	}
+	recordPower(e, now, "reboot", "rebooted: "+why)
 	return nil
+}
+
+func recordPower(e *engine.Env, now time.Time, step, detail string) {
+	rec := logbook.Record{Time: now, Kind: logbook.KindPower, Result: logbook.ResultOK,
+		Changes: []engine.Change{{Module: "power", Step: step, Detail: detail}}}
+	if err := logbook.Action(e.X, rec); err != nil && e.Log != nil {
+		fmt.Fprintf(e.Log, "keelbox: %s is not in the logbook: %v\n", step, err)
+	}
 }
 
 // errNoServer is a save skipped because the agent has no tmux server.

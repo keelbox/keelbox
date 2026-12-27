@@ -192,6 +192,7 @@ func (in *Instance) on(mute bool) error {
 			if err != nil {
 				return
 			}
+			_, _ = io.WriteString(c, "SSH-2.0-vmtest\r\n")
 			_ = c.Close()
 		}
 	}()

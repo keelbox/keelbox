@@ -473,8 +473,10 @@ What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#
 ```text
 keelbox pool [GIB|off|idle BOX [MINUTES]|awake BOX]: show local VMs or set their shared memory
 budget.
-A budget enables wake on attach. Stopped VMs cost no memory unless set to start at login.
+A budget enables wake on attach. Running VMs, pending starts and login VMs count.
 Idle shutdown is separate and off by default. It ends running processes and keeps the disk.
+Set 2 to 1440 minutes on a running VM. Even a short SSH login resets the interval.
+pool off disables the budget and wake on attach. Idle settings stay in force.
 
 Examples:
   keelbox pool

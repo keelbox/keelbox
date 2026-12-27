@@ -11,6 +11,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
@@ -139,11 +140,8 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 	if reason := agentActivity(ctx, e, usage.CPUPercent, now); reason != "" {
 		return reason
 	}
-	if e.Cfg.BackupEnabled() {
-		state, err := bounded(ctx, e.X, system.C("systemctl", "show", "-p", "ActiveState", "--value", backup.Unit))
-		if err != nil || state != "inactive" {
-			return "backup active or unavailable"
-		}
+	if e.Cfg.RemoteControl() && obs.RC.Active != "inactive" && obs.RC.Active != "failed" {
+		return "Remote Control active or unavailable"
 	}
 	// Even a quiet container may be serving a project. Query each daemon
 	// as its owner, without opening the system socket to the agent.
@@ -221,32 +219,55 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 		if !ok {
 			return "unknown process"
 		}
-		switch strings.TrimSpace(name) {
-		case "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "tmux: server":
+		name = strings.TrimSpace(name)
+		switch name {
+		case "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "tmux: server", "gpg-agent":
+			continue
 		case "bash", "zsh", "fish", "sh":
-			if !panes[pid] {
-				return "a shell is working outside a tmux prompt"
+			if panes[pid] {
+				continue
 			}
 		case "exe":
 			// RootlessKit re-execs itself through /proc/self/exe.
 			// The name alone could be any user program.
 			n, err := strconv.Atoi(pid)
-			if err != nil || n <= 0 || !e.Cfg.Docker() {
-				return "an unknown process is running"
-			}
-			exe, err := bounded(ctx, e.X, system.C("readlink", fmt.Sprintf("/proc/%d/exe", n)))
-			if err != nil || exe != "/usr/bin/rootlesskit" {
-				return "an unknown process is running"
+			if err == nil && n > 0 && e.Cfg.Docker() {
+				exe, err := bounded(ctx, e.X, system.C("readlink", fmt.Sprintf("/proc/%d/exe", n)))
+				if err == nil && exe == "/usr/bin/rootlesskit" {
+					continue
+				}
 			}
 		case "rootlesskit", "slirp4netns", "dockerd", "containerd":
-			if !e.Cfg.Docker() {
-				return "a container service is running"
+			if e.Cfg.Docker() {
+				continue
 			}
-		case "claude", "codex":
-			return "an agent is running"
-		default:
-			return "a user process is running"
 		}
+		return "user process " + plainName(name) + " (PID " + plainName(pid) + ") is running"
+	}
+	// An install can outlive the SSH client that requested it.
+	units := []string{installs.Service, "apt-daily.service", "apt-daily-upgrade.service"}
+	if e.Cfg.BackupEnabled() {
+		units = append(units, backup.Unit)
+	}
+	for _, unit := range units {
+		state, err := bounded(ctx, e.X, system.C("systemctl", "show", "-p", "ActiveState", "--value", unit))
+		if err != nil || state != "inactive" && state != "failed" {
+			return unit + " active or unavailable"
+		}
+	}
+	locks, err := bounded(ctx, e.X, system.C("lslocks", "--raw", "--noheadings", "--notruncate", "--output", "PATH"))
+	if err != nil || strings.Contains(locks, "/var/lib/dpkg/lock") {
+		return "dpkg lock held or unavailable"
+	}
+	// logind records even a login that opened and closed between samples.
+	// Match its trusted unit field as well as SD_MESSAGE_SESSION_START.
+	login, err := bounded(ctx, e.X, system.C("journalctl", "--boot", "--quiet", "--no-pager", "--since", "@"+strconv.FormatInt(since.Unix(), 10),
+		"-n", "1", "_SYSTEMD_UNIT=systemd-logind.service", "MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66"))
+	if err != nil {
+		return "login history unavailable"
+	}
+	if login != "" {
+		return "a recent login"
 	}
 	if ctx.Err() != nil {
 		return "activity check interrupted"

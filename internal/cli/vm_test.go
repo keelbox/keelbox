@@ -113,7 +113,7 @@ func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
 		t.Fatalf("manual start: %v", err)
 	}
 	cfg.Target.VM.Autostart = config.AutostartLogin
-	if err := v.ready(true); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
+	if err := v.ready("create", true); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
 		t.Fatalf("relative path: %v, downloads: %d", err, lima.Downloads)
 	}
 	for _, path := range []string{"", "~/project/known_hosts", filepath.Join(t.TempDir(), "known_hosts")} {

@@ -1,37 +1,41 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider/vm"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 func TestLoginQueuesForPoolLock(t *testing.T) {
 	isolate(t)
-	first, err := poolLock(t.Context())
+	first, err := poolLock(t.Context(), "keelbox pool 8", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(vm.LoginInstanceEnv, "kb-000000000001")
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	if l, err := poolLock(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if l, err := poolLock(ctx, "keelbox start blue", false); !errors.Is(err, context.DeadlineExceeded) {
 		l.Unlock()
 		first.Unlock()
 		t.Fatalf("login ignored cancellation or bypassed a held lock: %v", err)
 	}
 	// A second login can take its turn as soon as the first finishes.
 	time.AfterFunc(150*time.Millisecond, first.Unlock)
-	next, err := poolLock(t.Context())
+	next, err := poolLock(t.Context(), "keelbox pool 8", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +56,7 @@ func TestPoolLifecycle(t *testing.T) {
 	}
 	wantRun(t, 1, "already reserved", "resize", "blue", "--memory", "12", "--yes")
 	wantRun(t, 0, "8 of 8", "pool")
-	wantRun(t, 1, "Stop a box", "pool", "4")
+	wantRun(t, 1, "keelbox stop blue", "pool", "4")
 	wantRun(t, 0, "", "stop", "blue", "--yes")
 	wantRun(t, 0, "0 of 8", "pool")
 	wantRun(t, 0, "", "create", "green")
@@ -90,6 +94,12 @@ func TestPoolReservesLoginAndRejectsUnknownUsage(t *testing.T) {
 	}
 	wantRun(t, 0, "", "stop", "blue", "--yes")
 	wantRun(t, 0, "reserved for login", "pool", "8")
+	for _, args := range [][]string{{"pool", "4"}, {"create", "green"}} {
+		out := wantRun(t, 1, `target.vm.autostart: "off"`, args...)
+		if !strings.Contains(out, "keelbox start blue") || !strings.Contains(out, "keelbox stop blue") {
+			t.Errorf("no way to release the login reservation: %s", out)
+		}
+	}
 	wantRun(t, 1, "already reserved", "create", "green")
 	if err := os.WriteFile(openVMs().Dir+"/blue.json", []byte("{"), 0600); err != nil {
 		t.Fatal(err)
@@ -269,4 +279,164 @@ func TestPoolIdleInvalidConfig(t *testing.T) {
 			t.Errorf("pool %v: exit %d, want config error (2): %s", args, code, out)
 		}
 	}
+}
+
+func TestPoolWaitCancellationAndRetry(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	wantRun(t, 0, "", "pool", "8")
+	l, err := runlock.Apply(filepath.Join(configDir(), "vm-pool.lock"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		begin := time.Now()
+		var out bytes.Buffer
+		vmCommand(ctx, "start", cfg, options{}, nil, &out, &out)
+		if time.Since(begin) > 2*time.Second || !strings.Contains(out.String(), "keelbox start blue") {
+			t.Errorf("cancelled after %s: %s", time.Since(begin), out.String())
+		}
+		out.Reset()
+		vmCommand(t.Context(), "resize", cfg, options{memory: 12, set: map[string]bool{"memory": true}}, nil, &out, &out)
+		if !strings.Contains(out.String(), "keelbox resize blue --cpus 4 --memory 12 --disk 64") {
+			t.Errorf("no resize command: %s", out.String())
+		}
+	})
+}
+
+func TestPoolLockScope(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vmBox(t, "blue")
+	path := filepath.Join(configDir(), "vm-pool.lock")
+	host := vmHost
+	vmHost = func(ctx context.Context) vm.Host {
+		l, err := runlock.Apply(path, 0)
+		if err != nil {
+			t.Errorf("host and login network checks under pool lock: %v", err)
+		}
+		l.Unlock()
+		return host(ctx)
+	}
+	lima.Hook = func(cmd string) {
+		if cmd == "create" {
+			l, err := runlock.Apply(path, 0)
+			if err != nil {
+				t.Errorf("creating a disk under pool lock: %v", err)
+			}
+			l.Unlock()
+		}
+		if cmd == "start" {
+			l, err := runlock.Shared(path)
+			if err != nil {
+				t.Errorf("serialised unbudgeted boots: %v", err)
+			}
+			l.Unlock()
+		}
+	}
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	lima.Hook = nil
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "start", "blue")
+}
+
+func TestTwoStartsRaceForBudget(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	blue, green := vmBox(t, "blue"), vmBox(t, "green")
+	for _, cfg := range []*config.Config{blue, green} {
+		wantRun(t, 0, "", "create", cfg.Box)
+		wantRun(t, 0, "", "stop", cfg.Box, "--yes")
+	}
+	wantRun(t, 0, "", "pool", "8")
+	// Each command owns its progress callback. Only Lima and the files are shared.
+	vms := *openVMs()
+	openVMs = func() *vm.VMs { v := vms; return &v }
+	start := make(chan struct{})
+	done := make(chan string, 2)
+	for _, cfg := range []*config.Config{blue, green} {
+		go func() {
+			var out bytes.Buffer
+			<-start
+			vmCommand(t.Context(), "start", cfg, options{}, nil, &out, &out)
+			done <- out.String()
+		}()
+	}
+	close(start)
+	out := <-done + <-done
+	if strings.Count(out, "already reserved") != 1 || strings.Count(out, "runs: keelbox attach") != 1 {
+		t.Fatalf("expected one boot and one refusal: %s", out)
+	}
+	wantRun(t, 0, "8 of 8", "pool")
+}
+
+func TestPoolWakeDuringIdleShutdown(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "create", "blue")
+	r, _ := vmOf(cfg)
+	for _, cmd := range []string{"attach", "start"} {
+		lima.PowerOff(r.Instance())
+		lima.Instances[r.Instance()].Status = "Running" // SSH has gone first
+		lima.Calls = nil
+		timer := time.AfterFunc(100*time.Millisecond, func() { lima.PowerOff(r.Instance()) })
+		var out bytes.Buffer
+		if cmd == "attach" {
+			if err := wakeForAttach(t.Context(), cfg, options{}, &out, &out); err != nil {
+				t.Error(err)
+			}
+		} else {
+			vmCommand(t.Context(), cmd, cfg, options{}, nil, &out, &out)
+		}
+		timer.Stop()
+		if !strings.Contains(out.String(), "shut down") || !r.Listening(t.Context()) || len(lima.Calls) != 1 || !strings.HasPrefix(lima.Calls[0], "start ") {
+			t.Fatalf("%s: %s, Lima: %v", cmd, out.String(), lima.Calls)
+		}
+	}
+}
+
+func TestPoolOnlyNeedsReservedSizes(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "blue")
+	vmBox(t, "green")
+	wantRun(t, 0, "", "pool", "16")
+	wantRun(t, 0, "", "create", "blue")
+	r, _ := vmOf(cfg)
+	in := lima.Instances[r.Instance()]
+	in.Memory = 0
+	wantRun(t, 1, "keelbox stop blue", "create", "green")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	wantRun(t, 0, "blue  stopped", "pool")
+	if err := os.Rename(in.Dir, in.Dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "blue  missing", "pool")
+	wantRun(t, 0, "", "create", "green")
+	wantRun(t, 0, "8 of 16", "pool")
+}
+
+func TestPoolFixes(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	ssh := stubSSH(t)
+	ssh.fails(cfg.Users.Admin.Name, 1, "the watch timer is off")
+	wantRun(t, 1, "keelbox apply blue", "pool", "idle", "blue", "2")
+	ssh.fails(cfg.Users.Admin.Name, 1, "VM identity does not match")
+	wantRun(t, 1, "keelbox stop blue", "pool", "idle", "blue")
+	ssh.fails(cfg.Users.Admin.Name, 255, "Permission denied (publickey).")
+	wantRun(t, 1, "keelbox ssh blue --admin", "pool", "idle", "blue")
+	vmHost = func(context.Context) vm.Host { return vm.Host{} }
+	wantRun(t, 1, "host memory", "pool", "4")
 }

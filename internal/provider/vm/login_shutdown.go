@@ -37,7 +37,7 @@ func (v *VMs) StopLogin(ctx context.Context, box, instance string) error {
 			return err
 		}
 	}
-	return v.waitOff(ctx, r)
+	return v.WaitOff(ctx, r)
 }
 
 func inLoginService(dir string) (bool, error) {

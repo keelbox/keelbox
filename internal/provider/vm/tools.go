@@ -59,9 +59,9 @@ func (v *VMs) limaCurrent() bool {
 	return err == nil
 }
 
-// ensureLima fetches limactl unless the pinned one is there. The path stays
+// EnsureLima fetches limactl unless the pinned one is there. The path stays
 // the same across versions, because a login item names it.
-func (v *VMs) ensureLima(ctx context.Context) error {
+func (v *VMs) EnsureLima(ctx context.Context) error {
 	if v.Pins.Lima.SHA256[v.platform()] == "" {
 		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
 	}
@@ -88,7 +88,7 @@ func (v *VMs) anyLima(ctx context.Context) error {
 	if _, err := os.Stat(v.limactl()); err == nil {
 		return nil
 	}
-	return v.ensureLima(ctx)
+	return v.EnsureLima(ctx)
 }
 
 // ensureImage returns the Ubuntu image's path, fetched if it is not there.
@@ -137,6 +137,9 @@ func extract(tgz, name, dest string) error {
 	}
 }
 
+// ErrDownloading means another command is fetching the same file.
+var ErrDownloading = errors.New("another keelbox is downloading")
+
 // stall is how long a download may go without a byte.
 const stall = time.Minute
 
@@ -156,7 +159,10 @@ func (v *VMs) download(ctx context.Context, what, url, sum, dest string) error {
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another keelbox is downloading %s; try again when it is done", what)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("%w %s", ErrDownloading, what)
+		}
+		return err
 	}
 	if err := v.fetch(ctx, what, url, f); err != nil {
 		return fmt.Errorf("download %s from %s: %w. Run the same command again to carry on from there", what, url, err)

@@ -124,15 +124,14 @@ func run(t *testing.T, bin string, args ...string) (string, error) {
 	return kb(t, args...)
 }
 
-// vmPoolChecks exercises the guest watch with a real rootless container.
-// Use a long interval so a failed check cannot power off the test VM.
+// vmPoolChecks exercises the guest watch with a rootless container, then
+// lets the same guest go idle and wakes it on attach.
 func vmPoolChecks(t *testing.T, h vmHome, agent func(int, string) string, admin func(string) string) {
 	t.Helper()
 	want(t, h.run(0, "pool", "idle", "kb-one"), "Idle shutdown is off")
 	h.run(0, "pool", "idle", "kb-one", "60")
 	defer h.run(0, "pool", "awake", "kb-one")
 	agent(0, "docker run -d --rm --name kb-pool-check busybox sleep 600")
-	defer agent(0, "docker stop -t 1 kb-pool-check")
 	admin("systemctl start keelbox-watch.service")
 	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
 
@@ -148,6 +147,26 @@ sed -i 's/^\([[:space:]]*docker:\) true$/\1 false/' "$cfg"
 grep -q '^[[:space:]]*docker: false$' "$cfg"
 systemctl start keelbox-watch.service`)
 	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
+	agent(0, "docker stop -t 1 kb-pool-check")
+
+	h.run(0, "pool", "4")
+	defer h.run(0, "pool", "off")
+	h.run(0, "pool", "idle", "kb-one", "2")
+	// Start the first check just after this login closes. Poll only on
+	// the host: reading the idle status over SSH would reset the timer.
+	admin("systemd-run --quiet --on-active=15s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
+	for deadline := time.Now().Add(10 * time.Minute); ; time.Sleep(5 * time.Second) {
+		if out, err := h.command("pool").Output(); err == nil && strings.Contains(string(out), "kb-one  stopped") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("kb-one stayed on: %s", h.run(0, "pool", "idle", "kb-one"))
+		}
+	}
+	h.attached("kb-one", `
+set timeout 180
+want {\$ }`)
+	admin("grep -q idle-shutdown /var/lib/keelbox/logbook.jsonl")
 }
 
 // vmSSHChecks checks the admin's authorised keys and Lima's idle

@@ -122,13 +122,14 @@ func readClaudeSession(e *engine.Env, pid int) (claudeSession, bool) {
 // terminal, or started by Remote Control or another program. A note whose
 // process has ended does not count.
 func claudeAtWork(ctx context.Context, e *engine.Env) string {
-	agent := e.AgentUser()
-	if agent.Home == "" {
-		return ""
+	// A grep with no matches exits 1. Only a read error should fail find.
+	const busy = `grep -lE '"status": ?"busy"' "$@" || test "$?" = 1`
+	out, err := findAgentFiles(ctx, e, []string{".claude/sessions"}, "-maxdepth", "1", "-type", "f", "-name", "*.json",
+		"-exec", "sh", "-c", busy, "grep", "{}", "+")
+	if err != nil {
+		return "Claude Code session status unavailable"
 	}
-	out, _ := bounded(ctx, e.X, system.As(agent.Name, "find", agent.Home+"/.claude/sessions", "-maxdepth", "1", "-type", "f", "-name", "*.json",
-		"-exec", "grep", "-lE", `"status": ?"busy"`, "{}", "+"))
-	if strings.TrimSpace(out) == "" {
+	if out == "" {
 		return ""
 	}
 	running := map[string]bool{}

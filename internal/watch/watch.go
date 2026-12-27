@@ -126,7 +126,7 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 		// The five-minute lookback for nightly reboots does not apply here.
 		since := now
 		boot := bootID(e.X)
-		if st.Idle != nil && st.Idle.Boot == boot && st.Idle.Policy == policy && st.Idle.Busy == "" {
+		if st.Idle != nil && st.Idle.Boot == boot && st.Idle.Policy == policy {
 			since = st.Idle.Last
 		}
 		stop = st.idleDue(policy, boot, now, vmActivity(ctx, e, obs, s.AgentUsage, since, now))
@@ -148,7 +148,12 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 			st.idleDue(policy, st.Idle.Boot, now, busy)
 			return writeState(e.X, st)
 		}
-		_, err = e.X.Run(ctx, system.C("systemctl", "--no-block", "poweroff"))
+		// Queue poweroff after this oneshot so shutdown cannot kill the
+		// watch while it is still writing the logbook.
+		_, err = e.X.Run(ctx, system.C("systemd-run", "--quiet", "--no-block", "--property=After="+Service, "systemctl", "poweroff"))
+		if err == nil {
+			recordPower(e, now, "idle-shutdown", "requested shutdown after "+minutes(now.Sub(st.Idle.Since))+" idle")
+		}
 	}
 	return err
 }

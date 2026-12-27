@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
+	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -54,9 +56,18 @@ func TestVMIdleNeedsMatchingBootMark(t *testing.T) {
 	}
 }
 
-func TestVMIdleChecks(t *testing.T) {
-	b := newBox(t, "")
+func idleBox(t *testing.T, extra string) *box {
+	t.Helper()
+	b := newBox(t, extra)
+	b.AddFile(vmMark, "012345abcdef", 0644)
+	b.AddFile(idlePath, "012345abcdef 2 1", 0600)
+	b.AddFile("/proc/sys/kernel/random/boot_id", "boot", 0444)
+	b.AddFile("/sys/fs/cgroup/user.slice/user-1001.slice/cpu.stat", "usage_usec 100", 0444)
+	b.OK("nproc", "2")
 	b.OK("loginctl list-sessions", "")
+	b.OK("journalctl ", "")
+	b.OK("systemctl show -p ActiveState --value ", "inactive")
+	b.OK("lslocks ", "")
 	b.OK("docker --host", "")
 	b.OK("(as agent) docker --host", "")
 	b.OK("(as agent) tmux list-panes", "4 1600000000")
@@ -64,6 +75,11 @@ func TestVMIdleChecks(t *testing.T) {
 	b.OK("(as agent) tmux list-windows", "")
 	b.OK("(as agent) find ", "")
 	b.OK("ps -u", "1 systemd\n2 (sd-pam)\n3 tmux: server\n4 bash\n5 dockerd\n")
+	return b
+}
+
+func TestVMIdleChecks(t *testing.T) {
+	b := idleBox(t, "")
 	usage := &snapshot.AgentUsage{CPUs: 2}
 	quiet := func() bool {
 		return vmActivity(t.Context(), b.e, Observed{TmuxUp: true}, usage, night.Add(-2*time.Minute), night) == ""
@@ -132,11 +148,7 @@ func TestVMIdleChecks(t *testing.T) {
 }
 
 func TestIdleChecksExistingDockerWhenUnmanaged(t *testing.T) {
-	b := newBox(t, "runtime: {docker: false}\n")
-	b.OK("loginctl list-sessions", "")
-	b.OK("(as agent) tmux list-panes", "4 1600000000")
-	b.OK("(as agent) tmux list-clients", "")
-	b.OK("(as agent) find ", "")
+	b := idleBox(t, "runtime: {docker: false}\n")
 	b.OK("ps -u", "4 bash")
 	check := func(want string) {
 		t.Helper()
@@ -188,23 +200,13 @@ func TestIdleStatus(t *testing.T) {
 	check("first watch")
 }
 
+const idleOff = "systemd-run --quiet --no-block --property=After=keelbox-watch.service systemctl poweroff"
+
 func TestWatchOnlyPowersOffAfterQuietSamples(t *testing.T) {
-	b := newBox(t, "")
-	b.AddFile(vmMark, "012345abcdef", 0644)
-	b.AddFile(idlePath, "012345abcdef 2 1", 0600)
-	b.AddFile("/proc/sys/kernel/random/boot_id", "boot", 0444)
-	b.AddFile("/sys/fs/cgroup/user.slice/user-1001.slice/cpu.stat", "usage_usec 100", 0444)
-	b.OK("nproc", "2")
-	b.OK("loginctl list-sessions", "")
-	b.OK("docker --host", "")
-	b.OK("(as agent) docker --host", "")
-	b.OK("(as agent) tmux list-panes", "4 1600000000")
-	b.OK("(as agent) tmux list-clients", "")
-	b.OK("(as agent) find ", "")
+	b := idleBox(t, "")
 	b.OK("ps -u", "1 systemd\n2 (sd-pam)\n3 tmux: server\n4 bash\n5 dockerd\n6 exe\n")
 	b.OK("readlink /proc/6/exe", "/usr/bin/rootlesskit")
-	const off = "systemctl --no-block poweroff"
-	b.OK(off, "")
+	b.OK(idleOff, "")
 	// A container seen only by the final check must reset the interval
 	// just as one seen on the first check does.
 	for i := range 6 {
@@ -225,9 +227,95 @@ func TestWatchOnlyPowersOffAfterQuietSamples(t *testing.T) {
 				t.Errorf("final check did not reset the interval: %+v", st.Idle)
 			}
 		}
-		if b.Ran(off) != (i == 5) {
+		if b.Ran(idleOff) != (i == 5) {
 			st, _ := ReadState(b.Fake)
 			t.Fatalf("sample %d: idle %+v", i, st.Idle)
 		}
+	}
+	if r := records(t, b, logbook.KindPower); len(r) != 1 || r[0].Changes[0].Step != "idle-shutdown" || !strings.Contains(r[0].Changes[0].Detail, "2 minutes") {
+		t.Errorf("idle shutdown logbook: %+v", r)
+	}
+}
+
+func TestIdleShortLoginsBetweenChecks(t *testing.T) {
+	b := idleBox(t, "")
+	b.AddFile(idlePath, "012345abcdef 6 1", 0600)
+	b.OK(idleOff, "")
+	// Each SSH command ends before the next sample. Only logind saw it.
+	for i := range 5 {
+		now := night.Add(time.Duration(i) * 2 * time.Minute)
+		b.OnFunc("journalctl ", func(c system.Cmd) (system.Result, error) {
+			if !strings.Contains(c.String(), "_SYSTEMD_UNIT=systemd-logind.service") || !strings.Contains(c.String(), "MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66") {
+				t.Fatalf("not logind session starts: %s", c)
+			}
+			since := "--since @" + strconv.FormatInt(now.Add(-2*time.Minute).Unix(), 10)
+			if i > 0 && strings.Contains(c.String(), since) {
+				return system.Result{Stdout: "New session of user agent"}, nil
+			}
+			return system.Result{}, nil
+		})
+		if err := Run(t.Context(), b.e, nil, now); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := ReadState(b.Fake)
+		if i > 0 && (st.Idle == nil || !strings.Contains(st.Idle.Busy, "login") || !st.Idle.Since.IsZero()) {
+			t.Errorf("sample %d missed a login: %+v", i, st.Idle)
+		}
+	}
+	if b.Ran(idleOff) {
+		t.Fatal("powered off during repeated SSH commands")
+	}
+}
+
+func TestVMIdleActivity(t *testing.T) {
+	b := idleBox(t, "sessions: {remote_control: {enabled: true}}\n")
+	b.e.Cfg.Backup.Repository = "s3:https://example.org/test"
+	obs := Observed{TmuxUp: true, RC: unitState{Active: "active", Sub: "running"}}
+	check := func(want string) {
+		t.Helper()
+		got := vmActivity(t.Context(), b.e, obs, &snapshot.AgentUsage{CPUs: 2}, night.Add(-2*time.Minute), night)
+		if !strings.Contains(got, want) || want == "" && got != "" {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	check("Remote Control")
+	obs.RC.Active = "inactive"
+	const state = "systemctl show -p ActiveState --value "
+	b.OK(state+backup.Unit, "failed")
+	b.OK("ps -u", "4 bash\n5 gpg-agent")
+	check("")
+	b.OK("ps -u", "4 bash\n5 python3")
+	check("python3")
+	b.OK("ps -u", "4 bash")
+	for _, unit := range []string{"keelbox-install.service", "apt-daily.service", "apt-daily-upgrade.service", backup.Unit} {
+		b.OK(state+unit, "activating")
+		check(unit)
+		b.Fail(state + unit)
+		check(unit)
+		b.OK(state+unit, "inactive")
+	}
+	for _, path := range []string{"/var/lib/dpkg/lock", "/var/lib/dpkg/lock-frontend"} {
+		b.OK("lslocks ", "/run/other.lock\n"+path)
+		check("dpkg")
+	}
+	b.Fail("lslocks ")
+	check("dpkg")
+	b.OK("lslocks ", "")
+	b.Fail("journalctl ")
+	check("login")
+	b.OK("journalctl ", "")
+	b.AddFile("/home/agent/.codex/sessions/chat.jsonl", "", 0644)
+	b.Fail("(as agent) find ")
+	check("unavailable")
+}
+
+func TestIdleFailedPoweroff(t *testing.T) {
+	b := idleBox(t, "")
+	b.Fail(idleOff)
+	if err := Run(t.Context(), b.e, nil, night); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), b.e, nil, night.Add(2*time.Minute)); err == nil || len(records(t, b, logbook.KindPower)) != 0 {
+		t.Fatalf("failed shutdown reported as successful: %v", err)
 	}
 }

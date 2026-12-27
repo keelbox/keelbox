@@ -156,8 +156,10 @@ var commands = []cmdDoc{
 	{
 		name: "pool", args: "[GIB|off|idle BOX [MINUTES]|awake BOX]", group: "Set up",
 		summary: "show local VMs or set their shared memory budget",
-		about: []string{"A budget enables wake on attach. Stopped VMs cost no memory unless set to start at login.",
-			"Idle shutdown is separate and off by default. It ends running processes and keeps the disk."},
+		about: []string{"A budget enables wake on attach. Running VMs, pending starts and login VMs count.",
+			"Idle shutdown is separate and off by default. It ends running processes and keeps the disk.",
+			"Set 2 to 1440 minutes on a running VM. Even a short SSH login resets the interval.",
+			"pool off disables the budget and wake on attach. Idle settings stay in force."},
 		examples: []example{{"keelbox pool", ""}, {"keelbox pool 8", "allow 8 GiB in total"}, {"keelbox pool idle devbox 30", "shut down after 30 idle minutes"}, {"keelbox pool idle devbox", "show the last idle check"}, {"keelbox pool awake devbox", "disable idle shutdown"}},
 	},
 	{

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -174,7 +175,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if err := v.reservePort(r); err != nil {
 		return nil, err
 	}
-	if err := v.ensureLima(ctx); err != nil {
+	if err := v.EnsureLima(ctx); err != nil {
 		return nil, err
 	}
 	image, err := v.ensureImage(ctx)
@@ -227,7 +228,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 		return v.started(r)
 	}
 	if st.Running {
-		if err := v.waitOff(ctx, r); err != nil {
+		if err := v.WaitOff(ctx, r); err != nil {
 			return v.notOff(ctx, r, err)
 		}
 	}
@@ -236,9 +237,6 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return err
 		}
 	}
-	// The pinned Lima from the next start on; without a network, the one
-	// that is here will do.
-	_ = v.ensureLima(ctx)
 	if !portFree(r.Port) {
 		if err := v.reservePort(r); err != nil {
 			return err
@@ -327,7 +325,7 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 		_, err = v.lima(ctx, stopLimit, "stop", r.Instance())
 	}
 	if err == nil {
-		err = v.waitOff(ctx, r)
+		err = v.WaitOff(ctx, r)
 	}
 	if err != nil {
 		return v.notOff(ctx, r, err)
@@ -353,7 +351,8 @@ func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
 	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
 }
 
-func (v *VMs) waitOff(ctx context.Context, r *Record) error {
+// WaitOff waits for Lima to confirm shutdown without sending a stop.
+func (v *VMs) WaitOff(ctx context.Context, r *Record) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, stopLimit, fmt.Errorf("it still runs after %s", stopLimit))
 	defer cancel()
 	for {
@@ -522,4 +521,21 @@ func (r *Record) Listening(ctx context.Context) bool {
 		return false
 	}
 	return c.Close() == nil
+}
+
+// SSHReady checks for the SSH greeting. The forward can still accept TCP
+// connections after the guest has stopped sshd.
+func (r *Record) SSHReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", loopback(r.Port))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	deadline, _ := ctx.Deadline()
+	_ = c.SetReadDeadline(deadline)
+	var prefix [4]byte
+	_, err = io.ReadFull(c, prefix[:])
+	return err == nil && string(prefix[:]) == "SSH-"
 }
