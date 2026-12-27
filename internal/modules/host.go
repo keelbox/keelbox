@@ -312,8 +312,8 @@ func localeDefaultStep(loc string) engine.Step {
 
 const swapFstab = swapFile + " none swap sw 0 0"
 
-// swapStep creates /swapfile unless the machine already has swap of its own;
-// existing swap (a partition or the installer's /swap.img) is never replaced.
+// swapStep creates /swapfile only on a machine without swap.
+// In a container, swapon would affect the whole host if permitted.
 func swapStep(size int64) engine.Step {
 	state := func(ctx context.Context, e *engine.Env) (active []string, fstab bool) {
 		out, _ := system.Output(ctx, e.X, system.C("swapon", "--show=NAME", "--noheadings"))
@@ -329,6 +329,9 @@ func swapStep(size int64) engine.Step {
 	return engine.Step{
 		Name: "swap",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+			if system.Succeeds(ctx, e.X, containerProbe) {
+				return engine.Converged(), nil
+			}
 			active, fstab := state(ctx, e)
 			ours := contains(active, swapFile)
 			switch {
