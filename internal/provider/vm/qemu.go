@@ -79,9 +79,10 @@ func linuxProblem(ctx context.Context, arch string) string {
 		// never by restarting a service the owner may have stopped.
 		ready, stop := context.WithTimeout(ctx, time.Minute)
 		defer stop()
-		if waitForDNS(ready, resolver, time.Second) {
+		if waitForNetwork(ready, resolver, defaultRoute, time.Second) {
 			return ""
 		}
+		return "passt needs an IPv4 default route and DNS. Connect to the network and start the VM again"
 	} else if resolver() != "" {
 		return ""
 	}
@@ -96,8 +97,30 @@ func qemuHas(ctx context.Context, exe, option, feature string) bool {
 	return err == nil && slices.Contains(strings.Fields(string(out)), feature)
 }
 
-func waitForDNS(ctx context.Context, lookup func() string, interval time.Duration) bool {
-	for lookup() == "" {
+// A static nameserver may be present before passt has an interface to use.
+func defaultRoute() bool {
+	data, _ := os.ReadFile("/proc/net/route")
+	return hasDefaultRoute(string(data))
+}
+
+func hasDefaultRoute(routes string) bool {
+	for line := range strings.Lines(routes) {
+		// Linux columns: interface, destination, gateway, flags, refcount,
+		// use, metric, mask. Require an up, non-reject route to 0.0.0.0/0.
+		f := strings.Fields(line)
+		if len(f) < 8 || f[0] == "lo" || f[1] != "00000000" || f[7] != "00000000" {
+			continue
+		}
+		const up, reject = 0x1, 0x200
+		if flags, err := strconv.ParseUint(f[3], 16, 32); err == nil && flags&up != 0 && flags&reject == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func waitForNetwork(ctx context.Context, lookup func() string, routed func() bool, interval time.Duration) bool {
+	for lookup() == "" || !routed() {
 		select {
 		case <-ctx.Done():
 			return false

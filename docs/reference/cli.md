@@ -1223,19 +1223,20 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `boxes/<box>.yaml` | Config from `up`. |
 | `vm-memory-gib`, `vm-pool.lock` | VM budget and lock. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
+| `vm-ports.lock` | SSH port allocation. |
 | `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
-| `up-draft.json` | Answers until `up` writes the config. |
+| `up-draft.json` | Unfinished setup answers. |
 | `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
 | `boxes/<box>.cloud-config` | Cloud-config from `up`, deleted after its single-use host key is replaced. |
 | `boxes/<box>.run.json` | Apply with no recorded finish. |
 | `boxes/<box>.json` | Last working tailnet address. |
 | `boxes/<box>.parked.json` | Date, former address and snapshot. Cloud labels take precedence. |
-| `boxes/<box>.destroyed.json` | Deletion date, removed when the server is created again. |
+| `boxes/<box>.destroyed.json` | Deletion date, cleared on recreation. |
 | `boxes/<box>.requests.json` | Last known count of pending package requests. |
 | `boxes/<box>.applied.json` | Last apply version and date. |
 | `last-box` | Last box used. |
-| `ssh_config` | Aliases for inclusion in `~/.ssh/config`. |
-| `known_hosts` | Pinned host keys. |
+| `ssh_config` | Aliases for `~/.ssh/config`. |
+| `known_hosts`, `known_hosts.lock` | SSH pins and lock. |
 | `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
 The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). keelbox caches Ubuntu there. Login jobs use `~/Library/LaunchAgents/` on macOS and `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Disabling autostart unlinks the Linux service. Running VMs keep it for shutdown until `destroy`.

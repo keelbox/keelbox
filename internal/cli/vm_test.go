@@ -100,6 +100,30 @@ func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
 	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
 }
 
+func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	v := newVMRun(t.Context(), cfg, options{}, nil, io.Discard, io.Discard)
+	defer v.view.close()
+	cfg.Target.SSH.KnownHosts = "project/known_hosts"
+	if err := v.checkLoginPins(); err != nil {
+		t.Fatalf("manual start: %v", err)
+	}
+	cfg.Target.VM.Autostart = config.AutostartLogin
+	if err := v.ready(true); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
+		t.Fatalf("relative path: %v, downloads: %d", err, lima.Downloads)
+	}
+	for _, path := range []string{"", "~/project/known_hosts", filepath.Join(t.TempDir(), "known_hosts")} {
+		cfg.Target.SSH.KnownHosts = path
+		if err := v.checkLoginPins(); err != nil {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+}
+
 func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	isolate(t)
 	lima, _ := onMac(t)
@@ -112,6 +136,10 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	if err != nil || r == nil {
 		t.Fatalf("VM: %v, %v", r, err)
 	}
+	// Neither a stale service nor a successful login start is a choice
+	// at the interactive box prompt.
+	vmBox(t, "green")
+	noteBoxUsed("green")
 	// The service can outlive the config that enabled it.
 	calls := len(lima.Calls)
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
@@ -123,6 +151,9 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	path := register(t, s)
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", "kb-000000000000")
 	wantRun(t, 1, "different VM", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("stale login service selected %q", got)
+	}
 	if len(lima.Calls) != calls || r.Listening(t.Context()) {
 		t.Fatal("a stale login service started the VM")
 	}
@@ -144,6 +175,9 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir()) // no access to a real user manager
 	wantRun(t, 0, "blue runs", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("login start selected %q", got)
+	}
 }
 
 func TestVMLifecycle(t *testing.T) {

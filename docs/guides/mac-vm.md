@@ -40,7 +40,7 @@ keelbox start devbox
 
 `stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls` shows stopped VMs. `status` leaves them off. By default, so does `attach`.
 
-Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. macOS uses a login item.
+Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. Automatic starts leave your last box selection unchanged. macOS uses a login item. Linux needs an IPv4 default route and DNS.
 
 Linux needs systemd 250 or later. Your user manager starts the VM if its config still matches and requests login startup. With lingering this can be at boot. If DNS takes over a minute, run `keelbox start devbox` once connected.
 

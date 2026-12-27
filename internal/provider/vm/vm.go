@@ -26,6 +26,7 @@ import (
 	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 // VMs are the boxes' VMs on this computer. Dir holds a record per box
@@ -166,14 +167,11 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 	if n := len(v.instanceDir(r)) + len("/ssh.sock.") + 16; n > socketMax {
 		return nil, fmt.Errorf("the path %s is %d characters too long for the VM's sockets. Use a shorter home directory", v.instanceDir(r), n-socketMax)
 	}
-	if r.Port, err = v.freePort(); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(v.home(), 0o700); err != nil {
 		return nil, err
 	}
 	// The record first: from here on, whatever is left has an owner.
-	if err := v.save(r); err != nil {
+	if err := v.reservePort(r); err != nil {
 		return nil, err
 	}
 	if err := v.ensureLima(ctx); err != nil {
@@ -242,10 +240,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 	// that is here will do.
 	_ = v.ensureLima(ctx)
 	if !portFree(r.Port) {
-		if r.Port, err = v.freePort(); err != nil {
-			return err
-		}
-		if err := v.save(r); err != nil {
+		if err := v.reservePort(r); err != nil {
 			return err
 		}
 	}
@@ -479,22 +474,33 @@ func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
 // from (49152 and up).
 const lastPort = 48999
 
-// freePort returns a loopback port nothing listens on and no other box's
-// VM is set to use.
-func (v *VMs) freePort() (int, error) {
+// reservePort holds the registry lock from choosing the SSH port through
+// saving it. Other login jobs can then see the reservation before Lima binds.
+func (v *VMs) reservePort(r *Record) error {
+	lock, err := runlock.Own(filepath.Join(filepath.Dir(v.Dir), "vm-ports.lock"), 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("reserve a VM port: %w. Retry when the other VM has started", err)
+	}
+	defer lock.Unlock()
+	files, err := os.ReadDir(v.Dir)
+	if err != nil {
+		return err
+	}
 	taken := map[int]bool{}
-	files, _ := filepath.Glob(filepath.Join(v.Dir, "*.json"))
 	for _, f := range files {
-		if r, err := v.Load(strings.TrimSuffix(filepath.Base(f), ".json")); err == nil && r != nil {
-			taken[r.Port] = true
+		if box, ok := strings.CutSuffix(f.Name(), ".json"); ok {
+			if other, err := v.Load(box); err == nil && other != nil {
+				taken[other.Port] = true
+			}
 		}
 	}
 	for p := v.FirstPort; p <= lastPort; p++ {
 		if !taken[p] && portFree(p) {
-			return p, nil
+			r.Port = p
+			return v.save(r)
 		}
 	}
-	return 0, fmt.Errorf("no port between %d and %d is free on 127.0.0.1", v.FirstPort, lastPort)
+	return fmt.Errorf("no port between %d and %d is free on 127.0.0.1", v.FirstPort, lastPort)
 }
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }

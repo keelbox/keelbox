@@ -260,6 +260,15 @@ func (v *vmRun) create() int {
 // applyVM applies to a VM that was just made; tests replace it.
 var applyVM = applyBox
 
+// The systemd user manager starts in the user's home directory. A relative
+// known_hosts path could pin the same VM in two different files.
+func (v *vmRun) checkLoginPins() error {
+	if v.vms.OS == "linux" && v.cfg.Target.VM.Autostart == config.AutostartLogin && !filepath.IsAbs(knownHosts(v.cfg)) {
+		return fmt.Errorf("login startup needs a fixed SSH pin file for %s. Set target.ssh.known_hosts to an absolute path or ~/.config/keelbox/known_hosts", v.cfg.Box)
+	}
+	return nil
+}
+
 // ready has the box's VM up. With create it makes one, unless this computer
 // holds one for the box already.
 func (v *vmRun) ready(create bool) error {
@@ -277,12 +286,16 @@ func (v *vmRun) readyLocked(create bool) error {
 	switch {
 	case err != nil:
 		return err
-	case r == nil && create:
+	case r == nil && !create:
+		return noVMHere(v.cfg, v.ref)
+	}
+	if err := v.checkLoginPins(); err != nil {
+		return err
+	}
+	if r == nil {
 		if r, err = v.make(); err != nil {
 			return err
 		}
-	case r == nil:
-		return noVMHere(v.cfg, v.ref)
 	}
 	if instance := os.Getenv(vm.LoginInstanceEnv); instance != "" && v.vms.OS == "linux" {
 		if instance != r.Instance() {
@@ -546,6 +559,9 @@ func askSize(p *prompt.Prompter, host vm.Host, size vm.Size, disk int) (vm.Size,
 // resize changes the VM's CPUs, memory and disk. The VM is off meanwhile,
 // and after it as it was before.
 func (v *vmRun) resize() int {
+	if err := v.checkLoginPins(); err != nil {
+		return v.fail(err)
+	}
 	box := v.cfg.Box
 	r, err := v.here()
 	if err != nil {

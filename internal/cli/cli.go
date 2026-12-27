@@ -19,6 +19,7 @@ import (
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/reports"
 	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -497,7 +498,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		fail(stderr, err)
 		return 2
 	}
-	if boxRef(cfg, path) == cfg.Box && isRegistered(cfg.Box) {
+	loginStart := cmd == "start" && os.Getenv(vm.LoginInstanceEnv) != ""
+	if !loginStart && boxRef(cfg, path) == cfg.Box && isRegistered(cfg.Box) {
 		noteBoxUsed(cfg.Box) // offered first the next time a command names no box
 	}
 	provider := cfg.Target.Provider

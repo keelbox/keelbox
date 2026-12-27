@@ -44,13 +44,36 @@ func TestLoginWaitsForDNS(t *testing.T) {
 		}
 		return "192.0.2.1"
 	}
-	if !waitForDNS(t.Context(), lookup, time.Millisecond) || calls != 3 {
+	if !waitForNetwork(t.Context(), lookup, func() bool { return true }, time.Millisecond) || calls != 3 {
 		t.Fatal("did not wait for DNS")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if waitForDNS(ctx, func() string { return "" }, time.Hour) {
+	if waitForNetwork(ctx, lookup, func() bool { return false }, time.Hour) {
 		t.Fatal("waited past cancellation")
+	}
+}
+
+func TestLoginWaitsForRouteWithStaticDNS(t *testing.T) {
+	const notReady = `Iface Destination Gateway Flags RefCnt Use Metric Mask
+lo 00000000 00000000 0001 0 0 0 00000000
+eth0 00000000 00000000 0001 0 0 0 000000FF
+eth0 00000000 00000000 0000 0 0 0 00000000
+eth0 00000000 00000000 0201 0 0 0 00000000
+`
+	calls := 0
+	routed := func() bool {
+		calls++
+		routes := notReady
+		if calls >= 3 {
+			routes += "eth0 00000000 0100000A 0003 0 0 100 00000000\n"
+		}
+		return hasDefaultRoute(routes)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if !waitForNetwork(ctx, func() string { return "192.0.2.1" }, routed, time.Millisecond) || calls != 3 {
+		t.Fatalf("route checked %d times", calls)
 	}
 }
 

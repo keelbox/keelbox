@@ -38,7 +38,7 @@ Where the box runs and how keelbox reaches it.
 | `target.ssh.port` | int | `22` | 1 to 65535. |
 | `target.ssh.user` | string | `users.admin.name` | The account keelbox connects as. `--ssh-user` overrides it for one command. |
 | `target.ssh.identity_file` | path | none | The private key for ssh. Unset: your ssh agent and default keys. |
-| `target.ssh.known_hosts` | path | `~/.config/keelbox/known_hosts` | keelbox's own known_hosts, checked strictly. `~/.ssh/known_hosts` is not read. |
+| `target.ssh.known_hosts` | path | `~/.config/keelbox/known_hosts` | keelbox's own known_hosts, checked strictly. For Linux VM login startup, use an absolute path or one starting with `~/`. `~/.ssh/known_hosts` is not read. |
 | `target.ssh.tailnet_host` | string | none | Where to reach the box on the tailnet: `host` or `host:port`. Unset: the Tailscale IPv4 the box reports. Commands try it first, then the public address (the host reaches its own VM at the VM's port), and it inherits the public address's pinned host keys. Needs `access.tailscale`. |
 | `target.ssh.host_key` | string | none | `SHA256:` and 43 base64 characters, as `ssh-keygen -l` prints. keelbox pins only the offered key with this fingerprint. Unset: at a terminal keelbox pins a key your `known_hosts` or your tailnet vouches for, or shows the fingerprint and asks; without one it refuses. |
 | `target.hetzner.server_type` | string | none | Required for `hetzner`. A server type such as `cpx22`; the architecture follows it. Editing it does not change an existing server: [resize](../guides/resize-park-resume.md) does, and rewrites this value. |
@@ -68,7 +68,7 @@ Where the box runs and how keelbox reaches it.
 | `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
 | `target.vm.memory_gib` | int | `4` | At least 4. The host keeps 4 GB. |
 | `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
-| `target.vm.autostart` | string | `off` | `login` starts the VM at macOS login or when the Linux systemd user manager starts. `keelbox start` puts a change in force. |
+| `target.vm.autostart` | string | `off` | `login` starts the VM at macOS login or when the Linux systemd user manager starts. `keelbox start` puts a change in force. On Linux it also refreshes the service to use the stable Homebrew link when it points to this installation. |
 
 With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` defaults to `lan`, and `auto` and `closed` are errors: the host reaches its VM from a private address.
 
