@@ -153,19 +153,19 @@ It refuses an older version without `--allow-downgrade`, since older releases ca
 
 ## The binary uploaded to the box
 
-For every target but `local`, keelbox uploads a Linux binary of its own version to the box, taking the first of:
+For every target except `local`, keelbox uploads the first matching Linux binary in this order.
 
-1. `--binary PATH`;
-2. itself, when it is Linux on the box's architecture;
-3. `keelbox-linux-<arch>` beside itself, from the same clean commit for the target CPU (development builds take any);
-4. the cache, `<user cache dir>/keelbox/X.Y.Z/keelbox-linux-<arch>`;
-5. a download of exactly this version from an allowed release host, then cached.
+1. `--binary PATH` where supported.
+2. Itself, when built for Linux and the box's CPU.
+3. `keelbox-linux-<arch>` beside itself, from the same clean commit for the target CPU. A release skips other builds with a note. Development builds take any file.
+4. The cache, `<user cache dir>/keelbox/X.Y.Z/keelbox-linux-<arch>`.
+5. A download of this version from an allowed release host, then cached.
 
 A download is accepted only if `SHA256SUMS` carries a release key signature and the binary matches both `SHA256SUMS` and the index's `checksums`. The user cache directory is `~/Library/Caches` on macOS, and `$XDG_CACHE_HOME` or `~/.cache` on Linux.
 
 [Fetch and check](#verifying-a-download-by-hand) candidates manually.
 
-A development build, whose `version` shows a git description or `dev`, never downloads: pass `--binary`. The box always runs the keelbox version that applied it, so the manifest `plan` showed is the one `apply` uses.
+A development build (`version` shows a git description or `dev`) never downloads. Run `make build` and put `dist/keelbox-linux-<arch>` beside `keelbox`. The box runs the keelbox version that applied it, so `apply` uses the manifest `plan` showed.
 
 ## Release manifest
 
