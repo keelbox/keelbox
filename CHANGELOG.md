@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/keelbox/keelbox/compare/v0.6.0-rc.1...v0.6.0) (2026-12-27)
+
+
+### Bug Fixes
+
+* **cli:** select the matching Linux binary and refresh pending sign-ins ([#65](https://github.com/keelbox/keelbox/issues/65)) ([18fb7e4](https://github.com/keelbox/keelbox/commit/18fb7e4a48b6f81474474f2220e52e0b7b38d07c))
+* **manifest:** refresh pinned versions ([#66](https://github.com/keelbox/keelbox/issues/66)) ([3bd5418](https://github.com/keelbox/keelbox/commit/3bd54187a119c83121f0d403db5deea0e4c1dbb3))
+* **modules:** keep the agent's limits and primer true after a live resize ([#72](https://github.com/keelbox/keelbox/issues/72)) ([28da6d9](https://github.com/keelbox/keelbox/commit/28da6d9016ac2baddfbe3bfb40077f3c7b975227))
+* **modules:** leave swap to the host in a container ([#73](https://github.com/keelbox/keelbox/issues/73)) ([41e7b96](https://github.com/keelbox/keelbox/commit/41e7b96624c5484fefc80aecd1af54a327eed302))
+* **provider:** leave room for ssh's temporary socket name ([#70](https://github.com/keelbox/keelbox/issues/70)) ([da34396](https://github.com/keelbox/keelbox/commit/da34396066ab7716438fdc746bc0a00462b2401c))
+* **provider:** say when a Linux binary beside keelbox was skipped ([#74](https://github.com/keelbox/keelbox/issues/74)) ([24435d8](https://github.com/keelbox/keelbox/commit/24435d881accdbd6b8d048fa8ec9ed38350edba7))
+
 ## [0.6.0-rc.1](https://github.com/keelbox/keelbox/compare/v0.5.1...v0.6.0-rc.1) (2026-12-25)
 
 ### Features
