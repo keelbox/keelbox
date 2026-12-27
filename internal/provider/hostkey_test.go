@@ -61,6 +61,44 @@ func TestPinReplacesEntriesAndIsKnown(t *testing.T) {
 	}
 }
 
+func TestConcurrentRepin(t *testing.T) {
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	old, _ := genKey(t)
+	pub, _ := genKey(t)
+	keys := ParseHostKeys(pub)
+	start := make(chan struct{})
+	done := make(chan error)
+	names := []string{"kb-blue", "kb-green", "kb-red", "kb-gold"}
+	for _, name := range names {
+		s := &SSH{HostKeyAlias: name, KnownHosts: kh}
+		if err := s.Pin(ParseHostKeys(old)); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			<-start
+			done <- s.Pin(keys)
+		}()
+	}
+	close(start)
+	for range names {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	data, err := os.ReadFile(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if !strings.Contains(string(data), name+" "+keys[0].Type+" "+keys[0].Blob+"\n") {
+			t.Errorf("missing replacement for %s", name)
+		}
+	}
+	if strings.Count(string(data), "\n") != len(names) {
+		t.Errorf("unexpected number of pins: %s", data)
+	}
+}
+
 func TestChooseNeverTrustsSilently(t *testing.T) {
 	pub, fp := genKey(t)
 	offered := ParseHostKeys(pub)

@@ -112,6 +112,10 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	if err != nil || r == nil {
 		t.Fatalf("VM: %v, %v", r, err)
 	}
+	// Neither a stale service nor a successful login start is a choice
+	// at the interactive box prompt.
+	vmBox(t, "green")
+	noteBoxUsed("green")
 	// The service can outlive the config that enabled it.
 	calls := len(lima.Calls)
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
@@ -123,6 +127,9 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	path := register(t, s)
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", "kb-000000000000")
 	wantRun(t, 1, "different VM", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("stale login service selected %q", got)
+	}
 	if len(lima.Calls) != calls || r.Listening(t.Context()) {
 		t.Fatal("a stale login service started the VM")
 	}
@@ -144,6 +151,9 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir()) // no access to a real user manager
 	wantRun(t, 0, "blue runs", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("login start selected %q", got)
+	}
 }
 
 func TestVMLifecycle(t *testing.T) {

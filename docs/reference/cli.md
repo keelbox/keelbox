@@ -1211,8 +1211,8 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `boxes/<box>.requests.json` | Last known count of pending package requests. |
 | `boxes/<box>.applied.json` | Last apply version and date. |
 | `last-box` | Last box used. |
-| `ssh_config` | Aliases for inclusion in `~/.ssh/config`. |
-| `known_hosts` | Pinned host keys. |
+| `ssh_config` | Aliases for `~/.ssh/config`. |
+| `known_hosts`, `known_hosts.lock` | SSH pins and lock. |
 | `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
 The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Ubuntu image is cached there too. Login jobs live in `~/Library/LaunchAgents/` on macOS and `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Turning automatic startup off removes the Linux service link. A running VM keeps the service file for shutdown until `destroy`.

@@ -277,13 +277,6 @@ func (s *SSH) WaitReachable(ctx context.Context, timeout time.Duration) error {
 	return fmt.Errorf("%s not reachable over SSH after %s: %w (check the address and that your key logs in: ssh %s true)", s.Host, timeout, last, s.dest())
 }
 
-// ForgetHost removes a host's pinned keys, for an address being reused by a
-// new server.
-func ForgetHost(knownHosts, host string) {
-	_ = exec.Command("ssh-keygen", "-R", host, "-f", knownHosts).Run()
-	_ = os.Remove(knownHosts + ".old")
-}
-
 func dpkgArch(uname string) (string, error) {
 	switch strings.TrimSpace(uname) {
 	case "x86_64":
