@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,42 @@ func SetVMIdle(id, minutes string) error {
 	return x.WriteFile(idlePath, []byte(data), 0600, "root", "root")
 }
 
+// VMIdleStatus shows the last completed check. Querying live activity over
+// SSH would always count the query itself as an active login.
+func VMIdleStatus(x system.Executor, id string) (string, error) {
+	mark, err := x.ReadFile(vmMark)
+	if err != nil || len(id) != 12 || strings.TrimSpace(string(mark)) != id {
+		return "", errors.New("VM identity does not match")
+	}
+	if _, err := x.ReadFile(idlePath); errors.Is(err, os.ErrNotExist) {
+		return "Idle shutdown is off.", nil
+	} else if err != nil {
+		return "", err
+	}
+	policy := idlePolicy(x)
+	f := strings.Fields(policy)
+	if len(f) != 3 {
+		return "", errors.New("invalid idle setting")
+	}
+	n, err := strconv.Atoi(f[1])
+	if err != nil || !ValidIdleMinutes(n) {
+		return "", errors.New("invalid idle interval")
+	}
+	prefix := fmt.Sprintf("Idle shutdown after %d minutes. ", n)
+	st, _ := ReadState(x)
+	last := st.Idle
+	if last == nil || last.Policy != policy || last.Boot != bootID(x) {
+		return prefix + "Waiting for the first watch check.", nil
+	}
+	result := last.Busy
+	if result == "" {
+		result = fmt.Sprintf("quiet for %d minutes", int(last.Last.Sub(last.Since).Minutes()))
+	}
+	return prefix + "Last check at " + last.Last.UTC().Format("15:04:05 UTC") + ", " + result + ".", nil
+}
+
 type idleSample struct {
+	Busy   string    `json:"busy,omitempty"`
 	Policy string    `json:"policy"`
 	Boot   string    `json:"boot"`
 	Since  time.Time `json:"since"`
@@ -56,15 +92,19 @@ type idleSample struct {
 
 // Count only consecutive observations on the same boot. A missed run,
 // suspend, clock change or new setting must not count as evidence of idle.
-func (s *State) idleDue(policy, boot string, now time.Time, quiet bool) bool {
+func (s *State) idleDue(policy, boot string, now time.Time, busy string) bool {
 	fields := strings.Fields(policy)
-	if !quiet || len(fields) != 3 || boot == "" {
+	if len(fields) != 3 || boot == "" {
 		s.Idle = nil
 		return false
 	}
 	n, err := strconv.Atoi(fields[1])
 	if err != nil || !ValidIdleMinutes(n) {
 		s.Idle = nil
+		return false
+	}
+	if busy != "" {
+		s.Idle = &idleSample{Policy: policy, Boot: boot, Last: now, Busy: busy}
 		return false
 	}
 	prev := s.Idle
@@ -92,17 +132,17 @@ func idlePolicy(x system.Executor) string {
 // Sleeping processes can be waiting on a model or a network request.
 // Only accept the normal shell, session and user manager processes.
 // An unknown process or failed observation keeps the VM running.
-func idleVM(ctx context.Context, e *engine.Env, obs Observed, usage *snapshot.AgentUsage, now time.Time) bool {
+func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapshot.AgentUsage, since, now time.Time) string {
 	if usage == nil || usage.CPUs < 1 || obs.TmuxUnsure || (e.Cfg.Tmux() && !obs.TmuxUp) {
-		return false
+		return "activity data unavailable"
 	}
-	if Busy(ctx, e, usage.CPUPercent, now) != "" {
-		return false
+	if reason := agentActivity(ctx, e, usage.CPUPercent, now); reason != "" {
+		return reason
 	}
 	if e.Cfg.BackupEnabled() {
 		state, err := bounded(ctx, e.X, system.C("systemctl", "show", "-p", "ActiveState", "--value", backup.Unit))
 		if err != nil || state != "inactive" {
-			return false
+			return "backup active or unavailable"
 		}
 	}
 	// Even a quiet container may be serving a project. Query each daemon
@@ -113,8 +153,12 @@ func idleVM(ctx context.Context, e *engine.Env, obs Observed, usage *snapshot.Ag
 			system.C("docker", "--host", "unix:///var/run/docker.sock", "ps", "-q"),
 			system.As(e.AgentUser().Name, "docker", "--host", socket, "ps", "-q"),
 		} {
-			if out, err := bounded(ctx, e.X, docker); err != nil || out != "" {
-				return false
+			out, err := bounded(ctx, e.X, docker)
+			if err != nil {
+				return "Docker status unavailable"
+			}
+			if out != "" {
+				return "a container is running"
 			}
 		}
 	}
@@ -122,27 +166,27 @@ func idleVM(ctx context.Context, e *engine.Env, obs Observed, usage *snapshot.Ag
 	if obs.TmuxUp {
 		out, err := bounded(ctx, e.X, system.As(e.AgentUser().Name, "tmux", "list-clients"))
 		if err != nil || out != "" {
-			return false
+			return "tmux attached or unavailable"
 		}
 		out, err = bounded(ctx, e.X, system.As(e.AgentUser().Name, "tmux", "list-panes", "-a", "-F", "#{pane_pid} #{window_activity}"))
 		if err != nil || out == "" {
-			return false
+			return "tmux panes unavailable"
 		}
 		for line := range strings.Lines(out) {
 			fields := strings.Fields(line)
 			if len(fields) != 2 {
-				return false
+				return "unknown pane activity"
 			}
 			active, err := strconv.ParseInt(fields[1], 10, 64)
-			if err != nil || active <= 0 || now.Sub(time.Unix(active, 0)) < recently {
-				return false
+			if err != nil || active <= 0 || active > now.Unix() || active >= since.Unix() {
+				return "recent tmux output"
 			}
 			panes[fields[0]] = true
 		}
 	}
 	sessions, err := bounded(ctx, e.X, system.C("loginctl", "list-sessions", "--no-legend"))
 	if err != nil {
-		return false
+		return "login information unavailable"
 	}
 	for line := range strings.Lines(sessions) {
 		fields := strings.Fields(line)
@@ -151,31 +195,47 @@ func idleVM(ctx context.Context, e *engine.Env, obs Observed, usage *snapshot.Ag
 		}
 		class, err := bounded(ctx, e.X, system.C("loginctl", "show-session", fields[0], "-p", "Class", "--value"))
 		if err != nil || class != "manager" && class != "background" {
-			return false
+			return "a login is open or its state is unknown"
 		}
 	}
 	procs, err := bounded(ctx, e.X, system.C("ps", "-u", e.Cfg.Users.Admin.Name+","+e.AgentUser().Name, "-o", "pid=,comm="))
 	if err != nil || procs == "" {
-		return false
+		return "process list unavailable"
 	}
 	for line := range strings.Lines(procs) {
 		pid, name, ok := strings.Cut(strings.TrimSpace(line), " ")
 		if !ok {
-			return false
+			return "unknown process"
 		}
 		switch strings.TrimSpace(name) {
 		case "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "tmux: server":
 		case "bash", "zsh", "fish", "sh":
 			if !panes[pid] {
-				return false
+				return "a shell is working outside a tmux prompt"
 			}
-		case "rootlesskit", "slirp4netns", "dockerd", "containerd", "rootlesskit-dock":
+		case "exe":
+			// RootlessKit re-execs itself through /proc/self/exe.
+			// The name alone could be any user program.
+			n, err := strconv.Atoi(pid)
+			if err != nil || n <= 0 || !e.Cfg.Docker() {
+				return "an unknown process is running"
+			}
+			exe, err := bounded(ctx, e.X, system.C("readlink", fmt.Sprintf("/proc/%d/exe", n)))
+			if err != nil || exe != "/usr/bin/rootlesskit" {
+				return "an unknown process is running"
+			}
+		case "rootlesskit", "slirp4netns", "dockerd", "containerd":
 			if !e.Cfg.Docker() {
-				return false
+				return "a container service is running"
 			}
+		case "claude", "codex":
+			return "an agent is running"
 		default:
-			return false
+			return "a user process is running"
 		}
 	}
-	return ctx.Err() == nil
+	if ctx.Err() != nil {
+		return "activity check interrupted"
+	}
+	return ""
 }

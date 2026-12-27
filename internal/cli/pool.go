@@ -13,6 +13,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/watch"
@@ -182,7 +183,7 @@ func setIdle(ctx context.Context, args []string, out io.Writer) error {
 			return usage
 		}
 		minutes = n
-	case args[0] == "awake" && len(args) == 2:
+	case len(args) == 2 && (args[0] == "awake" || args[0] == "idle"):
 	default:
 		return usage
 	}
@@ -210,13 +211,20 @@ func setIdle(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	s := sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard)
-	if _, err := s.Output(ctx, fmt.Sprintf("sudo -n /usr/local/bin/keelbox __vm-idle %s %d", r.ID, minutes)); err != nil {
+	action := strconv.Itoa(minutes)
+	if args[0] == "idle" && len(args) == 2 {
+		action = "status"
+	}
+	result, err := s.Output(ctx, fmt.Sprintf("sudo -n /usr/local/bin/keelbox __vm-idle %s %s", r.ID, action))
+	if err != nil {
 		return fmt.Errorf("idle setting failed: %w. Use a VM created and set up with this build", err)
 	}
-	if minutes == 0 {
+	if action == "status" {
+		fmt.Fprintln(out, plain.Line(result))
+	} else if minutes == 0 {
 		fmt.Fprintf(out, "%s stays awake.\n", box)
 	} else {
-		fmt.Fprintf(out, "%s shuts down after %d idle minutes. To disable: keelbox pool awake %s\n", box, minutes, box)
+		fmt.Fprintf(out, "%s shuts down after %d idle minutes, checked every two minutes. Check: keelbox pool idle %s. Disable: keelbox pool awake %s\n", box, minutes, box, box)
 	}
 	return nil
 }

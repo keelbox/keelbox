@@ -21,7 +21,7 @@ Set up:
   init [path]               write a commented config to edit by hand
   create [box]              create the box's cloud server or its VM on this computer, then apply
   resize [box]              change the size of the box's cloud server or VM
-  pool [GIB|off|idle BOX MINUTES|awake BOX]
+  pool [GIB|off|idle BOX [MINUTES]|awake BOX]
       show local VMs or set their shared memory budget
   start [box]               start the box's VM on this computer
   stop [box]                shut the box's VM on this computer down; its disk is kept
@@ -471,7 +471,8 @@ What each cloud does, costs and takes: [resize](../guides/resize-park-resume.md#
 
 <!-- keelbox pool --help: begin -->
 ```text
-keelbox pool [GIB|off|idle BOX MINUTES|awake BOX]: show local VMs or set their shared memory budget.
+keelbox pool [GIB|off|idle BOX [MINUTES]|awake BOX]: show local VMs or set their shared memory
+budget.
 A budget enables wake on attach. Stopped VMs cost no memory unless set to start at login.
 Idle shutdown is separate and off by default. It ends running processes and keeps the disk.
 
@@ -479,6 +480,7 @@ Examples:
   keelbox pool
   keelbox pool 8               allow 8 GiB in total
   keelbox pool idle devbox 30  shut down after 30 idle minutes
+  keelbox pool idle devbox     show the last idle check
   keelbox pool awake devbox    disable idle shutdown
 ```
 <!-- keelbox pool --help: end -->

@@ -234,6 +234,7 @@ func testHostVM(t *testing.T, base string) {
 		return h.run(0, "ssh", "kb-one", "--admin", "--", "sudo", "sh", "-c", script)
 	}
 	agent(1, "sudo -n true")
+	vmPoolChecks(t, h, agent, admin)
 	agent(0, "mkdir -p projects/demo && cd projects/demo && git init -q && echo kept > file && docker run --rm hello-world")
 
 	// Nothing of the host is inside, and nothing inside is on the host but

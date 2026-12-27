@@ -124,6 +124,19 @@ func run(t *testing.T, bin string, args ...string) (string, error) {
 	return kb(t, args...)
 }
 
+// vmPoolChecks exercises the guest watch with a real rootless container.
+// Use a long interval so a failed check cannot power off the test VM.
+func vmPoolChecks(t *testing.T, h vmHome, agent func(int, string) string, admin func(string) string) {
+	t.Helper()
+	want(t, h.run(0, "pool", "idle", "kb-one"), "Idle shutdown is off")
+	h.run(0, "pool", "idle", "kb-one", "60")
+	defer h.run(0, "pool", "awake", "kb-one")
+	agent(0, "docker run -d --rm --name kb-pool-check busybox sleep 600")
+	defer agent(0, "docker stop -t 1 kb-pool-check")
+	admin("systemctl start keelbox-watch.service")
+	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
+}
+
 // vmSSHChecks checks the admin's authorised keys and Lima's idle
 // connection after the guest has rebooted and been stopped and started.
 func vmSSHChecks(t *testing.T, admin func(string) string, gateway string) {

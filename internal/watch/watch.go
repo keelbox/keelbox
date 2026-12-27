@@ -118,7 +118,19 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 		}
 	}
 	policy := idlePolicy(e.X)
-	stop := st.idleDue(policy, bootID(e.X), now, policy != "" && reboot == "" && idleVM(ctx, e, obs, s.AgentUsage, now))
+	stop := false
+	if policy == "" || reboot != "" {
+		st.Idle = nil
+	} else {
+		// A detached tmux pane's last output starts a new quiet interval.
+		// The five-minute lookback for nightly reboots does not apply here.
+		since := now
+		boot := bootID(e.X)
+		if st.Idle != nil && st.Idle.Boot == boot && st.Idle.Policy == policy && st.Idle.Busy == "" {
+			since = st.Idle.Last
+		}
+		stop = st.idleDue(policy, boot, now, vmActivity(ctx, e, obs, s.AgentUsage, since, now))
+	}
 	if err := writeState(e.X, st); err != nil {
 		return err
 	}
@@ -129,7 +141,7 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 	if reboot != "" {
 		return Restart(ctx, e, reboot, now)
 	}
-	if stop && err == nil && idlePolicy(e.X) == policy && idleVM(ctx, e, obs, s.AgentUsage, now) {
+	if stop && err == nil && idlePolicy(e.X) == policy && vmActivity(ctx, e, obs, s.AgentUsage, now, now) == "" {
 		_, err = e.X.Run(ctx, system.C("systemctl", "--no-block", "poweroff"))
 	}
 	return err

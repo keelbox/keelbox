@@ -84,12 +84,13 @@ This deletes the VM and disk after checking for work only on the box. Removing t
 keelbox pool 8
 keelbox pool
 keelbox pool idle devbox 30
+keelbox pool idle devbox
 keelbox pool awake devbox
 keelbox pool off
 ```
 
-With a budget, `attach` starts a stopped VM. Here two 4 GiB VMs fit. The host shares CPU time. Count all your running VMs here, even forgotten ones, plus those set to start at login. Leave room for overhead.
+With a budget, `attach` starts a stopped VM. Here two 4 GiB VMs fit. The host shares CPUs. Running VMs, even forgotten ones, and login VMs count. Leave room for overhead.
 
-Set idle shutdown separately on a running VM (2 to 1440 minutes). Every two minutes the watch checks logins, tmux, agents, backups and processes. Activity or missed checks restart the count. Services may keep a VM awake.
+On a running VM, set 2 to 1440 idle minutes. Omit minutes to see the last check. The timer starts at the first quiet check. Checks run every two minutes. Activity or missed checks reset it. Open agents and containers keep the VM awake.
 
 Idle checks can miss work. Use `pool awake` before unattended jobs. Settings survive restarts. `pool off` disables only the budget and wake on attach.

@@ -96,6 +96,19 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 			}
 		}
 	}
+	if why := agentActivity(ctx, e, cpu, now); why != "" {
+		return why
+	}
+	if e.Cfg.BackupEnabled() {
+		if out, _ := bounded(ctx, e.X, system.C("systemctl", "is-active", backup.Unit)); strings.HasPrefix(strings.TrimSpace(out), "activ") {
+			return "a backup is running"
+		}
+	}
+	return ""
+}
+
+func agentActivity(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string {
+	agent := e.AgentUser()
 	if agent.Home != "" {
 		// Claude Code and Codex write each conversation as they go.
 		out, _ := bounded(ctx, e.X, system.As(agent.Name, "find", agent.Home+"/.claude/projects", agent.Home+"/.codex/sessions",
@@ -109,11 +122,6 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 	}
 	if cpu > busyCPU {
 		return fmt.Sprintf("the agent's processes used %.0f%% of the CPUs", cpu)
-	}
-	if e.Cfg.BackupEnabled() {
-		if out, _ := bounded(ctx, e.X, system.C("systemctl", "is-active", backup.Unit)); strings.HasPrefix(strings.TrimSpace(out), "activ") {
-			return "a backup is running"
-		}
 	}
 	return ""
 }
