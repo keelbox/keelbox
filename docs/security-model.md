@@ -164,7 +164,9 @@ The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, 
 
 Docker, Tailscale and GitHub CLI come from apt repositories whose signing keys are pinned by fingerprint in the release manifest. mise, Caddy and restic are checked against checksums in the manifest, taken from Caddy's Sigstore-signed checksums, restic's GPG-signed `SHA256SUMS` and mise's GPG-signed `SHASUMS256.asc`. Node and pnpm are pinned by version and come through mise, which checks Node's signed `SHASUMS256` and pnpm's GitHub attestations. Claude Code and Codex come from their vendors' installers over HTTPS, checked only against checksums from the same vendor host; keelbox does not pin them.
 
-keelbox's own binaries are used only when `SHA256SUMS` carries the release key's signature, the binary matches it, and the channel index lists the same checksum. They come only from keelbox's GitHub release hosts, whatever the index says. `KEELBOX_INDEX_URL` can name an HTTPS mirror of the index, but not another release host or key. Checked by unit tests and the installer's test. [Installing and updating keelbox](reference/release.md#installing-and-updating-keelbox) lists each check.
+The installer and CLI accept automatic downloads of keelbox only when `SHA256SUMS` carries the release key's signature, the binary matches it, and the channel index lists the same checksum. They come only from keelbox's GitHub release hosts, whatever the index says. `KEELBOX_INDEX_URL` can name an HTTPS mirror of the index, but not another release host or key. Checked by unit tests and the installer's test. [Installing and updating keelbox](reference/release.md#installing-and-updating-keelbox) lists each check.
+
+You choose which local files to trust. A release checks the command, platform and clean Git revision of a Linux binary beside it for compatibility. Those checks do not identify the publisher. A development build or an explicit `--binary` skips them. [Verify a download by hand](reference/release.md#verifying-a-download-by-hand) before using it.
 
 ### Silent downgrades
 

@@ -79,9 +79,11 @@ func TestUpdateAppliesWhenThereIsNothingNewer(t *testing.T) {
 		t.Errorf("current: code %d, replaced %v, ran %v, applied %d: %q", code, w.replaced, w.ran, w.applied, out)
 	}
 	// An older release on the channel is not installed without the flag.
-	w.latest = "v0.1.0"
-	if code, _, _ := w.run(t, options{}, "acme"); code != 0 || w.replaced || w.applied != 2 {
-		t.Errorf("older on the channel: code %d, replaced %v, applied %d", code, w.replaced, w.applied)
+	// This keelbox, such as a release candidate, is then not the current one.
+	w.have, w.latest = "v0.2.0-rc.1", "v0.1.2"
+	if code, out, _ := w.run(t, options{}, "acme"); code != 0 || w.replaced || w.applied != 2 ||
+		out != "This keelbox is v0.2.0-rc.1, newer than the current release, v0.1.2. Applying it to acme.\n" {
+		t.Errorf("older on the channel: code %d, replaced %v, applied %d: %q", code, w.replaced, w.applied, out)
 	}
 	w.have, w.latestErr = "dev", errors.New("the channel must not be read for a development build")
 	code, _, errOut := w.run(t, options{}, "acme")

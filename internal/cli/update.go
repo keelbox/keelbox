@@ -67,7 +67,11 @@ func cmdUpdate(ctx context.Context, cfg *config.Config, o options, path string, 
 		return 1
 	}
 	if latest == have || release.CompareVersions(latest, have) < 0 && !o.allowDowngrade {
-		fmt.Fprintf(stdout, "This keelbox is %s, the current release. Applying it to %s.\n", have, cfg.Box)
+		is := "the current release"
+		if latest != have { // a release candidate
+			is = "newer than the current release, " + latest
+		}
+		fmt.Fprintf(stdout, "This keelbox is %s, %s. Applying it to %s.\n", have, is, cfg.Box)
 		return apply()
 	}
 	exe, err := selfExe()
