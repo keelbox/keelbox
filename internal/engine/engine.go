@@ -101,9 +101,8 @@ func forOwner(s Step, owner string) Step {
 	return s
 }
 
-// DeferredError is returned by a step's Apply when the step must not run in
-// this session (for example, locking the account keelbox is running as).
-// The step stays pending and is reported; the run carries on.
+// DeferredError leaves a step pending and lets the run carry on. A deferral
+// on re-check still records the change the step has already made.
 type DeferredError struct{ Reason string }
 
 func (d *DeferredError) Error() string { return "deferred: " + d.Reason }
@@ -230,7 +229,10 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 				res.Failed = append(res.Failed, Change{Module: m.Name(), Step: s.Name, Detail: "skipped: " + s.User + "'s step " + first + " failed"})
 				continue
 			}
-			change, err := applyStep(run, e, m.Name(), s)
+			change, err := ApplyStep(run, e, m.Name(), s)
+			if change != nil {
+				res.Changes = append(res.Changes, *change)
+			}
 			var d *DeferredError
 			switch {
 			case errors.As(err, &d):
@@ -246,8 +248,6 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 			case err != nil:
 				res.Duration = time.Since(start)
 				return res, err
-			case change != nil:
-				res.Changes = append(res.Changes, *change)
 			}
 		}
 	}
@@ -255,8 +255,9 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 	return res, nil
 }
 
-// applyStep converges one step and returns the change made, if any.
-func applyStep(ctx context.Context, e *Env, module string, s Step) (*Change, error) {
+// ApplyStep converges one step and returns the change made, if any.
+// The watch run passes its own deadline for the few steps it runs.
+func ApplyStep(ctx context.Context, e *Env, module string, s Step) (*Change, error) {
 	st, err := s.Check(ctx, e)
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: check: %w", module, s.Name, err)
@@ -273,14 +274,19 @@ func applyStep(ctx context.Context, e *Env, module string, s Step) (*Change, err
 		}
 		return nil, fmt.Errorf("%s/%s: %w", module, s.Name, err)
 	}
+	change := &Change{Module: module, Step: s.Name, Detail: plain.Text(st.Detail)}
 	after, err := s.Check(ctx, e)
 	if err != nil {
+		var d *DeferredError
+		if errors.As(err, &d) {
+			return change, err
+		}
 		return nil, fmt.Errorf("%s/%s: re-check: %w", module, s.Name, err)
 	}
 	if !after.OK {
 		return nil, fmt.Errorf("%s/%s: still not converged after apply: %s", module, s.Name, after.Detail)
 	}
-	return &Change{Module: module, Step: s.Name, Detail: plain.Text(st.Detail)}, nil
+	return change, nil
 }
 
 // Doctor runs every enabled module's verify checks, and reports drift

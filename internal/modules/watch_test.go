@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
@@ -116,5 +117,11 @@ func TestConversationsUnit(t *testing.T) {
 	}
 	if got := s.content(unitDir + "user@.service.d/50-keelbox-conversations.conf"); !strings.Contains(got, "[Unit]\nBefore="+ConversationsUnit+"\n") {
 		t.Errorf("user managers not ordered before the unit:\n%s", got)
+	}
+}
+
+func TestZeroHeartbeatIsNotStale(t *testing.T) {
+	if _, stale := lastWatchRun(time.Time{}); stale {
+		t.Error("the first watch run is still due")
 	}
 }

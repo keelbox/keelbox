@@ -251,7 +251,7 @@ func TestWatchdogTmuxBudget(t *testing.T) {
 func TestWatchdogOff(t *testing.T) {
 	b := newBox(t, "sessions:\n  watchdog: false\n")
 	b.tmux = false
-	if err := Run(context.Background(), b.e, nil, t0); err != nil {
+	if err := Run(context.Background(), b.e, nil, t0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if a := b.acted(); len(a) != 0 {
@@ -370,7 +370,7 @@ func TestStatusRows(t *testing.T) {
 		t.Errorf("off: %v", rows)
 	}
 	b.tmux = false
-	var st State
+	st := State{Heartbeat: t0}
 	b.watch(t, &st, t0)
 	if err := writeState(b, st); err != nil {
 		t.Fatal(err)
@@ -406,7 +406,7 @@ func TestWatchRunSavesSessionsEvery15Minutes(t *testing.T) {
 		return n
 	}
 	for i := 0; i <= 8; i++ {
-		if err := Run(context.Background(), b.e, nil, t0.Add(time.Duration(i)*2*time.Minute)); err != nil {
+		if err := Run(context.Background(), b.e, nil, t0.Add(time.Duration(i)*2*time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -418,7 +418,7 @@ func TestWatchRunSavesSessionsEvery15Minutes(t *testing.T) {
 	e, _ := env(t, "sessions:\n  recovery: false\n")
 	e.X = b.Fake
 	before := saves()
-	if err := Run(context.Background(), e, nil, t0.Add(time.Hour)); err != nil {
+	if err := Run(context.Background(), e, nil, t0.Add(time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
 	if saves() != before {

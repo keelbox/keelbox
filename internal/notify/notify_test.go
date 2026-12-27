@@ -237,6 +237,19 @@ func TestQuietHours(t *testing.T) {
 	}
 }
 
+func TestResizeNotification(t *testing.T) {
+	const detail = "The box changed from 4 CPUs and 4.0 GB RAM to 2 CPUs and 2.0 GB RAM. The agent's memory ceiling is 1.8 GB."
+	ev := rootEvent("box-resized", map[string]string{"detail": detail})
+	ch := Channel{cfg: &config.Config{}}
+	if !ch.wants(ev) || Render(ev).Text != detail {
+		t.Errorf("resize notification: %+v", Render(ev))
+	}
+	ch.cfg.Notify.Mute = []string{"box-resized"}
+	if ch.wants(ev) {
+		t.Fatal("muted resize notification")
+	}
+}
+
 func TestRenderLabelsTheAgent(t *testing.T) {
 	m := Render(agentEvent("agent-done", map[string]string{"text": "ignored unless agent_text"}))
 	if m.Title != "acme · claude-code" || !strings.HasPrefix(m.Text, "done in shop-api") {
