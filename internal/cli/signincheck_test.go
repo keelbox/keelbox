@@ -10,8 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Sign-in checks run a vendor's status command over ssh and use its exit
@@ -219,5 +223,295 @@ func TestSignInChecksThatCouldNotRunAfterASignIn(t *testing.T) {
 	if remoteControlLogin(ctx, cfg, sh, nil, signInView{}, &buf, &buf) || strings.Contains(buf.String(), "waits for the claude-code sign-in") ||
 		!strings.Contains(buf.String(), "Claude Code Remote Control not checked: "+refusedAs+". Then: keelbox login lab claude-code\n") {
 		t.Errorf("keelbox login:\n%s", buf.String())
+	}
+}
+
+// Someone who signs in on the box itself tells keelbox nothing. The next
+// check that finds the sign-in done, by doctor or login, takes it off the
+// list keelbox ls shows; one that is missing or was not checked stays.
+func TestSignInsFoundDoneComeOffTheList(t *testing.T) {
+	ctx := context.Background()
+	for name, check := range map[string]func(*config.Config){
+		"doctor": func(cfg *config.Config) {
+			doctorSignIns(ctx, cfg, options{configFile: boxConfigPath(cfg.Box)}, false, io.Discard, io.Discard)
+		},
+		"login": func(cfg *config.Config) {
+			signInAll(ctx, cfg, options{configFile: boxConfigPath(cfg.Box)}, "", prompt.New(strings.NewReader(""), io.Discard, true), io.Discard, io.Discard)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := setUpBox(t)
+			writeSignInConfig(t, boxConfigPath(cfg.Box), cfg)
+			stub := stubSSH(t)
+			left := func() string {
+				st, ok := loadUpState(cfg)
+				if !ok {
+					t.Fatal("no state")
+				}
+				return strings.Join(st.Left, " ")
+			}
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"tailscale", "claude-code", "codex", "gh", "remote-control"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub.vendor("tailscale", 0)
+			stub.fails("agent", 255, "agent@192.0.2.10: Permission denied (publickey).")
+			check(cfg)
+			if got := left(); got != "claude-code codex gh remote-control" {
+				t.Errorf("the agent's three were not checked: left %q", got)
+			}
+			stub.works("agent")
+			stub.vendor("claude", 0)
+			stub.vendor("codex", 0)
+			stub.vendor("gh", 1)
+			check(cfg)
+			if got := left(); got != "gh remote-control" {
+				t.Errorf("only gh is missing: left %q", got)
+			}
+		})
+	}
+}
+
+// A standalone config can name a different server with the same box name.
+func TestSignInCheckLeavesOtherBoxAlone(t *testing.T) {
+	other := setUpBox(t)
+	registered := labBox(t, "192.0.2.20", 22)
+	if err := saveUpState(registered.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSignInConfig(t, boxConfigPath(registered.Box), registered)
+	writeSignInConfig(t, "other.yaml", other)
+	stub := stubSSH(t)
+	stub.vendor("codex", 0)
+	var out bytes.Buffer
+	doctorSignIns(t.Context(), other, options{configFile: "other.yaml"}, false, &out, io.Discard)
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "codex signed in") {
+		t.Fatalf("Codex not checked: %s", out.String())
+	}
+	noteSignedIn(other, options{configFile: "other.yaml"}, []string{"codex"})
+	noteSignedIn(registered, options{configFile: boxConfigPath(registered.Box), local: true}, []string{"codex"})
+	if st, ok := loadUpState(registered); !ok || strings.Join(st.Left, " ") != "codex" {
+		t.Fatalf("changed registered sign-ins: %+v", st)
+	}
+}
+
+func writeSignInConfig(t *testing.T, path string, cfg *config.Config) {
+	t.Helper()
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Signing in to Claude Code on the box leaves the Remote Control questions
+// and the service to check before ls can call the box ready.
+func TestDoctorChecksRemoteControlAfterClaudeSignIn(t *testing.T) {
+	cfg, _, stub := rcBox(t, 1, 0, "")
+	cfg.Sessions.RemoteControl.Enabled = new(true)
+	path := boxConfigPath(cfg.Box)
+	writeSignInConfig(t, path, cfg)
+	if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"claude-code"}}); err != nil {
+		t.Fatal(err)
+	}
+	stub.vendor("claude", 0)
+	check := func(want string) {
+		t.Helper()
+		doctorSignIns(t.Context(), cfg, options{configFile: path}, false, io.Discard, io.Discard)
+		if st, ok := loadUpState(cfg); !ok || strings.Join(st.Left, " ") != want {
+			t.Fatalf("left %v, want %q", st.Left, want)
+		}
+	}
+	check("remote-control")
+	stub.write("check", "0", 0o644)
+	check("remote-control") // answered, service down
+	stub.write("unit-up", "", 0o644)
+	stub.write("check", "1", 0o644)
+	check("remote-control") // running, questions still open
+	stub.write("check", "0", 0o644)
+	stub.write("restarting", "", 0o644)
+	check("remote-control") // active at each check, but restarting between them
+	if err := os.Remove(filepath.Join(stub.dir, "restarting")); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+}
+
+func TestLocalDoctorUsesInvokingAccountForSignInRecord(t *testing.T) {
+	isolate(t)
+	t.Setenv("SUDO_USER", "")
+	cfg := &config.Config{Box: "lab"}
+	cfg.Target.Provider = config.ProviderLocal
+	x := system.NewFake()
+	x.AddUser("admin", 1001)
+	env := &engine.Env{Cfg: cfg, X: x}
+	env.Facts.InvokingUser = "admin"
+	x.Files[boxesDir()] = &system.FakeFile{Owner: "admin", Dir: true, Mode: 0o700}
+	files := x.UserFS("admin")
+	path := upStatePath(cfg.Box)
+	for name, data := range map[string]string{boxConfigPath(cfg.Box): "box: lab", path: `{"stage":"ready","left":["codex"]}`} {
+		if err := files.WriteFile(name, []byte(data), 0o600, "admin", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, save := signInRecord(env)
+	if strings.Join(st.Left, " ") != "codex" {
+		t.Fatalf("could not read admin's record: %+v", st)
+	}
+	st.Left = nil
+	save(st)
+	got, ok := decodeUpState(files.ReadFile(path))
+	if !ok || len(got.Left) != 0 || x.Files[path].Owner != "admin" || x.Files[path].Mode != 0o600 {
+		t.Fatalf("record after refresh: %+v, file: %+v", got, x.Files[path])
+	}
+}
+
+func TestSignInRefreshMergesChangesDuringRemoteCheck(t *testing.T) {
+	cfg := setUpBox(t)
+	cfg.Sessions.RemoteControl.Enabled = new(true)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	st := upState{Via: viaSSH, Stage: stageReady, Left: []string{"claude-code", "codex"}}
+	if err := saveUpState(cfg.Box, st); err != nil {
+		t.Fatal(err)
+	}
+	refreshSignIns(cfg, o, []string{"claude-code"}, func() bool {
+		// Another login finishes while doctor checks Remote Control.
+		noteSignedIn(cfg, o, []string{"codex"})
+		return true
+	})
+	if got, ok := loadUpState(cfg); !ok || len(got.Left) != 0 {
+		t.Fatalf("concurrent sign-in lost: %+v", got)
+	}
+}
+
+func TestSignInRefreshLeavesBusyBoxAlone(t *testing.T) {
+	cfg := setUpBox(t)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	if err := saveUpState(cfg.Box, upState{Stage: stageReady, Left: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockBox(cfg.Box, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	noteSignedIn(cfg, o, []string{"codex"})
+	if got, ok := loadUpState(cfg); !ok || strings.Join(got.Left, " ") != "codex" {
+		t.Fatalf("overwrote a busy box's record: %+v", got)
+	}
+}
+
+// Login can still fail after Claude's status check. Only the final result
+// tells us whether to remove Remote Control from the list.
+func TestLoginRecordsFinalRemoteControlResult(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answers     int
+		wantRunning bool
+	}{
+		{"unanswered", 1, false},
+		{"restart fails", 0, false},
+		{"stable", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, stub := rcBox(t, tc.answers, 0, "")
+			cfg.Sessions.RemoteControl.Enabled = new(true)
+			o := options{configFile: boxConfigPath(cfg.Box)}
+			writeSignInConfig(t, o.configFile, cfg)
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"remote-control"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub.write("unit-up", "", 0o644)
+			if tc.name == "unanswered" {
+				// An active unit with no restarts still needs both answers.
+				stub.write("bin/systemctl", `#!/bin/sh
+case " $* " in
+  *" is-active "*) exit 0 ;;
+  *" show -p NRestarts --value "*) echo 0 ;;
+  *" show "*) printf 'ActiveState=active\nSubState=running\nNRestarts=0\n' ;;
+esac
+`, 0o755)
+			} else if !tc.wantRunning {
+				// Between the vendor status check and the service step,
+				// the service stops and cannot be restarted.
+				stub.write("bin/claude", `#!/bin/sh
+d="$KB_SSH_STUB"
+if [ -f "$d/checked" ]; then rm -f "$d/unit-up"; fi
+touch "$d/checked"
+`, 0o755)
+			}
+			p := prompt.New(strings.NewReader(""), io.Discard, false)
+			res := signInAll(t.Context(), cfg, o, config.AgentClaudeCode, p, io.Discard, io.Discard)
+			st, ok := loadUpState(cfg)
+			if !ok || contains(res.signed, "remote-control") != tc.wantRunning || contains(st.Left, "remote-control") == tc.wantRunning {
+				t.Fatalf("result %+v, left %v", res, st.Left)
+			}
+		})
+	}
+}
+
+func TestSignInRefreshDuringRecordWrite(t *testing.T) {
+	cfg := setUpBox(t)
+	o := options{configFile: boxConfigPath(cfg.Box)}
+	writeSignInConfig(t, o.configFile, cfg)
+	unlock, err := lockBox(cfg.Box, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upStatePath(cfg.Box), nil, 0o600); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	// The writer has truncated the file and still holds the lock.
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		err := saveUpState(cfg.Box, upState{Stage: stageReady, Left: []string{"codex"}})
+		unlock()
+		done <- err
+	}()
+	noteSignedIn(cfg, o, []string{"codex"})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := loadUpState(cfg); !ok || len(st.Left) != 0 {
+		t.Fatalf("missed sign-in while record was being written: %+v", st)
+	}
+}
+
+// A fresh login can invalidate a working session. The status before it
+// must not clear a pending sign-in if the final check fails.
+func TestLoginRetryRecordsOnlyFinalStatus(t *testing.T) {
+	for _, flag := range []string{"--force", "--api"} {
+		t.Run(flag, func(t *testing.T) {
+			cfg := setUpBox(t)
+			o := options{configFile: boxConfigPath(cfg.Box), force: flag == "--force", api: flag == "--api"}
+			writeSignInConfig(t, o.configFile, cfg)
+			if err := saveUpState(cfg.Box, upState{Via: viaSSH, Stage: stageReady, Left: []string{"codex"}}); err != nil {
+				t.Fatal(err)
+			}
+			stub := stubSSH(t)
+			stub.write("bin/codex", "#!/bin/sh\ntest ! -f \"$KB_SSH_STUB/retried\"\n", 0o755)
+			stub.write("session", "#!/bin/sh\ntouch \"$KB_SSH_STUB/retried\"\n", 0o755)
+			login := func() loginResult {
+				p := prompt.New(strings.NewReader(""), io.Discard, true)
+				return signInAll(t.Context(), cfg, o, config.AgentCodex, p, io.Discard, io.Discard)
+			}
+			res := login()
+			if st, ok := loadUpState(cfg); !ok || !contains(res.failed, "codex") || !contains(st.Left, "codex") {
+				t.Fatalf("failed retry: %+v, left %v", res, st.Left)
+			}
+			stub.vendor("codex", 0)
+			res = login()
+			if st, ok := loadUpState(cfg); !ok || !contains(res.signed, "codex") || len(st.Left) != 0 {
+				t.Fatalf("successful retry: %+v, left %v", res, st.Left)
+			}
+		})
 	}
 }

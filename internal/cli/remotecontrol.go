@@ -114,7 +114,10 @@ func rcAnswers(ctx context.Context, cfg *config.Config, sh *shell) rcAnswer {
 
 // rcState is the unit's ActiveState, SubState and NRestarts.
 func rcState(ctx context.Context, sh *shell) (active, sub, restarts string) {
-	out, _ := sh.output(ctx, userctl+"show -p ActiveState,SubState,NRestarts "+modules.RemoteControlUnit)
+	out, err := sh.output(ctx, userctl+"show -p ActiveState,SubState,NRestarts "+modules.RemoteControlUnit)
+	if err != nil {
+		return "", "", ""
+	}
 	for _, l := range strings.Split(out, "\n") {
 		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
 		switch k {
@@ -141,22 +144,25 @@ func rcRunning(ctx context.Context, sh *shell) bool {
 	return rcStaysUp(ctx, func() (string, string, string) { return rcState(ctx, sh) })
 }
 
+// A status check samples once across the settling interval. Only a
+// command that started the service needs to wait for it to come up.
+func rcStable(ctx context.Context, state func() (active, sub, restarts string)) bool {
+	a, sub, n := state()
+	if a != "active" || sub != "running" || n == "" || !rcSleep(ctx, rcSettle) {
+		return false
+	}
+	a2, sub2, n2 := state()
+	return a2 == "active" && sub2 == "running" && n2 == n
+}
+
 func rcStaysUp(ctx context.Context, state func() (active, sub, restarts string)) bool {
-	sleep := func(d time.Duration) bool { return rcSleep(ctx, d) }
 	deadline := time.Now().Add(rcWait)
-	for {
-		if a, sub, n := state(); a == "active" && sub == "running" {
-			if !sleep(rcSettle) {
-				return false
-			}
-			if a2, sub2, n2 := state(); a2 == "active" && sub2 == "running" && n2 == n {
-				return true
-			}
-		}
-		if time.Now().After(deadline) || !sleep(rcPoll) {
+	for !rcStable(ctx, state) {
+		if time.Now().After(deadline) || !rcSleep(ctx, rcPoll) {
 			return false
 		}
 	}
+	return true
 }
 
 // remoteControlLogin starts the service once Claude Code is signed in. If it
@@ -179,15 +185,15 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 		v.line(stdout, name, v.st.Dim("○"), "Claude Code Remote Control waits for the claude-code sign-in")
 		return false
 	}
-	if ok, _ := sh.succeeds(ctx, rcActive); ok && !rcRestartedSince(ctx, sh) {
-		v.line(stdout, name, v.st.Tick(), "Claude Code Remote Control running")
-		return true
-	}
 	// A server whose first-run questions are known to be unanswered cannot
 	// stay up: go straight to the questions, without starting it and
 	// waiting most of a minute to see it fail.
 	answers := rcAnswers(ctx, cfg, sh)
 	if answers != rcNotBoth {
+		if rcAlreadyRunning(ctx, sh) {
+			v.line(stdout, name, v.st.Tick(), "Claude Code Remote Control running")
+			return true
+		}
 		_, _ = sh.succeeds(ctx, rcRestart)
 		if rcRunning(ctx, sh) {
 			v.line(stdout, name, v.st.Tick(), running)
@@ -207,7 +213,7 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 		}
 		v.line(stdout, name, v.st.Dim("…"), starting)
 		_, _ = sh.succeeds(ctx, rcRestart)
-		if rcRunning(ctx, sh) {
+		if rcRunning(ctx, sh) && (answers != rcNotBoth || rcAnswers(ctx, cfg, sh) == rcBoth) {
 			v.line(stdout, name, v.st.Tick(), running)
 			return true
 		}
@@ -342,10 +348,9 @@ func rcEndWhenAnswered(ctx, running context.Context, cfg *config.Config, sh *she
 	}
 }
 
-// rcRestartedSince reports a unit that systemd is restarting after failures.
-func rcRestartedSince(ctx context.Context, sh *shell) bool {
-	out, err := sh.output(ctx, userctl+"show -p NRestarts --value "+modules.RemoteControlUnit)
-	return err != nil || strings.TrimSpace(out) != "0"
+// rcAlreadyRunning checks an existing service without waiting for a start.
+func rcAlreadyRunning(ctx context.Context, sh *shell) bool {
+	return rcStable(ctx, func() (string, string, string) { return rcState(ctx, sh) })
 }
 
 // remoteControlLine is the state for keelbox sessions, from exit codes.

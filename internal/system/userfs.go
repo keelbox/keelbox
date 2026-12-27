@@ -132,37 +132,12 @@ func (u *realUserFS) run(op string, stdin []byte, script string, args ...string)
 // terminal), from /, with a fixed environment and a time limit.
 // args are what the log line shows, the first being the path.
 func (u *realUserFS) exec(op string, stdin []byte, prog string, argv, args []string) (string, int, error) {
-	acct, err := user.Lookup(u.name)
-	if err != nil {
-		var unk user.UnknownUserError
-		if errors.As(err, &unk) {
-			err = errNoAccount
-		}
-		return "", 0, fmt.Errorf("%s %s as %s: %w", op, args[0], u.name, err)
-	}
-	uid, _ := strconv.ParseUint(acct.Uid, 10, 32)
-	gid, _ := strconv.ParseUint(acct.Gid, 10, 32)
-	var groups []uint32
-	gids, err := acct.GroupIds()
-	if err != nil {
-		return "", 0, fmt.Errorf("groups of %s: %w", u.name, err)
-	}
-	for _, g := range gids {
-		if n, err := strconv.ParseUint(g, 10, 32); err == nil {
-			groups = append(groups, uint32(n))
-		}
-	}
-	if u.r.Log != nil {
-		fmt.Fprintf(u.r.Log, "    (as %s) %s %s\n", u.name, op, strings.Join(args, " "))
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), userFSTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, prog, argv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = waitDelay
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + acct.HomeDir}
-	cmd.Dir = "/"
+	cmd, err := u.command(ctx, op, prog, argv, args)
+	if err != nil {
+		return "", 0, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if stdin != nil {
@@ -177,6 +152,90 @@ func (u *realUserFS) exec(op string, stdin []byte, prog string, argv, args []str
 		return "", 0, fmt.Errorf("%s %s as %s: %w: %s", op, args[0], u.name, err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), 0, nil
+}
+
+func (u *realUserFS) command(ctx context.Context, op, prog string, argv, args []string) (*exec.Cmd, error) {
+	acct, err := user.Lookup(u.name)
+	if err != nil {
+		var unk user.UnknownUserError
+		if errors.As(err, &unk) {
+			err = errNoAccount
+		}
+		return nil, fmt.Errorf("%s %s as %s: %w", op, args[0], u.name, err)
+	}
+	uid, _ := strconv.ParseUint(acct.Uid, 10, 32)
+	gid, _ := strconv.ParseUint(acct.Gid, 10, 32)
+	var groups []uint32
+	gids, err := acct.GroupIds()
+	if err != nil {
+		return nil, fmt.Errorf("groups of %s: %w", u.name, err)
+	}
+	for _, g := range gids {
+		if n, err := strconv.ParseUint(g, 10, 32); err == nil {
+			groups = append(groups, uint32(n))
+		}
+	}
+	if u.r.Log != nil {
+		fmt.Fprintf(u.r.Log, "    (as %s) %s %s\n", u.name, op, strings.Join(args, " "))
+	}
+	cmd := exec.CommandContext(ctx, prog, argv...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = waitDelay
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + acct.HomeDir}
+	cmd.Dir = "/"
+	return cmd, nil
+}
+
+const lockScript = `umask 077
+exec 3<>"$1" || exit 1
+flock -w 1 3 || exit 1
+printf x
+read -r done || exit 0`
+
+// WithUserLock holds an account's file lock while fn uses that account's
+// FS. The child opens the file and signals when it has the lock. Closing
+// its input releases it, including if the parent exits unexpectedly.
+func WithUserLock(files FS, path string, fn func()) error {
+	u, ok := files.(*realUserFS)
+	if !ok {
+		return fmt.Errorf("cannot lock %s as an account", path)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd, err := u.command(ctx, "lock", "/bin/sh", []string{"-c", lockScript, "keelbox-lock", path}, []string{path})
+	if err != nil {
+		return err
+	}
+	return withLockChild(cmd, cancel, fn)
+}
+
+func withLockChild(cmd *exec.Cmd, cancel context.CancelFunc, fn func()) error {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+	}()
+	// Bound the open, but never time out the lock during the update.
+	timer := time.AfterFunc(userFSTimeout, cancel)
+	var ready [1]byte
+	_, err = io.ReadFull(out, ready[:])
+	if !timer.Stop() || err != nil || ready[0] != 'x' {
+		return errors.New("could not acquire account file lock")
+	}
+	fn()
+	return nil
 }
 
 func (u *realUserFS) ReadFile(path string) ([]byte, error) {

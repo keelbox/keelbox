@@ -413,8 +413,7 @@ func agentSliceStep(resize bool) engine.Step {
 		mem := limitMemInfo(e)
 		container := false
 		if l.MemoryPercent > 0 {
-			kind := containerType(ctx, e)
-			container = kind != "" && kind != "none"
+			container = system.Succeeds(ctx, e.X, containerProbe)
 			if container && mem.RAM == 0 {
 				return engine.Status{}, nil, engine.Defer("cannot calculate the container's memory ceiling. Check MemTotal in /proc/meminfo and run keelbox apply %s", e.Cfg.Box)
 			}

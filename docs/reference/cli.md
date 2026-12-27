@@ -265,7 +265,7 @@ Flags:
 | Status | Means | Command |
 |---|---|---|
 | `ready` | Set up. | |
-| `ready, sign-ins left` | Set up, with sign-ins skipped. | `keelbox login acme` |
+| `ready, sign-ins left` | Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
 | `not created` | A cloud box whose server `up` has not created. | `keelbox up acme` |
 | `waiting for the server` | A cloud-config was printed; you create the server. | `keelbox up acme` |
 | `not applied` | Configured, or the server exists; the first apply has not run. | `keelbox up acme` |
@@ -296,8 +296,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --impact         what apply would change that the machine's owner may care about
   --json           with --impact: the report as JSON
@@ -327,8 +327,8 @@ Examples:
 Flags:
   --local            run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME    connect as NAME instead of target.ssh.user
-  --binary PATH      keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                     the same release, downloaded and verified)
+  --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
+                     keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
   --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
                      docker.io
@@ -364,8 +364,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox doctor --help: end -->
@@ -388,8 +388,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            every box in the registry, read at once
   --json           the box's status snapshot, read now, as JSON; with --all, the rows
 ```
@@ -419,8 +419,8 @@ Examples:
   keelbox create acme
 
 Flags:
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
   --adopt        replace conflicting software on the box
 ```
@@ -452,8 +452,8 @@ Flags:
   --memory GB    a VM's memory
   --disk GB      the most a VM's disk grows to
   --yes          restart the box without asking
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox resize --help: end -->
@@ -536,8 +536,8 @@ Examples:
   keelbox resume acme
 
 Flags:
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox resume --help: end -->
@@ -612,8 +612,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --channel NAME   only the channel called NAME
 ```
 <!-- keelbox notify --help: end -->
@@ -635,8 +635,8 @@ Examples:
 Flags:
   --local            run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME    connect as NAME instead of target.ssh.user
-  --binary PATH      keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                     the same release, downloaded and verified)
+  --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
+                     keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
   --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
                      docker.io
@@ -664,8 +664,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --api            with claude-code or codex: sign in for API billing once it is installed
 ```
@@ -693,8 +693,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --remove-keys    use the older config's SSH keys as they are
 ```
@@ -716,8 +716,8 @@ Flags:
   --yes            reboot without asking
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
 ```
 <!-- keelbox reboot --help: end -->
 
@@ -953,8 +953,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            also the last requests that were installed, refused, failed or denied
 ```
 <!-- keelbox requests --help: end -->
@@ -977,8 +977,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            approve every request that waits
 ```
 <!-- keelbox approve --help: end -->
@@ -1000,8 +1000,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
 ```
 <!-- keelbox deny --help: end -->
 
@@ -1025,8 +1025,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --show N         print report N in full, with the box facts keelbox added
   --send N         review, redact and edit report N, then open it as a GitHub issue
   --delete N       delete report N from the box
@@ -1048,8 +1048,8 @@ Examples:
 Flags:
   --local                 run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME         connect as NAME instead of target.ssh.user
-  --binary PATH           keelbox binary to upload (default: this one, keelbox-linux-<arch> beside
-                          it, or the same release, downloaded and verified)
+  --binary PATH           keelbox binary to upload (releases try this executable, a matching build
+                          of keelbox-linux-<arch> beside it, the cache, then a verified download)
   --list                  list snapshots
   --remove-unreadable ID  remove a damaged snapshot file an error named
 ```
@@ -1071,8 +1071,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --target PATH    a new or empty directory to restore into
   --overwrite      restore over the original path, replacing files the snapshot has
 ```
@@ -1157,7 +1157,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 |---|---|---|
 | `--local` | all that take a config | Run on this machine, whatever `target.provider` says. |
 | `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Once a box is set up, root and the image's account no longer log in, so leave it out. |
-| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
+| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` of the same build beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
 | `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | One line for every step and every command run on the box. |
 | `--allow-downgrade` | `apply`, `update`, `self-update` | Move the box, or this binary, to an older release. |
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |

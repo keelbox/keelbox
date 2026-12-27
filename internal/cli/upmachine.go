@@ -700,6 +700,8 @@ func (w *wizard) offerUnfinished() (name string, stop bool, code int, err error)
 	return "", true, cmdForget(o, []string{box}, w.p, w.out, w.errOut), nil
 }
 
+func boxLockPath(box string) string { return filepath.Join(boxesDir(), box+".lock") }
+
 // lockBox keeps a second keelbox up, or a keelbox create, on the same box
 // from running at once; again is the command to run once the other is
 // done.
@@ -707,7 +709,7 @@ func lockBox(box, again string) (func(), error) {
 	if err := os.MkdirAll(boxesDir(), 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(boxesDir(), box+".lock")
+	path := boxLockPath(box)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

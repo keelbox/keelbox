@@ -186,7 +186,10 @@ func (st upState) noServer() bool {
 func upStatePath(box string) string { return filepath.Join(boxesDir(), box+".up.json") }
 
 func loadUpState(cfg *config.Config) (upState, bool) {
-	data, err := os.ReadFile(upStatePath(cfg.Box))
+	return decodeUpState(os.ReadFile(upStatePath(cfg.Box)))
+}
+
+func decodeUpState(data []byte, err error) (upState, bool) {
 	if err != nil {
 		return upState{}, false
 	}
@@ -198,15 +201,23 @@ func loadUpState(cfg *config.Config) (upState, bool) {
 }
 
 func saveUpState(box string, st upState) error {
-	st.Updated = time.Now().UTC()
 	if err := os.MkdirAll(boxesDir(), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(st, "", "  ")
+	data, err := encodeUpState(st)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(upStatePath(box), append(data, '\n'), 0o600)
+	return os.WriteFile(upStatePath(box), data, 0o600)
+}
+
+func encodeUpState(st upState) ([]byte, error) {
+	st.Updated = time.Now().UTC()
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 func forgetUpState(box string) { _ = os.Remove(upStatePath(box)) }

@@ -393,7 +393,7 @@ func TestUpReadyWithSignInsSkipped(t *testing.T) {
 	if _, ls, _ := run("ls"); !strings.Contains(ls, "ready, sign-ins left (tailscale, codex, gh): keelbox login lab") {
 		t.Errorf("ls: %s", ls)
 	}
-	noteSignedIn(cfg, []string{"codex"})
+	noteSignedIn(cfg, options{configFile: boxConfigPath(cfg.Box)}, []string{"codex"})
 	if _, st := loadBox(t, "lab"); strings.Join(st.Left, " ") != "tailscale gh" {
 		t.Errorf("after login: %v", st.Left)
 	}
@@ -425,7 +425,7 @@ func TestUpReadyWithRemoteControlDeclined(t *testing.T) {
 		t.Errorf("Claude app row while Remote Control is not running:\n%s", out)
 	}
 	cfg, _ := loadBox(t, "lab")
-	noteSignedIn(cfg, []string{"remote-control"})
+	noteSignedIn(cfg, options{configFile: boxConfigPath(cfg.Box)}, []string{"remote-control"})
 	if _, st := loadBox(t, "lab"); len(st.Left) != 0 {
 		t.Errorf("after Remote Control runs: left %v", st.Left)
 	}

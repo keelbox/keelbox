@@ -110,6 +110,7 @@ type sim struct {
 	// host's settings: no new user namespace may mount /proc, and
 	// /dev/net/tun does not open.
 	lxc, nestingOff, noTun bool
+	container              string // any other kind, such as "docker"
 	// guestName is what LXD's or Incus's guest API reports as the
 	// container's local-hostname; "" when it does not answer.
 	guestName string
@@ -417,6 +418,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "systemd-detect-virt":
 		if s.lxc {
 			return res("lxc\n")
+		}
+		if s.container != "" {
+			return res(s.container + "\n")
 		}
 		r := system.Result{Stdout: "none\n", ExitCode: 1}
 		return r, &system.ExitError{Cmd: c, Result: r}

@@ -8,7 +8,7 @@
 #   exact     lima, ubuntu_image: fetched on a Mac that runs a box in a VM.
 manifest: 1
 channel: stable
-release: "2026.12.3"
+release: "2026.12.4"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -66,9 +66,9 @@ restic:
 # from the release's SHA256SUMS, whose GPG signature was verified against
 # C020EA876CE4E06C7AB95AEF49524C6F9F638F1A (Akihiro Suda).
 lima:
-  version: 2.3.1
+  version: 2.3.2
   sha256:
-    arm64: 79d2b6c357cfd1c4a93ead440d7f545c5b5e159d1c2090c4a2b418cfa4198bc1
+    arm64: 40fcf4757d218735382c25ac69b82eb6cff87e85f55eb476352372080d92cf51
 
 # version is the image's serial. From its SHA256SUMS, whose GPG signature was verified against
 # Ubuntu's image key D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81.
