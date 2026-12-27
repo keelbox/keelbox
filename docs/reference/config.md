@@ -178,7 +178,9 @@ host:
 | `users.agent.git.name` | string | none | The name on the agent's commits: one line, at most 100 characters, no `<` or `>`. With `email`, apply sets `user.name`, `user.email` and, when unset, `init.defaultBranch main` in the agent's global git config. Without both, git on the box refuses to commit and doctor warns. |
 | `users.agent.git.email` | string | none | The email on the agent's commits. Needs `name`. |
 
-In a container keelbox writes the memory share in bytes using the container's RAM. On the agent's slice the last systemd drop-in to set each property wins. keelbox leaves your files alone. Doctor warns if one overrides a keelbox setting.
+In a container keelbox writes the memory share in bytes, using the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`.
+
+On the agent's slice the last drop-in to set each property wins. To override `50-keelbox-limits.conf`, use a file that sorts after it, such as `90-mine.conf`. For `MemoryMax`, `systemctl set-property` writes `50-MemoryMax.conf`, which sorts before it. keelbox leaves your files alone. Doctor warns if one overrides a keelbox setting.
 
 Keys in keelbox's managed block of `authorized_keys` are replaced on each apply. Keys you add outside the block are kept.
 

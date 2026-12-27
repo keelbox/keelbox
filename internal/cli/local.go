@@ -310,6 +310,11 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 		fmt.Fprintf(out, "Moving the box from release %s to %s.\n", fromRelease, e.M.Release)
 	}
 	res, err := engine.Apply(ctx, e, mods)
+	if err == nil {
+		if sizeErr := watch.RecordSize(ctx, e); sizeErr != nil {
+			err = fmt.Errorf("record the box's size: %w. Run keelbox apply %s", sizeErr, e.Cfg.Box)
+		}
+	}
 	rec := logbook.Record{
 		Time: time.Now().UTC(), Box: e.Cfg.Box, Keelbox: version.Version, Release: e.M.Release,
 		FromRelease: fromRelease, ConfigHash: e.Cfg.Hash(), Result: "ok", Checked: res.Checked, Changes: res.Changes,

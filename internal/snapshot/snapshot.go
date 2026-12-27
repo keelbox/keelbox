@@ -352,27 +352,15 @@ func Read(x system.Executor) (s Status, found bool, err error) {
 // Stale reports whether the snapshot is too old to describe the box.
 func (s Status) Stale(now time.Time) bool { return now.Sub(s.Written) > StaleAfter }
 
-// ReadHost reads the machine's size: CPUs from nproc, memory from
-// /proc/meminfo. Nil when neither can be read.
+// ReadHost reads the machine's size: CPUs from nproc, memory within
+// the container's limit. Nil when neither can be read.
 func ReadHost(ctx context.Context, x system.Executor) *Host {
 	var h Host
 	if out, err := system.Output(ctx, x, system.C("nproc")); err == nil {
 		h.CPUs, _ = strconv.Atoi(strings.TrimSpace(out))
 	}
-	data, _ := x.ReadFile("/proc/meminfo")
-	for _, l := range strings.Split(string(data), "\n") {
-		f := strings.Fields(l)
-		if len(f) < 2 {
-			continue
-		}
-		n, _ := strconv.ParseInt(f[1], 10, 64)
-		switch f[0] {
-		case "MemTotal:":
-			h.Memory = n << 10
-		case "MemAvailable:":
-			h.MemoryAvailable = n << 10
-		}
-	}
+	m := system.ReadMemory(ctx, x)
+	h.Memory, h.MemoryAvailable = m.RAM, m.Available
 	if h.CPUs == 0 && h.Memory == 0 {
 		return nil
 	}

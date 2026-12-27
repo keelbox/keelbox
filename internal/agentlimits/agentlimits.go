@@ -51,9 +51,9 @@ type Counters struct {
 	MemorySwapMax int64
 	// A missing controller is different from a control set to "max".
 	HasCPUQuota, HasMemoryMax, HasMemorySwapMax bool
-	// AppSlice reports whether the user manager's app.slice is there.
-	AppSlice bool
-	Memory   int64 // memory.current
+	// AppMemoryHigh is app.slice's own mark, nil if unreadable.
+	AppMemoryHigh *int64
+	Memory        int64 // memory.current
 	// From cpu.stat.
 	UsageUsec, Periods, Throttled, ThrottledUsec uint64
 	// From memory.events: times the slice went over memory.high (and was
@@ -72,9 +72,10 @@ func ReadAs(ctx context.Context, x system.Executor, agent Reader, uid int) (Coun
 		return c, found, err
 	}
 	if b, err := agent.ReadFile(AppDir(uid) + "/memory.high"); err == nil {
-		c.AppSlice = true
+		high := parseBytes(strings.TrimSpace(string(b)))
+		c.AppMemoryHigh = &high
 		if c.MemoryHigh < 0 {
-			c.MemoryHigh = parseBytes(strings.TrimSpace(string(b)))
+			c.MemoryHigh = high
 		}
 	}
 	return c, true, nil
@@ -141,11 +142,16 @@ func systemdSlice(ctx context.Context, x system.Executor, uid int) (Counters, bo
 	}
 	c := Counters{Systemd: true, MemoryMax: parseBytes(p["MemoryMax"]), MemorySwapMax: parseBytes(p["MemorySwapMax"]),
 		MemoryHigh: parseBytes(p["MemoryHigh"]), Memory: parseBytes(p["MemoryCurrent"])}
-	if p["ActiveState"] != "active" || c.MemoryMax < 0 && p["MemoryMax"] != "infinity" {
+	switch {
+	case p["ActiveState"] == "active" && p["MemoryCurrent"] == "[not set]":
+		// PID 1 can still show configured limits without a memory controller.
+		c.MemoryHigh, c.MemoryMax, c.MemorySwapMax = -1, -1, -1
+	case p["ActiveState"] != "active" || c.Memory < 0 || c.MemoryMax < 0 && p["MemoryMax"] != "infinity":
 		return Counters{}, false, fmt.Errorf("could not read %s limits from systemd", Slice(uid))
+	default:
+		c.HasMemoryMax = true
+		c.HasMemorySwapMax = c.MemorySwapMax >= 0 || p["MemorySwapMax"] == "infinity"
 	}
-	c.HasMemoryMax = true
-	c.HasMemorySwapMax = c.MemorySwapMax >= 0 || p["MemorySwapMax"] == "infinity"
 	c.CPUWeight, _ = strconv.Atoi(p["CPUWeight"])
 	c.IOWeight, _ = strconv.Atoi(p["IOWeight"])
 	ns, _ := strconv.ParseUint(p["CPUUsageNSec"], 10, 64)

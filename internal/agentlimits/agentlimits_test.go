@@ -73,11 +73,16 @@ func TestWorkingSet(t *testing.T) {
 func TestSystemdSliceWhenRootRefusesTheTree(t *testing.T) {
 	x := system.NewFake()
 	x.Files["/sys/fs/cgroup"] = &system.FakeFile{Dir: true, Owner: "nobody", Mode: 0o755}
-	x.OK("systemctl show", "ActiveState=active\nCPUQuotaPerSecUSec=infinity\nCPUWeight=[not set]\nMemoryCurrent=[not set]\nMemoryMax=infinity\nMemorySwapMax=infinity\n")
+	x.OK("systemctl show", "ActiveState=active\nCPUQuotaPerSecUSec=infinity\nCPUWeight=[not set]\nMemoryCurrent=0\nMemoryMax=infinity\nMemorySwapMax=infinity\n")
 	c, found, err := ReadSlice(t.Context(), x, 1001)
 	if err != nil || !found || !c.Systemd || !c.HasMemoryMax || c.MemoryMax != -1 || !c.HasMemorySwapMax || c.MemorySwapMax != -1 ||
-		!c.HasCPUQuota || c.QuotaPercent != 0 || c.Memory != -1 || c.CPUWeight != 0 {
+		!c.HasCPUQuota || c.QuotaPercent != 0 || c.Memory != 0 || c.CPUWeight != 0 {
 		t.Fatalf("unset or unlimited values: %+v, %v", c, err)
+	}
+	x.OK("systemctl show", "ActiveState=active\nCPUQuotaPerSecUSec=1min 2s 500ms\nMemoryCurrent=[not set]\nMemoryMax=4096\nMemorySwapMax=0\n")
+	c, found, err = ReadSlice(t.Context(), x, 1001)
+	if err != nil || !found || !c.HasCPUQuota || c.QuotaPercent != 6250 || c.Memory != -1 || c.HasMemoryMax || c.HasMemorySwapMax || c.MemoryMax != -1 || c.MemorySwapMax != -1 {
+		t.Errorf("active without a memory controller: %+v, %v", c, err)
 	}
 	x.OK("systemctl show", "ActiveState=active\nCPUQuotaPerSecUSec=1s 500ms\nCPUWeight=50\nIOWeight=20\nCPUUsageNSec=1234000\nMemoryCurrent=999\nMemoryMax=4096\nMemorySwapMax=0\n")
 	c, found, err = ReadSlice(t.Context(), x, 1001)
@@ -89,7 +94,7 @@ func TestSystemdSliceWhenRootRefusesTheTree(t *testing.T) {
 	if _, found, err := ReadSlice(t.Context(), x, 1001); found || err != nil {
 		t.Fatalf("inactive slice: found %v, %v", found, err)
 	}
-	x.OK("systemctl show", "ActiveState=active\nMemoryMax=[not set]\n")
+	x.OK("systemctl show", "ActiveState=active\nMemoryCurrent=0\nMemoryMax=[not set]\n")
 	if _, found, err := ReadSlice(t.Context(), x, 1001); found || err == nil {
 		t.Fatalf("unreadable limit: found %v, %v", found, err)
 	}

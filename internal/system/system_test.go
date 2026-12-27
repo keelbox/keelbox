@@ -10,6 +10,26 @@ import (
 	"testing"
 )
 
+func TestReadMemoryUsesTheSmallerContainerLimit(t *testing.T) {
+	x := NewFake()
+	x.AddFile("/proc/meminfo", "MemTotal: 2097152 kB\nMemAvailable: 1800000 kB\nSwapTotal: 1024 kB\n", 0o444)
+	const read = "cat /sys/fs/cgroup/memory.max"
+	x.OK(read, "1073741824\n")
+	if m := ReadMemory(t.Context(), x); m.RAM != 2<<30 || m.Container || x.Ran(read) {
+		t.Fatalf("outside a container: %+v", m)
+	}
+	x.OK("systemd-detect-virt --container", "lxc\n")
+	if m := ReadMemory(t.Context(), x); m.RAM != 1<<30 || !m.Container || m.Available != 0 || m.Swap != 1<<20 {
+		t.Fatalf("host meminfo: %+v", m)
+	}
+	for _, limit := range []string{"max", "4294967296"} {
+		x.OK(read, limit)
+		if m := ReadMemory(t.Context(), x); m.RAM != 2<<30 || m.Available != 1800000<<10 {
+			t.Errorf("memory.max=%s: %+v", limit, m)
+		}
+	}
+}
+
 func TestCheckRootPath(t *testing.T) {
 	f := NewFake()
 	dir := func(p string, mode fs.FileMode, owner string) {

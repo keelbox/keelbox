@@ -11,7 +11,6 @@ import (
 	"github.com/keelbox/keelbox/internal/events"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/snapshot"
-	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Only include capacity. MemAvailable changes with every allocation.
@@ -60,37 +59,27 @@ func (st *State) setSize(s *boxSize) {
 	st.SizeHeld, st.SizeFailed = false, false
 }
 
-// SizeStep records the size apply set the limits for, even on a box that
-// has not run the watch service yet. Leave the heartbeat to the service.
-func SizeStep(resize engine.Step) engine.Step {
-	return engine.Step{
-		Name:        "limits-size",
-		Bookkeeping: true,
-		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			st, _ := ReadState(e.X)
-			s := st.sizeOf(snapshot.ReadHost(ctx, e.X))
-			if s == nil || st.Size != nil && st.Size.Matches(s.CPUs, s.RAM) {
-				return engine.Converged(), nil
-			}
-			// Keep the old baseline while a reload is still due, including
-			// when only a confirmed resize can justify a blind reload.
-			if st.Size != nil {
-				if status, err := resize.Check(ctx, e); err != nil || !status.OK {
-					return engine.Converged(), nil
-				}
-			}
-			return engine.Pending("record the agent's limits for %s", s), nil
-		},
-		Apply: func(ctx context.Context, e *engine.Env) error {
-			st, _ := ReadState(e.X)
-			st.setSize(st.sizeOf(snapshot.ReadHost(ctx, e.X)))
-			return writeState(e.X, st)
-		},
+// RecordSize saves the baseline after apply, leaving the heartbeat to watch.
+func RecordSize(ctx context.Context, e *engine.Env) error {
+	st, _ := ReadState(e.X)
+	next := st.sizeOf(snapshot.ReadHost(ctx, e.X))
+	if next == nil || st.Size != nil && *st.Size == *next {
+		return nil
 	}
+	// With neither a cgroup nor a systemd reading, only a confirmed
+	// resize justifies a blind reload. Leave that to watch.
+	if _, on := e.Cfg.AgentLimits(); on && st.Size != nil {
+		if _, _, err := agentlimits.ReadSlice(ctx, e.X, e.AgentUser().UID); err != nil {
+			return nil
+		}
+	}
+	st.setSize(next)
+	return writeState(e.X, st)
 }
 
 // ResizeFunc runs only the steps that depend on the box's size (ADR 0115).
-type ResizeFunc func(context.Context, *engine.Env, *snapshot.Host) error
+// It reports whether a lower ceiling must wait.
+type ResizeFunc func(context.Context, *engine.Env, *snapshot.Host) (held bool, err error)
 
 // confirmed waits for two consecutive, matching readings. Compare with
 // the last size applied, so a gradual change that settles counts too.
@@ -134,11 +123,7 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 	ceiling := l.MemoryMax(next.RAM)
 	figure := agentlimits.Size(ceiling)
 	detail := fmt.Sprintf("The box changed from %s to %s. ", st.Size, next)
-	held := holdCeiling(run, e, u, ceiling)
-	var err error
-	if !held {
-		err = resize(run, e, host)
-	}
+	held, err := resize(run, e, host)
 	switch {
 	case held && st.SizeHeld:
 		return
@@ -195,21 +180,4 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 	} else {
 		st.setSize(next)
 	}
-}
-
-// Leave a tenth of the new ceiling free for allocations while systemd
-// reloads. A reload by something else can still lower it at any time.
-func holdCeiling(ctx context.Context, e *engine.Env, u system.User, ceiling int64) bool {
-	if ceiling < 0 {
-		return false
-	}
-	c, found, _ := agentlimits.ReadSlice(ctx, e.X, u.UID)
-	if !found || !c.HasMemoryMax || c.MemoryMax >= 0 && c.MemoryMax <= ceiling {
-		return false
-	}
-	var reader agentlimits.Reader = e.X
-	if c.Systemd {
-		reader = e.FS(u.Name)
-	}
-	return c.Memory < 0 || agentlimits.WorkingSet(reader, u.UID, c.Memory) > ceiling-ceiling/10
 }

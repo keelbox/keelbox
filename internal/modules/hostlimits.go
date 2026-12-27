@@ -106,7 +106,7 @@ func cpuQuota(l config.Limits, cpus int) int {
 // agentSliceConfig is the agent slice's drop-in for cpus CPUs.
 // The swap the agent may use is its share of RAM applied to the swap
 // there is, so it cannot fill the swap other services fall back on.
-func agentSliceConfig(l config.Limits, cpus int, mem memInfo, container bool) string {
+func agentSliceConfig(l config.Limits, cpus int, mem memInfo) string {
 	var b strings.Builder
 	b.WriteString(`# Managed by keelbox (users.agent.limits): what the agent's processes use
 # together, its SSH sessions, tmux, Remote Control and rootless Docker.
@@ -118,7 +118,7 @@ func agentSliceConfig(l config.Limits, cpus int, mem memInfo, container bool) st
 	fmt.Fprintf(&b, "CPUWeight=%d\nIOWeight=%d\n", l.CPUWeight, l.IOWeight)
 	// The slow-down mark is on the user manager's slices (workSliceConfig).
 	switch {
-	case l.MemoryPercent > 0 && !container:
+	case l.MemoryPercent > 0 && !mem.container:
 		fmt.Fprintf(&b, "# The kernel stops the largest process at the ceiling.\nMemoryMax=%d%%\n", l.MemoryPercent)
 	case l.MemoryMax(mem.RAM) >= 0:
 		// In a container systemd can resolve a percentage against host RAM.
@@ -130,32 +130,16 @@ func agentSliceConfig(l config.Limits, cpus int, mem memInfo, container bool) st
 	return b.String()
 }
 
-// memInfo is RAM and swap, from /proc/meminfo.
 type memInfo struct {
 	RAM, Swap int64
+	container bool
 	recorded  bool // RAM is still within the recorded size
 }
 
-func limitMemInfo(e *engine.Env) memInfo {
-	data, _ := e.X.ReadFile("/proc/meminfo")
-	var m memInfo
-	for _, l := range strings.Split(string(data), "\n") {
-		f := strings.Fields(l)
-		if len(f) < 2 {
-			continue
-		}
-		n, _ := strconv.ParseInt(f[1], 10, 64)
-		switch f[0] {
-		case "MemTotal:":
-			m.RAM = n << 10
-		case "SwapTotal:":
-			m.Swap = n << 10
-		}
-	}
+func forLimits(e *engine.Env, m system.Memory) memInfo {
 	st, _ := watch.ReadState(e.X)
 	m.RAM = st.LimitRAM(m.RAM)
-	m.recorded = st.Size != nil && st.Size.RAM == m.RAM
-	return m
+	return memInfo{RAM: m.RAM, Swap: m.Swap, container: m.Container, recorded: st.Size != nil && st.Size.RAM == m.RAM}
 }
 
 // agentSwap is MemorySwapMax, or -1 for none: no memory limit, or no swap.
@@ -211,8 +195,8 @@ func cpuCount(ctx context.Context, e *engine.Env) (int, error) {
 	return n, nil
 }
 
-func agentLimitsSteps(c *config.Config) []engine.Step {
-	l, on := c.AgentLimits()
+func agentLimitsSteps(e *engine.Env) []engine.Step {
+	l, on := e.Cfg.AgentLimits()
 	steps := []engine.Step{agentSliceStep(false), agentManagerStep()}
 	if !on {
 		steps = append(steps, keelboxFileAbsentStep("logins-weight", loginsDropIn, daemonReload))
@@ -225,7 +209,11 @@ func agentLimitsSteps(c *config.Config) []engine.Step {
 			steps = append(steps, engine.FileStep(fmt.Sprintf("agent-oom-policy-%d", i+1), engine.File{Path: p, Content: []byte(oomConfig), Mode: 0o644, OnChange: agentDaemonReload}))
 		}
 	}
-	return append(steps, workSliceSteps()...)
+	high := "infinity"
+	if l.SlowDown {
+		high = memoryHigh(l, forLimits(e, system.ReadMemory(context.Background(), e.X)))
+	}
+	return append(steps, workSliceSteps(high)...)
 }
 
 // limitsMemory reports whether the config caps the agent's memory.
@@ -280,29 +268,18 @@ func agentManagerStep() engine.Step {
 
 // workSliceSteps write the slow-down mark for the user manager's work
 // slices, or remove it, then make the running manager use it.
-func workSliceSteps() []engine.Step {
+func workSliceSteps(high string) []engine.Step {
 	var steps []engine.Step
 	for _, slice := range agentWorkSlices {
+		name := "agent-memory-high-" + strings.TrimSuffix(slice, ".slice")
 		path := workSliceDropIn(slice)
-		steps = append(steps, engine.Step{
-			Name: "agent-memory-high-" + strings.TrimSuffix(slice, ".slice"),
-			Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-				return workSliceFile(e, path).Check(ctx, e)
-			},
-			Apply: func(ctx context.Context, e *engine.Env) error {
-				return workSliceFile(e, path).Apply(ctx, e)
-			},
-		})
+		if high == "infinity" {
+			steps = append(steps, keelboxFileAbsentStep(name, path, agentDaemonReload))
+		} else {
+			steps = append(steps, engine.FileStep(name, engine.File{Path: path, Content: []byte(workSliceConfig(high)), Mode: 0o644, OnChange: agentDaemonReload}))
+		}
 	}
-	return append(steps, agentMemoryHighStep())
-}
-
-func workSliceFile(e *engine.Env, path string) engine.Step {
-	l, on := limitsSlowDown(e.Cfg)
-	if !on {
-		return keelboxFileAbsentStep("", path, agentDaemonReload)
-	}
-	return engine.FileStep("", engine.File{Path: path, Content: []byte(workSliceConfig(memoryHigh(l, limitMemInfo(e)))), Mode: 0o644, OnChange: agentDaemonReload})
+	return append(steps, agentMemoryHighStep(high))
 }
 
 // agentMemoryHighStep makes the running user manager's work slices carry
@@ -311,19 +288,12 @@ func workSliceFile(e *engine.Env, path string) engine.Step {
 // session; set-property --runtime gives its slices the mark now, until it
 // next starts and reads the drop-ins itself. Without a memory limit, a mark
 // keelbox set that way is lifted.
-func agentMemoryHighStep() engine.Step {
-	want := func(e *engine.Env) string {
-		if l, on := limitsSlowDown(e.Cfg); on {
-			return memoryHigh(l, limitMemInfo(e))
-		}
-		return "infinity"
-	}
+func agentMemoryHighStep(want string) engine.Step {
 	// stale lists the slices whose mark is not want.
 	stale := func(ctx context.Context, e *engine.Env, u system.User) []string {
 		var out []string
-		w := want(e)
 		for _, slice := range agentWorkSlices {
-			if w == "infinity" {
+			if want == "infinity" {
 				// Lift only what keelbox set at runtime; a mark of the
 				// agent's own stays.
 				data, err := e.FS(u.Name).ReadFile(fmt.Sprintf("/run/user/%d/systemd/user.control/%s.d/50-MemoryHigh.conf", u.UID, slice))
@@ -333,7 +303,7 @@ func agentMemoryHighStep() engine.Step {
 				continue
 			}
 			got, err := system.Output(ctx, e.X, userctl(u.Name, "show", "--value", "-p", "MemoryHigh", slice))
-			if err == nil && strings.TrimSpace(got) != w {
+			if err == nil && got != want {
 				out = append(out, slice)
 			}
 		}
@@ -354,7 +324,7 @@ func agentMemoryHighStep() engine.Step {
 				return engine.Converged(), nil // read when the user manager starts
 			}
 			if s := stale(ctx, e, u); len(s) > 0 {
-				if want(e) == "infinity" {
+				if want == "infinity" {
 					return engine.Pending("lift the memory slow-down mark on %s's %s", u.Name, strings.Join(s, ", ")), nil
 				}
 				return engine.Pending("set the memory slow-down mark on %s's %s", u.Name, strings.Join(s, ", ")), nil
@@ -370,7 +340,7 @@ func agentMemoryHighStep() engine.Step {
 				return err
 			}
 			for _, slice := range stale(ctx, e, u) {
-				if _, err := e.X.Run(ctx, userctl(u.Name, "set-property", "--runtime", slice, "MemoryHigh="+want(e))); err != nil {
+				if _, err := e.X.Run(ctx, userctl(u.Name, "set-property", "--runtime", slice, "MemoryHigh="+want)); err != nil {
 					return err
 				}
 			}
@@ -386,7 +356,7 @@ func agentSliceStep(resize bool) engine.Step {
 	reloaded := false
 	reload := func(ctx context.Context, e *engine.Env) error {
 		if err := daemonReload(ctx, e); err != nil {
-			return engine.Defer("systemd reload failed (%v). Run keelbox apply %s", err, e.Cfg.Box)
+			return fmt.Errorf("systemd reload failed (%w). Run keelbox apply %s", err, e.Cfg.Box)
 		}
 		reloaded = true
 		return nil
@@ -410,22 +380,20 @@ func agentSliceStep(resize bool) engine.Step {
 		if err != nil {
 			return engine.Status{}, nil, err
 		}
-		mem := limitMemInfo(e)
-		container := false
-		if l.MemoryPercent > 0 {
-			container = system.Succeeds(ctx, e.X, containerProbe)
-			if container && mem.RAM == 0 {
-				return engine.Status{}, nil, engine.Defer("cannot calculate the container's memory ceiling. Check MemTotal in /proc/meminfo and run keelbox apply %s", e.Cfg.Box)
-			}
+		mem := forLimits(e, system.ReadMemory(ctx, e.X))
+		if l.MemoryPercent > 0 && mem.container && mem.RAM == 0 {
+			return engine.Status{}, nil, engine.Defer("cannot calculate the container's memory ceiling. Check MemTotal in /proc/meminfo and run keelbox apply %s", e.Cfg.Box)
 		}
-		content := agentSliceConfig(l, cpus, mem, container)
+		content := agentSliceConfig(l, cpus, mem)
 		drop := engine.FileStep(name, engine.File{Path: path, Content: []byte(content), Mode: 0o644, OnChange: reload})
-		if st, err := drop.Check(ctx, e); err != nil || !st.OK {
+		// Watch reads the live ceiling for the event after all the steps.
+		// Once a reload succeeds, leave remaining live drift to doctor.
+		if st, err := drop.Check(ctx, e); err != nil || !st.OK || resize && reloaded {
 			return st, drop.Apply, err
 		}
 		// systemd resolves MemoryMax percentages when it loads the unit.
 		c, found, err := agentlimits.ReadSlice(ctx, e.X, u.UID)
-		if err != nil && resize && !reloaded {
+		if err != nil && resize {
 			return engine.Pending("reload %s after resize (live limits unavailable)", agentlimits.Slice(u.UID)), reload, nil
 		}
 		if !found {
@@ -435,8 +403,6 @@ func agentSliceStep(resize bool) engine.Step {
 		if len(bad) == 0 {
 			return engine.Converged(), nil, nil
 		}
-		// Apply records a deferral and continues. Watch receives the error
-		// from ApplyStep and retries. The file check above stays mandatory.
 		if reloaded {
 			return engine.Status{}, nil, engine.Defer("warning, %s still differs after reload (%s). Run keelbox doctor %s", agentlimits.Slice(u.UID), strings.Join(bad, ", "), e.Cfg.Box)
 		}
@@ -550,7 +516,7 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 			owners = sliceOwners(ctx, e, uid)
 		}
 		if path := owners[prop]; path != "" && path != ours {
-			warnings = append(warnings, path+" sets "+prop+" ("+detail+")")
+			warnings = append(warnings, path+" sets "+prop+" ("+detail+"). Remove "+prop+" from that file to use keelbox's setting")
 		} else if old {
 			resizing = append(resizing, detail)
 		} else {
@@ -583,15 +549,16 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 	if c.CPUWeight > 0 && c.CPUWeight != l.CPUWeight {
 		add("CPUWeight", fmt.Sprintf("CPU weight %d, want %d", c.CPUWeight, l.CPUWeight), false, written["CPUWeight"] == strconv.Itoa(c.CPUWeight))
 	}
-	if l.SlowDown && c.AppSlice {
+	if l.SlowDown && c.AppMemoryHigh != nil {
+		got := *c.AppMemoryHigh
 		mark := sliceSettings(e, workSliceDropIn("app.slice"))["MemoryHigh"]
-		if mark != "" && c.MemoryHigh < 0 {
+		if mark != "" && got < 0 {
 			bad = append(bad, "no memory slow-down mark on the agent's services (app.slice)")
-		} else if want := highBytes(l, mem.RAM); mark != "" && want >= 0 && !sameLimit(c.MemoryHigh, want) {
-			detail := limitDifference("slow-down mark", c.MemoryHigh, want)
-			if pending && sameLimit(c.MemoryHigh, highBytes(l, doctor.Size.RAM)) {
+		} else if want := highBytes(l, mem.RAM); mark != "" && want >= 0 && !sameLimit(got, want) {
+			detail := limitDifference("slow-down mark", got, want)
+			if pending && sameLimit(got, highBytes(l, doctor.Size.RAM)) {
 				resizing = append(resizing, detail)
-			} else if !matchesWrittenLimit(mark, c.MemoryHigh, mem) {
+			} else if !matchesWrittenLimit(mark, got, mem) {
 				bad = append(bad, detail)
 			}
 		}
@@ -617,7 +584,7 @@ func verifyAgentLimits(ctx context.Context, e *engine.Env) []engine.Finding {
 	if !on || err != nil {
 		return nil
 	}
-	mem := limitMemInfo(e)
+	mem := forLimits(e, system.ReadMemory(ctx, e.X))
 	var out []engine.Finding
 	c, found, err := agentlimits.ReadAs(ctx, e.X, e.FS(u.Name), u.UID)
 	if err != nil {

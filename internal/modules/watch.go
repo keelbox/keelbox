@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
@@ -18,8 +19,8 @@ import (
 // two minutes, the events service, which reads the agent's events file
 // as the agent whenever it changes (ADR 0032), and the boot marker that
 // tells a power loss or crash from a reboot (ADR 0040), and the unit that
-// notes the agent's conversations at shutdown (ADR 0096). None changes the
-// box's configuration.
+// notes the agent's conversations at shutdown (ADR 0096). The watch run
+// also updates the limits and primer after a resize (ADR 0115).
 type Watch struct{}
 
 func (Watch) Name() string                { return "watch" }
@@ -119,7 +120,6 @@ func (Watch) Steps(e *engine.Env) []engine.Step {
 	agent := e.AgentUser()
 	steps := []engine.Step{
 		engine.DirStep("watch-dir", watch.Dir, 0o755, "root", "root"),
-		watch.SizeStep(agentSliceStep(true)),
 		engine.DirStep("power-dir", watch.PowerDir, 0o755, "root", "root"),
 		unitFileStep("boot-unit-file", watch.BootUnit, bootUnit, false),
 		engine.ServiceStep("boot-unit", watch.BootUnit),
@@ -172,22 +172,52 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 // Resize is the watch run's entire allowance from apply (ADR 0115).
 // Keep the deadline through each check, change and re-check. In particular
 // do not run the rest of Primer, which manages files in the agent's home.
-func Resize(ctx context.Context, e *engine.Env, host *snap.Host) error {
+func Resize(ctx context.Context, e *engine.Env, host *snap.Host) (held bool, err error) {
+	mem := forLimits(e, system.Memory{RAM: host.Memory})
+	if holdCeiling(ctx, e, mem) {
+		return true, nil
+	}
 	steps := []engine.Step{agentSliceStep(true)}
-	if _, on := limitsSlowDown(e.Cfg); on {
-		steps = append(steps, workSliceSteps()...)
+	if l, on := limitsSlowDown(e.Cfg); on {
+		steps = append(steps, workSliceSteps(memoryHigh(l, mem))...)
 	}
 	for _, step := range steps {
 		if _, err := engine.ApplyStep(ctx, e, "host", step); err != nil {
-			return err
+			return false, err
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if e.Cfg.PrimerEnabled() {
 		_, err := engine.ApplyStep(ctx, e, "primer", primerStep(renderPrimer(e, host)))
-		return err
+		return false, err
 	}
-	return nil
+	return false, nil
+}
+
+// Leave a tenth of the new ceiling free for allocations while systemd
+// reloads. A reload by something else can still lower it at any time.
+func holdCeiling(ctx context.Context, e *engine.Env, mem memInfo) bool {
+	l, _ := e.Cfg.AgentLimits()
+	ceiling := l.MemoryMax(mem.RAM)
+	if ceiling < 0 {
+		return false
+	}
+	u := e.AgentUser()
+	c, found, _ := agentlimits.ReadSlice(ctx, e.X, u.UID)
+	if !found || !c.HasMemoryMax {
+		return false
+	}
+	if c.MemoryMax >= 0 && (c.MemoryMax <= ceiling || sameCeiling(l, mem, c.MemoryMax)) {
+		return false
+	}
+	if sliceOwners(ctx, e, u.UID)["MemoryMax"] != fmt.Sprintf(agentSliceDropIn, u.UID) {
+		return false
+	}
+	var reader agentlimits.Reader = e.X
+	if c.Systemd {
+		reader = e.FS(u.Name)
+	}
+	return c.Memory < 0 || agentlimits.WorkingSet(reader, u.UID, c.Memory) > ceiling-ceiling/10
 }

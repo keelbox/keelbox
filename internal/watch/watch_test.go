@@ -104,13 +104,13 @@ func TestFollowSizeDeadline(t *testing.T) {
 	called := false
 	start := time.Now()
 	followSize(t.Context(), e, &st, &snapshot.Host{CPUs: 2, Memory: 4 << 30}, start,
-		func(ctx context.Context, _ *engine.Env, _ *snapshot.Host) error {
+		func(ctx context.Context, _ *engine.Env, _ *snapshot.Host) (bool, error) {
 			called = true
 			deadline, ok := ctx.Deadline()
 			if !ok || deadline.Before(start.Add(8*time.Second)) || deadline.After(time.Now().Add(8*time.Second)) {
 				t.Errorf("resize deadline %s after start", deadline.Sub(start))
 			}
-			return nil
+			return false, nil
 		})
 	if !called {
 		t.Fatal("confirmed resize skipped")

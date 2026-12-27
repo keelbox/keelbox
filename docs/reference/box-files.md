@@ -42,7 +42,7 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/run/keelbox.lock` | 0600 root | Held exclusively by `apply`. Unattended runs hold it shared and skip while an apply holds it. |
 | `/run/keelbox-daytwo.lock` | 0600 root | Held by one unattended run at a time. |
 | `/run/keelbox-installs.lock` | 0600 root | Held by the install service, `keelbox approve` and `keelbox deny`, the only writers of `requests.json`. |
-| `/var/lib/keelbox/watch/state.json` | 0644 root, dir 0755 | The watch run's heartbeat and state: watchdog restarts and give-ups, disk alerts sent, last session save, pending update count. Doctor fails when the heartbeat is over 10 minutes old. The file also records the size used for limits and any pending resize. |
+| `/var/lib/keelbox/watch/state.json` | 0644 root, dir 0755 | The watch run's heartbeat and state: watchdog restarts and give-ups, disk alerts sent, last session save, pending update count. Doctor fails when the heartbeat is over 10 minutes old. Apply and the watch run record the size used for limits here. The watch run also records any pending resize. |
 | `/var/lib/keelbox/watch/resume.json` | 0600 root | Written before keelbox reboots the box and at every orderly shutdown: each tmux pane that ran Claude Code or Codex and the command that reopens its conversation. Removed once replayed after boot, or 20 minutes after the boot if a pane did not come back. |
 | `/var/lib/keelbox/power/state.json` | 0644 root, dir 0755 | The current boot and the last unclean shutdown found, and when it was reported. |
 | `/var/lib/keelbox/power/clean-shutdown` | 0644 root | Touched at every orderly shutdown and removed at boot. A boot without it followed a power loss, crash or hard reset. |
@@ -105,7 +105,7 @@ Read it on the box with `sudo tail -n 3 /var/lib/keelbox/logbook.jsonl | jq .`.
 | `failed` | A box step failed and the run stopped; `error` says where. |
 | `interrupted` | The run was stopped between two steps, by Ctrl-C or from the computer that started it. `error` names the next step. |
 
-The watch run records a resize, any delay and the first failed attempt. Later failures go to the journal.
+A rewritten drop-in counts as a change even if apply defers a live limit that still differs after reload. The watch run records a resize, any delay and the first failed attempt. Later failures go to the journal.
 
 An `install` record is written when a request is installed, refused or denied, or starts waiting for approval. Its step is the request ID, such as `request-3f2a9c1e`, and it carries the account, the checked package names and, for a refusal, the reason in fixed words. Its `result` is `failed` only when apt-get did not install the packages. It never holds the agent's stated reason or apt's output.
 
@@ -130,9 +130,9 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 | `/etc/apt/apt.conf.d/52keelbox-unattended-upgrades` | host | unattended-upgrades reboots at the time in `host.auto_reboot`, or never; with `nightly` or `weekly` the watch run reboots instead. An `Origins-Pattern` entry per vendor repository keelbox added (`site=pkgs.tailscale.com`, `site=download.docker.com`, `site=cli.github.com`), added to Ubuntu's origins in `50unattended-upgrades`, so their updates install daily too ([updates between applies](release.md#updates-between-applies)). |
 | `/etc/hostname`, `/etc/hosts` | host | Set with `hostnamectl`. A `127.0.1.1 NAME # keelbox` line is added only if the name does not resolve. |
 | `/etc/default/locale`, timezone | host | Through `update-locale` and `timedatectl`. |
-| `/etc/systemd/system/user-UID.slice.d/50-keelbox-limits.conf` | host | `CPUWeight`, `IOWeight` and any `MemoryMax`, `MemorySwapMax` and `CPUQuota` for the agent account. In containers keelbox writes memory shares in bytes. It removes this file with `limits: {memory: none}` alone. Other drop-ins stay. The last file to set each property wins. |
-| `/etc/systemd/system/user@UID.service.d/50-keelbox-limits.conf` | host | Only with `users.agent.limits.memory` set: points the agent's user manager at `/etc/keelbox/agent-user`. |
-| `/etc/keelbox/agent-user/systemd/user/{app,background,user}.slice.d/50-keelbox-limits.conf` | host | Only with `users.agent.limits.memory` set: `MemoryHigh` at 90% of the ceiling on the agent's work slices. A running user manager gets it at runtime until it restarts. |
+| `/etc/systemd/system/user-UID.slice.d/50-keelbox-limits.conf` | host | `CPUWeight`, `IOWeight` and any `MemoryMax`, `MemorySwapMax` and `CPUQuota` for the agent account. In containers keelbox writes memory shares in bytes. It removes this file with `limits: {memory: none}` alone. Other drop-ins stay. The [last file to set each property](config.md#users) wins. |
+| `/etc/systemd/system/user@UID.service.d/50-keelbox-limits.conf` | host | With an explicit ceiling, points the agent's user manager at `/etc/keelbox/agent-user`. |
+| `/etc/keelbox/agent-user/systemd/user/{app,background,user}.slice.d/50-keelbox-limits.conf` | host | With an explicit ceiling, sets `MemoryHigh` at 90% of it on the agent's work slices. A running user manager gets it at runtime until it restarts. |
 | `/etc/systemd/system/user.slice.d/50-keelbox-limits.conf` | host | `CPUWeight` and `IOWeight` for logins against system services. Removed with `limits: {memory: none}` and no other limit. |
 | `/etc/systemd/user.conf.d/50-keelbox-oom.conf` | sessions | `DefaultOOMPolicy=continue`: when the kernel stops a process for memory, only that process ends, not the whole tmux pane with the agent CLI in it. |
 | `/etc/systemd/user/keelbox-tmux.service.d/50-keelbox-oom.conf`, `/etc/systemd/user/keelbox-claude-remote-control.service.d/50-keelbox-oom.conf` | host | Unless there are no limits: `OOMPolicy=continue`, so the unit keeps running when one of its processes is stopped at the memory ceiling. |
