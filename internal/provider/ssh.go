@@ -697,15 +697,14 @@ func (s *SSH) As(user string) *SSH {
 // bytes on macOS and the BSDs, including the terminating NUL; Linux allows 108.
 const sunPathMax = 104
 
-// controlDir makes the directory for ssh's connection-sharing socket, named
-// by ssh's %C: 40 hex characters. macOS's per-user temporary directory
-// (/var/folders/xx/.../T/) is long enough to push that socket path past
-// sunPathMax, and ssh then refuses every connection, so fall back to /tmp,
-// which every Unix has, when base is too long. The directory is mode 0700.
+// controlDir makes a mode 0700 directory for ssh's connection-sharing socket.
+// OpenSSH expands %C to 40 hex characters and first binds the socket at that
+// path plus a dot and 16 random characters. Fall back to /tmp if the temporary
+// path would be too long.
 func controlDir(base string) (string, error) {
-	const prefix, socket = "keelbox-ssh-", 40
+	const prefix, socket, suffix = "keelbox-ssh-", 40, 17
 	// MkdirTemp appends up to 10 random digits; +2 for the two slashes.
-	if len(base)+len(prefix)+10+2+socket >= sunPathMax {
+	if len(base)+len(prefix)+10+2+socket+suffix >= sunPathMax {
 		base = "/tmp"
 	}
 	return os.MkdirTemp(base, prefix)
