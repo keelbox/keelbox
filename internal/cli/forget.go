@@ -255,6 +255,14 @@ func doctorSignIns(ctx context.Context, cfg *config.Config, o options, failed bo
 		return
 	}
 	states := signInStates(ctx, cfg, o, "", io.Discard)
+	refreshSignIns(cfg, o, signedInAlready(states), func() bool {
+		for _, st := range states {
+			if st.name == config.AgentClaudeCode && st.done {
+				return rcAnswers(ctx, cfg, st.sh) == rcBoth && rcAlreadyRunning(ctx, st.sh)
+			}
+		}
+		return false
+	})
 	if failed && allDown(states) != nil {
 		return // the doctor run itself said the box does not answer
 	}

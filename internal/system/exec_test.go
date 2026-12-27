@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -241,5 +242,28 @@ func TestInScope(t *testing.T) {
 		if got := inScope(c.c, c.u, c.booted); got != c.want {
 			t.Errorf("%s as uid %d, booted %v: scope %v", c.c, c.u.UID, c.booted, got)
 		}
+	}
+}
+
+func TestAccountFileLock(t *testing.T) {
+	if _, err := exec.LookPath("flock"); err != nil {
+		t.Skip("no flock")
+	}
+	path := filepath.Join(t.TempDir(), "lab.lock")
+	hold := func(fn func()) error {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", lockScript, "keelbox-lock", path)
+		return withLockChild(cmd, cancel, fn)
+	}
+	if err := hold(func() {
+		if err := hold(func() { t.Error("second writer entered") }); err == nil {
+			t.Error("acquired a busy lock")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold(func() {}); err != nil {
+		t.Fatalf("lock still held after update: %v", err)
 	}
 }

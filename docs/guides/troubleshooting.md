@@ -94,6 +94,10 @@ See [a machine already in use](machine-in-use.md) for what that accepts.
 
 On LXD or Incus the commands carry the container's name, or `NAME` when keelbox cannot read it; add `--project` or a `remote:` prefix as you would for that container. `Device already exists` means a `tun` device is there but does not work: `lxc config device remove NAME tun`, then add it again.
 
+### A swap file in a container
+
+A container uses its host's swap. An apply by an older keelbox may have left an unused `/swapfile` in it. To remove it, run `swapoff /swapfile; rm /swapfile` as root in the container. `swapoff` fails if the file was never on, which does no harm.
+
 ### A Proxmox container
 
 `CTID` is the container's number. `pct set` replaces the whole features list and the whole `devN` entry, so read them first:

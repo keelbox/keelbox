@@ -340,3 +340,33 @@ func TestNewFetcherEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// A version the index does not list, such as a release candidate, is told
+// apart from a download that failed a check.
+func TestBinaryOfAVersionNotListed(t *testing.T) {
+	c := newChannel(t)
+	f := c.fetcher(t)
+	if _, err := f.Binary(context.Background(), "v1.3.0-rc.1", "arm64"); !errors.Is(err, ErrNotListed) {
+		t.Errorf("a release candidate: %v", err)
+	}
+	c.bin = []byte("tampered")
+	if _, err := f.Binary(context.Background(), "v1.2.3", "arm64"); err == nil || errors.Is(err, ErrNotListed) {
+		t.Errorf("a tampered binary: %v", err)
+	}
+}
+
+func TestBinaryMissingPlatformOfListedVersion(t *testing.T) {
+	for _, current := range []string{"v1.2.3", "v1.3.0"} {
+		t.Run(current, func(t *testing.T) {
+			c := newChannel(t)
+			c.index.Version = current
+			if current == "v1.2.3" {
+				c.index.Checksums = nil
+			}
+			_, err := c.fetcher(t).Binary(t.Context(), "v1.2.3", "amd64")
+			if err == nil || errors.Is(err, ErrNotListed) || !strings.Contains(err.Error(), "lists no checksum") {
+				t.Fatalf("missing checksum for a listed version: %v", err)
+			}
+		})
+	}
+}

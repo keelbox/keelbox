@@ -9,7 +9,7 @@
 - **keelbox up**: the guided, resumable setup; its progress per box is in `boxes/<box>.up.json` (ADR 0025), its answers before the config exists in `up-draft.json` (ADR 0035).
 - **Credential store**: the macOS Keychain or a Secret Service, holding the Hetzner API token on the laptop; a mode 600 file where neither exists (ADR 0026).
 - **Cloud-config snippet**: what `keelbox up` prints for a server the user creates in any provider's console (ADR 0028).
-- **Target / provider**: where the box runs and how keelbox reaches it: `local` (on the box), `ssh` (copy keelbox over, run there), `hetzner` (create the server via the Hetzner API, then ssh), `aws`, `digitalocean`, `gcp` (create the server through the cloud's own CLI, signed in on the laptop, then ssh), `vm` (create an Ubuntu VM on Linux with KVM or an Apple silicon Mac through Lima, then ssh; ADRs 0112 and 0114).
+- **Target / provider**: where the box runs and how keelbox reaches it: `local` (on the box), `ssh` (copy keelbox over, run there), `hetzner` (create the server via the Hetzner API, then ssh), `aws`, `digitalocean`, `gcp` (create the server through the cloud's own CLI, signed in on the laptop, then ssh), `vm` (create an Ubuntu VM on Linux with KVM or an Apple silicon Mac through Lima, then ssh; ADRs 0112 and 0116).
 - **Module**: a unit of box configuration (host, access, runtime, sessions, primer, logbook, previews, backup, notify, doctor, watch, permissions, agent-policy, agents, applied in that order): ordered steps plus verify checks.
 - **Step**: one idempotent check + apply pair.
 - **Plan / apply / doctor**: check only / converge / verify the running box.

@@ -10,16 +10,20 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runlock"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // shell runs commands on the box as one account: over SSH from a laptop, or
@@ -443,6 +447,17 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 	return out
 }
 
+// signedInAlready lists the sign-ins found complete before any prompts.
+func signedInAlready(states []signInState) []string {
+	var done []string
+	for _, st := range states {
+		if st.done {
+			done = append(done, st.name)
+		}
+	}
+	return done
+}
+
 // allDown is why no sign-in could be checked, when that is one reason for
 // all of them: the box does not answer. It is nil when any was checked.
 // sameForEveryAccount is an error that comes from the box, not the
@@ -535,6 +550,13 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 	// --api names the sign-in to run, so it runs where already signed in too:
 	// that is how an account moves from a plan to API billing.
 	again := o.force || o.api
+	// A retry can invalidate the old session. Keep the initial result
+	// only for sign-ins we leave alone, and record the rest on return.
+	var already []string
+	if !again {
+		already = signedInAlready(states)
+	}
+	defer func() { noteSignedIn(cfg, o, append(already, res.signed...)) }()
 	var todo []string
 	for _, st := range states {
 		if st.unchecked != nil {
@@ -792,7 +814,6 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 		}
 	}
 	res := signInAll(ctx, cfg, o, only, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
-	noteSignedIn(cfg, res.signed)
 	// What login did before a Ctrl-C it says itself; one at a question
 	// before any sign-in changed nothing, and Main says that.
 	stopSaid.Store(res.interrupted != "" || len(res.signed) > 0)
@@ -818,11 +839,71 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 	return 0
 }
 
-// noteSignedIn takes sign-ins done now off the list keelbox up left.
-func noteSignedIn(cfg *config.Config, signed []string) {
-	st, ok := loadUpState(cfg)
-	if !ok || len(st.Left) == 0 || len(signed) == 0 {
+// noteSignedIn takes sign-ins that are done off the list keelbox up left.
+func noteSignedIn(cfg *config.Config, o options, signed []string) {
+	refreshSignIns(cfg, o, signed, nil)
+}
+
+// Only probe Remote Control when it could clear a pending step. A login
+// that started the service has already checked it.
+func refreshSignIns(cfg *config.Config, o options, signed []string, remoteRunning func() bool) {
+	// A standalone config can name another server. With --local the
+	// sign-ins belong to this computer, whatever the config says.
+	if len(signed) == 0 || o.local || o.inUp {
 		return
+	}
+	path, err := filepath.Abs(o.configFile)
+	if err != nil || path != boxConfigPath(cfg.Box) || !boxNameRe.MatchString(cfg.Box) {
+		return
+	}
+	env := &engine.Env{Cfg: cfg, X: &system.Real{}}
+	if os.Geteuid() == 0 {
+		env.Facts.InvokingUser = os.Getenv("SUDO_USER")
+	}
+	st, save := signInRecord(env)
+	if save == nil {
+		return
+	}
+	// A writer can have truncated the record just before this read.
+	// Retry under the lock before deciding there is nothing to refresh.
+	if st.Stage == "" {
+		withSignInLock(env, func() { st, _ = signInRecord(env) })
+	}
+	if len(st.Left) == 0 {
+		return
+	}
+	checkRemote := cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control")
+	pending := contains(st.Left, config.AgentClaudeCode) || contains(st.Left, "remote-control")
+	if checkRemote && pending && remoteRunning != nil && remoteRunning() {
+		signed = append(signed, "remote-control")
+	}
+
+	// The service check can take several seconds. Only lock for the
+	// read and write, and keep any progress another login made meanwhile.
+	withSignInLock(env, func() { mergeSignIns(env, signed) })
+}
+
+func withSignInLock(env *engine.Env, update func()) {
+	lock := boxLockPath(env.Cfg.Box)
+	if user := env.Facts.InvokingUser; user != "" {
+		_ = system.WithUserLock(env.FS(user), lock, update)
+		return
+	}
+	l, err := runlock.Apply(lock, time.Second)
+	if err != nil {
+		return // up or another command still owns the record
+	}
+	defer l.Unlock()
+	update()
+}
+
+func mergeSignIns(env *engine.Env, signed []string) {
+	st, save := signInRecord(env)
+	// When Claude Code was skipped, up listed it once for both steps.
+	// Signing in on the box alone does not start Remote Control.
+	if env.Cfg.RemoteControl() && contains(signed, config.AgentClaudeCode) && !contains(signed, "remote-control") &&
+		contains(st.Left, config.AgentClaudeCode) && !contains(st.Left, "remote-control") {
+		st.Left = append(st.Left, "remote-control")
 	}
 	var left []string
 	for _, n := range st.Left {
@@ -830,8 +911,34 @@ func noteSignedIn(cfg *config.Config, signed []string) {
 			left = append(left, n)
 		}
 	}
-	st.Left = left
-	_ = saveUpState(cfg.Box, st)
+	if len(left) != len(st.Left) {
+		st.Left = left
+		save(st)
+	}
+}
+
+// A local doctor runs under sudo. The registry still belongs to the
+// invoking account, so read and replace its record as that account.
+func signInRecord(env *engine.Env) (upState, func(upState)) {
+	cfg := env.Cfg
+	if user := env.Facts.InvokingUser; user != "" {
+		files := env.FS(user)
+		if info, err := files.Stat(boxConfigPath(cfg.Box)); err != nil || !info.Exists {
+			return upState{}, nil
+		}
+		path := upStatePath(cfg.Box)
+		st, _ := decodeUpState(files.ReadFile(path))
+		return st, func(st upState) {
+			if data, err := encodeUpState(st); err == nil {
+				_ = files.WriteFile(path, data, 0o600, user, "")
+			}
+		}
+	}
+	if !isRegistered(cfg.Box) {
+		return upState{}, nil
+	}
+	st, _ := loadUpState(cfg)
+	return st, func(st upState) { _ = saveUpState(cfg.Box, st) }
 }
 
 var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)

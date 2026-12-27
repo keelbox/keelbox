@@ -1,4 +1,4 @@
-# 0114: Linux hosts for local VMs
+# 0116: Linux hosts for local VMs
 
 Date: 2026-12-25. Status: accepted. Extends ADR 0112.
 
