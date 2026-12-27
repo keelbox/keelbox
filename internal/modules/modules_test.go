@@ -219,6 +219,16 @@ func TestContainerLeavesSwapAlone(t *testing.T) {
 	}
 }
 
+func TestSwapStepConvergesInAnyContainer(t *testing.T) {
+	s := newSim(t)
+	s.container = "docker"
+	s.swap = []string{swapFile} // active, without a line in /etc/fstab
+	st, err := swapStep(2<<30).Check(context.Background(), simEnv(t, s, testConfig(t, "")))
+	if err != nil || !st.OK {
+		t.Errorf("swap step in a Docker container: %+v, %v", st, err)
+	}
+}
+
 func TestMachineWithoutSwapGetsSwapFile(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
