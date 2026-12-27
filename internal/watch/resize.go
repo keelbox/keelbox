@@ -62,15 +62,24 @@ func (st *State) setSize(s *boxSize) {
 
 // SizeStep records the size apply set the limits for, even on a box that
 // has not run the watch service yet. Leave the heartbeat to the service.
-func SizeStep() engine.Step {
+func SizeStep(resize engine.Step) engine.Step {
 	return engine.Step{
-		Name: "limits-size",
+		Name:        "limits-size",
+		Bookkeeping: true,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			st, _ := ReadState(e.X)
-			if s := st.sizeOf(snapshot.ReadHost(ctx, e.X)); s != nil && (st.Size == nil || *st.Size != *s) {
-				return engine.Pending("record the agent's limits for %s", s), nil
+			s := st.sizeOf(snapshot.ReadHost(ctx, e.X))
+			if s == nil || st.Size != nil && st.Size.Matches(s.CPUs, s.RAM) {
+				return engine.Converged(), nil
 			}
-			return engine.Converged(), nil
+			// Keep the old baseline while a reload is still due, including
+			// when only a confirmed resize can justify a blind reload.
+			if st.Size != nil {
+				if status, err := resize.Check(ctx, e); err != nil || !status.OK {
+					return engine.Converged(), nil
+				}
+			}
+			return engine.Pending("record the agent's limits for %s", s), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			st, _ := ReadState(e.X)
@@ -83,7 +92,7 @@ func SizeStep() engine.Step {
 // ResizeFunc runs only the steps that depend on the box's size (ADR 0115).
 type ResizeFunc func(context.Context, *engine.Env, *snapshot.Host) error
 
-// confirmed waits for two consecutive, identical readings. Compare with
+// confirmed waits for two consecutive, matching readings. Compare with
 // the last size applied, so a gradual change that settles counts too.
 func (st *State) confirmed(next *boxSize) bool {
 	switch {
@@ -93,10 +102,11 @@ func (st *State) confirmed(next *boxSize) bool {
 		// An older box has no baseline. Apply checks the live limits
 		// independently, even if they were stale before the first run.
 		st.setSize(next)
-	case st.PendingSize != nil && *st.PendingSize == *next:
+	case st.PendingSize != nil && st.PendingSize.Matches(next.CPUs, next.RAM):
+		st.PendingSize = next
 		return true
 	default:
-		if p := st.PendingSize; p != nil && !p.Matches(next.CPUs, next.RAM) {
+		if st.PendingSize != nil {
 			st.SizeHeld, st.SizeFailed = false, false
 		}
 		st.PendingSize = next
@@ -114,41 +124,44 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 	if resize == nil || !st.confirmed(next) {
 		return
 	}
-	uid := e.AgentUser().UID
-	if uid < 0 {
+	u := e.AgentUser()
+	if u.UID < 0 {
 		return
 	}
+	run, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	l, _ := e.Cfg.AgentLimits()
 	ceiling := l.MemoryMax(next.RAM)
+	figure := agentlimits.Size(ceiling)
 	detail := fmt.Sprintf("The box changed from %s to %s. ", st.Size, next)
-	held := holdCeiling(e.X, uid, ceiling)
+	held := holdCeiling(run, e, u, ceiling)
 	var err error
+	if !held {
+		err = resize(run, e, host)
+	}
 	switch {
 	case held && st.SizeHeld:
 		return
 	case held:
-		// A freshly rendered primer would promise a ceiling we did not set.
-		detail += fmt.Sprintf("Lowering the ceiling to %s now could stop the agent's work. The watch run will try again when memory use falls.", agentlimits.Size(ceiling))
+		detail += fmt.Sprintf("Lowering the ceiling to %s now could stop the agent's work. The watch run will try again when memory use falls.", figure)
+	case err != nil:
+		detail += "The watch run could not finish updating the limits and primer. The intended memory ceiling was " + figure + "."
 	default:
-		run, cancel := context.WithTimeout(ctx, 8*time.Second)
-		err = resize(run, e, host)
-		cancel()
-		// A later drop-in or a missing controller can leave a different
-		// ceiling in force. Without a running slice report the configured one.
-		if err == nil {
-			if c, found := agentlimits.ReadSlice(e.X, uid); found {
-				ceiling = c.MemoryMax
-			}
+		// An override or a missing control can leave a different ceiling.
+		c, found, _ := agentlimits.ReadSlice(run, e.X, u.UID)
+		figure = ""
+		if found && c.HasMemoryMax {
+			figure = agentlimits.Size(c.MemoryMax)
 		}
 		switch {
-		case err != nil:
-			detail += "The watch run could not finish updating the limits and primer. The intended memory ceiling was " + agentlimits.Size(ceiling) + "."
-		case l.MemoryBytes >= next.RAM && ceiling >= next.RAM:
-			detail += FixedCeilingWarning(e.Cfg.Box, l.MemoryBytes, next.RAM)
-		case ceiling < 0:
+		case !found:
+			detail += "The watch run could not check the live memory ceiling."
+		case l.MemoryBytes >= next.RAM && c.MemoryMax == l.MemoryBytes:
+			detail += FixedCeilingWarning(e.Cfg.Box, c.MemoryMax, next.RAM)
+		case c.MemoryMax < 0:
 			detail += "The agent has no memory ceiling."
 		default:
-			detail += "The agent's memory ceiling is " + agentlimits.Size(ceiling) + "."
+			detail += "The agent's memory ceiling is " + figure + "."
 		}
 	}
 	rec := logbook.Record{Time: now, Kind: logbook.KindWatch, Changes: []engine.Change{{Module: "watch", Step: "box-resized", Detail: detail}}}
@@ -169,7 +182,10 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 	if !st.SizeHeld {
 		k, _ := events.Lookup("box-resized")
 		ev := events.Event{Time: now, Source: events.SourceWatch, Kind: k.Name, Level: k.Level, Box: e.Cfg.Box, Key: "watch:resize",
-			Fields: map[string]string{"old_size": st.Size.String(), "new_size": next.String(), "ceiling": agentlimits.Size(ceiling), "detail": detail}}
+			Fields: map[string]string{"old_size": st.Size.String(), "new_size": next.String(), "detail": detail}}
+		if figure != "" {
+			ev.Fields["ceiling"] = figure
+		}
 		if _, err := events.Emit(e.X, ev); err != nil {
 			e.Printf("keelbox watch-run: event %s: %v\n", k.Name, err)
 		}
@@ -183,13 +199,17 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 
 // Leave a tenth of the new ceiling free for allocations while systemd
 // reloads. A reload by something else can still lower it at any time.
-func holdCeiling(x system.Executor, uid int, ceiling int64) bool {
+func holdCeiling(ctx context.Context, e *engine.Env, u system.User, ceiling int64) bool {
 	if ceiling < 0 {
 		return false
 	}
-	c, found := agentlimits.ReadSlice(x, uid)
+	c, found, _ := agentlimits.ReadSlice(ctx, e.X, u.UID)
 	if !found || !c.HasMemoryMax || c.MemoryMax >= 0 && c.MemoryMax <= ceiling {
 		return false
 	}
-	return c.Memory < 0 || agentlimits.WorkingSet(x, uid, c.Memory) > ceiling-ceiling/10
+	var reader agentlimits.Reader = e.X
+	if c.Systemd {
+		reader = e.FS(u.Name)
+	}
+	return c.Memory < 0 || agentlimits.WorkingSet(reader, u.UID, c.Memory) > ceiling-ceiling/10
 }

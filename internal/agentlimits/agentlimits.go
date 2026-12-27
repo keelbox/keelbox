@@ -7,13 +7,17 @@
 package agentlimits
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Slice is the agent's systemd slice.
@@ -33,6 +37,9 @@ type Reader interface {
 
 // Counters is the slice's cgroup now. A limit of -1 is none ("max").
 type Counters struct {
+	// Systemd means root could only read the system manager's properties,
+	// which do not include the cgroup's throttling and OOM counters.
+	Systemd bool
 	// QuotaPercent is cpu.max as systemd's CPUQuota: 100 is one CPU; 0
 	// is no quota.
 	QuotaPercent int
@@ -55,18 +62,14 @@ type Counters struct {
 	HighEvents, MaxEvents, OOMKills uint64
 }
 
-// Read reads the slice's cgroup; found is false when the slice is not
-// there (the agent has no process running and no lingering).
-func Read(x Reader, uid int) (c Counters, found bool) { return ReadAs(x, x, uid) }
-
-// ReadAs is Read with the reader for the agent's own part of the tree:
+// ReadAs also reads the agent's own part of the tree:
 // systemd hands the user manager's cgroups to the account, and root's file
 // calls refuse a path another account can change (ADR 0015), so the mark on
 // app.slice is read as the agent.
-func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
-	c, found = ReadSlice(x, uid)
-	if !found {
-		return c, false
+func ReadAs(ctx context.Context, x system.Executor, agent Reader, uid int) (Counters, bool, error) {
+	c, found, err := ReadSlice(ctx, x, uid)
+	if !found || c.Systemd {
+		return c, found, err
 	}
 	if b, err := agent.ReadFile(AppDir(uid) + "/memory.high"); err == nil {
 		c.AppSlice = true
@@ -74,22 +77,27 @@ func ReadAs(x, agent Reader, uid int) (c Counters, found bool) {
 			c.MemoryHigh = parseBytes(strings.TrimSpace(string(b)))
 		}
 	}
-	return c, true
+	return c, true, nil
 }
 
 // ReadSlice reads just the account slice, without entering the user
-// manager's delegated subtree.
-func ReadSlice(x Reader, uid int) (c Counters, found bool) {
+// manager's delegated subtree. An absent slice returns false, nil. In an
+// unprivileged container root's path check can refuse the whole tree
+// (ADR 0091). Ask PID 1 instead.
+func ReadSlice(ctx context.Context, x system.Executor, uid int) (c Counters, found bool, err error) {
 	dir := Dir(uid)
+	stat, err := x.ReadFile(dir + "/cpu.stat")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return systemdSlice(ctx, x, uid)
+	}
 	read := func(name string) (string, bool) {
 		b, err := x.ReadFile(dir + "/" + name)
 		return strings.TrimSpace(string(b)), err == nil
 	}
 	cpuMax, ok := read("cpu.max")
-	stat, statOK := read("cpu.stat")
 	m, memOK := read("memory.max")
-	if !ok && !statOK && !memOK {
-		return Counters{}, false
+	if !ok && err != nil && !memOK {
+		return Counters{}, false, nil
 	}
 	c.HasCPUQuota, c.HasMemoryMax = ok, memOK
 	c.QuotaPercent = parseCPUMax(cpuMax)
@@ -107,12 +115,50 @@ func ReadSlice(x Reader, uid int) (c Counters, found bool) {
 	c.MemorySwapMax = parseBytes(swap)
 	cur, _ := read("memory.current")
 	c.Memory = parseBytes(cur)
-	kv := keyValues(stat)
+	kv := keyValues(string(stat))
 	c.UsageUsec, c.Periods, c.Throttled, c.ThrottledUsec = kv["usage_usec"], kv["nr_periods"], kv["nr_throttled"], kv["throttled_usec"]
 	ev, _ := read("memory.events")
 	kv = keyValues(ev)
 	c.HighEvents, c.MaxEvents, c.OOMKills = kv["high"], kv["max"], kv["oom_kill"]
-	return c, true
+	return c, true, nil
+}
+
+func systemdSlice(ctx context.Context, x system.Executor, uid int) (Counters, bool, error) {
+	const props = "ActiveState,CPUQuotaPerSecUSec,CPUWeight,IOWeight,CPUUsageNSec,MemoryHigh,MemoryMax,MemorySwapMax,MemoryCurrent"
+	cmd := system.C("systemctl", "show", "-p", props, Slice(uid))
+	cmd.Timeout = 2 * time.Second
+	out, err := system.Output(ctx, x, cmd)
+	if err != nil {
+		return Counters{}, false, err
+	}
+	p := make(map[string]string)
+	for line := range strings.SplitSeq(out, "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		p[k] = v
+	}
+	if p["ActiveState"] == "inactive" {
+		return Counters{}, false, nil
+	}
+	c := Counters{Systemd: true, MemoryMax: parseBytes(p["MemoryMax"]), MemorySwapMax: parseBytes(p["MemorySwapMax"]),
+		MemoryHigh: parseBytes(p["MemoryHigh"]), Memory: parseBytes(p["MemoryCurrent"])}
+	if p["ActiveState"] != "active" || c.MemoryMax < 0 && p["MemoryMax"] != "infinity" {
+		return Counters{}, false, fmt.Errorf("could not read %s limits from systemd", Slice(uid))
+	}
+	c.HasMemoryMax = true
+	c.HasMemorySwapMax = c.MemorySwapMax >= 0 || p["MemorySwapMax"] == "infinity"
+	c.CPUWeight, _ = strconv.Atoi(p["CPUWeight"])
+	c.IOWeight, _ = strconv.Atoi(p["IOWeight"])
+	ns, _ := strconv.ParseUint(p["CPUUsageNSec"], 10, 64)
+	c.UsageUsec = ns / 1000
+	// systemctl formats the quota as a duration per second, e.g. 1s 500ms.
+	q := p["CPUQuotaPerSecUSec"]
+	if q == "infinity" {
+		c.HasCPUQuota = true
+	} else if d, err := time.ParseDuration(strings.NewReplacer(" ", "", "min", "m").Replace(q)); err == nil {
+		c.HasCPUQuota = true
+		c.QuotaPercent = int(d.Round(10*time.Millisecond) / (10 * time.Millisecond))
+	}
+	return c, true, nil
 }
 
 // WorkingSet discounts file cache the kernel can reclaim. The file count

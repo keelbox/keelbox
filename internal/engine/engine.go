@@ -79,6 +79,8 @@ type Step struct {
 	Name  string
 	Check func(ctx context.Context, e *Env) (Status, error)
 	Apply func(ctx context.Context, e *Env) error
+	// Bookkeeping records what apply did. Omit it from plan and doctor's drift.
+	Bookkeeping bool
 	// Soft steps do not stop the run when they fail: the failure is
 	// recorded and later steps still apply. Only for steps nothing later
 	// depends on, such as one agent CLI from a vendor's moving installer.
@@ -178,6 +180,9 @@ func Plan(ctx context.Context, e *Env, mods []Module) []PlanItem {
 			continue
 		}
 		for _, s := range m.Steps(e) {
+			if s.Bookkeeping {
+				continue
+			}
 			st, err := s.Check(ctx, e)
 			out = append(out, PlanItem{Change: Change{Module: m.Name(), Step: s.Name, Detail: plain.Text(st.Detail)}, OK: err == nil && st.OK, Err: err})
 		}
@@ -293,6 +298,9 @@ func Doctor(ctx context.Context, e *Env, mods []Module) []Finding {
 			continue
 		}
 		for _, s := range m.Steps(e) {
+			if s.Bookkeeping {
+				continue
+			}
 			st, err := s.Check(ctx, e)
 			switch {
 			case err != nil && s.User != "":

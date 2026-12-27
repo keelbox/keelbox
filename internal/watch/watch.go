@@ -257,7 +257,7 @@ func agentUsage(ctx context.Context, e *engine.Env, now time.Time) *snapshot.Age
 	if u.UID < 0 {
 		return nil
 	}
-	c, found := agentlimits.ReadAs(e.X, e.FS(u.Name), u.UID)
+	c, found, _ := agentlimits.ReadAs(ctx, e.X, e.FS(u.Name), u.UID)
 	if !found {
 		return nil
 	}

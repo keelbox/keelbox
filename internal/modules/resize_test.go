@@ -47,7 +47,7 @@ func TestApplyAfterLiveResize(t *testing.T) {
 		old := s.content(dir + "/memory.max")
 		s.resize(ram, 2<<30, 4)
 		want := fmt.Sprint(ram * 90 / 100 &^ 4095)
-		st, err := agentSliceStep().Check(t.Context(), e)
+		st, err := agentSliceStep(false).Check(t.Context(), e)
 		if err != nil || st.OK || s.content(dir+"/memory.max") != old {
 			t.Errorf("check after resize: %+v, %v", st, err)
 		}
@@ -85,7 +85,7 @@ func TestAgentSliceLiveDrift(t *testing.T) {
 		if f.Level != engine.LevelFail || !strings.Contains(f.Detail, tc.description) {
 			t.Errorf("%s: %+v", tc.file, f)
 		}
-		change, err := engine.ApplyStep(t.Context(), e, "host", agentSliceStep())
+		change, err := engine.ApplyStep(t.Context(), e, "host", agentSliceStep(false))
 		if err != nil || change == nil || strings.TrimSpace(s.content(dir+"/"+tc.file)) == tc.wrong {
 			t.Fatalf("%s: %v, %v", tc.file, change, err)
 		}
@@ -126,7 +126,7 @@ func TestAgentSliceOwnerLimits(t *testing.T) {
 	}
 	s.AddFile(last, "[Slice]\nCPUQuota = 100%\nMemoryMax=1073741824\nMemorySwapMax=0\n", 0o644)
 	s.AddFile(dir+"/cpu.max", "100000 100000\n", 0o644)
-	if st, err := agentSliceStep().Check(t.Context(), e); err != nil || !st.OK {
+	if st, err := agentSliceStep(false).Check(t.Context(), e); err != nil || !st.OK {
 		t.Errorf("owner's CPU quota: %+v, %v", st, err)
 	}
 }
@@ -167,7 +167,7 @@ func TestResizeTolerance(t *testing.T) {
 		watchTick(t, e)
 		watchTick(t, e)
 		resizeEvents(t, s, 0)
-		if st, err := agentSliceStep().Check(t.Context(), e); err != nil || !st.OK {
+		if st, err := agentSliceStep(false).Check(t.Context(), e); err != nil || !st.OK {
 			t.Errorf("small change before reload: %+v, %v", st, err)
 		}
 		s.reloadAgentSlice()
@@ -183,19 +183,24 @@ func TestResizeTolerance(t *testing.T) {
 }
 
 func TestResizeThreshold(t *testing.T) {
-	for _, tc := range []struct{ start, delta int64 }{{1024, 64}, {5000, 250}} {
+	for _, tc := range []struct{ start, delta int64 }{{1024, 64}, {1024, -64}, {5000, 250}, {5000, -250}} {
 		s, e, dir := resizeBox(t, "")
 		s.resize(tc.start<<20, 2<<30, 4)
 		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
 			t.Fatal(err)
 		}
 		old := s.content(dir + "/memory.max")
-		s.resize((tc.start+tc.delta-1)<<20, 2<<30, 4)
+		s.AddFile(dir+"/memory.current", "0", 0o444)
+		inside := tc.delta - 1
+		if tc.delta < 0 {
+			inside = tc.delta + 1
+		}
+		s.resize((tc.start+inside)<<20, 2<<30, 4)
 		if res, err := engine.Apply(t.Context(), e, All()); err != nil || len(res.Changes) != 0 {
 			t.Errorf("below %d MiB threshold: %v, %v", tc.delta, res.Changes, err)
 		}
 		s.resize((tc.start+tc.delta)<<20, 2<<30, 4)
-		if st, err := agentSliceStep().Check(t.Context(), e); err != nil || st.OK {
+		if st, err := agentSliceStep(false).Check(t.Context(), e); err != nil || st.OK {
 			t.Errorf("at %d MiB threshold: %+v, %v", tc.delta, st, err)
 		}
 		watchTick(t, e)
@@ -302,7 +307,7 @@ func TestWatchResize(t *testing.T) {
 func TestWatchResizeWaitsForTheBalloon(t *testing.T) {
 	s, e, dir := resizeBox(t, "")
 	old := s.content(dir + "/memory.max")
-	for _, mb := range []int64{4000, 4000, 3000, 3001, 3002, 4096, 3002, 2870, 2048} {
+	for _, mb := range []int64{4000, 4000, 3000, 2700, 2450, 4096, 3100, 2870, 2048} {
 		s.resize(mb<<20, 2<<30, 4)
 		watchTick(t, e)
 	}
@@ -434,10 +439,13 @@ func TestWatchResizeFailureRetries(t *testing.T) {
 	}
 }
 
-type brokenEventQueue struct{ system.Executor }
+type refuseWrite struct {
+	system.Executor
+	prefix string
+}
 
-func (x brokenEventQueue) WriteFile(path string, b []byte, mode fs.FileMode, owner, group string) error {
-	if strings.HasPrefix(path, events.QueueDir+"/") {
+func (x refuseWrite) WriteFile(path string, b []byte, mode fs.FileMode, owner, group string) error {
+	if strings.HasPrefix(path, x.prefix) {
 		return fs.ErrPermission
 	}
 	return x.Executor.WriteFile(path, b, mode, owner, group)
@@ -447,7 +455,7 @@ func TestWatchResizeEventFailure(t *testing.T) {
 	s, e, _ := resizeBox(t, "")
 	var log bytes.Buffer
 	e.Log = &log
-	e.X = brokenEventQueue{s}
+	e.X = refuseWrite{s, events.QueueDir + "/"}
 	s.resize(8<<30, 2<<30, 4)
 	for range 4 {
 		watchTick(t, e)
@@ -489,7 +497,7 @@ func TestWatchResizeFixedOrNone(t *testing.T) {
 			t.Errorf("%s primer: %.600s", limit, s.content(PrimerPath))
 		}
 		if limit == "none" {
-			if s.Ran("systemctl daemon-reload") || s.content(dir+"/memory.max") != "max\n" || strings.Contains(s.content(PrimerPath), "Everything you run shares") {
+			if s.Ran("systemctl daemon-reload") || s.content(dir+"/memory.max") != "max\n" || strings.Contains(s.content(PrimerPath), "The box config sets a shared ceiling of") {
 				t.Error("added a limit with memory: none")
 			}
 			continue
@@ -530,6 +538,9 @@ func TestWatchResizeMissingParts(t *testing.T) {
 		s.resize(2<<30, 2<<30, 4)
 		watchTick(t, e)
 		watchTick(t, e)
+		if ev := resizeEvents(t, s, 1)[0]; ev.Fields["ceiling"] != "" || strings.Contains(ev.Fields["detail"], "1.8 GB") {
+			t.Errorf("reported an unseen ceiling: %+v", ev.Fields)
+		}
 		if s.Ran("systemctl daemon-reload") || !strings.Contains(s.content(PrimerPath), "1.8 GB when this was written") {
 			t.Fatal("a missing slice needs no reload and the primer should still follow the box")
 		}
@@ -543,4 +554,255 @@ func TestWatchResizeMissingParts(t *testing.T) {
 			t.Fatal("disabled primer affected the resize")
 		}
 	})
+}
+
+func TestEarlierAgentSliceLimits(t *testing.T) {
+	const inherited = "/etc/systemd/system/user-.slice.d/10-users.conf"
+	for _, tc := range []struct{ name, cfg, file, setting, control, want string }{
+		{"inherited quota", "", inherited, "CPUQuota=150%", "cpu.max", "150000 100000"},
+		{"set-property", "", "", "CPUQuota=150%", "cpu.max", "150000 100000"},
+		{"inherited ceiling", "  agent:\n    limits: {cpu: 75%, memory: none}\n", inherited, "MemoryMax=2G", "memory.max", "2147483648"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, e, dir := resizeBox(t, tc.cfg)
+			uid := e.AgentUser().UID
+			path := tc.file
+			if path == "" {
+				path = fmt.Sprintf("/etc/systemd/system.control/user-%d.slice.d/50-CPUQuota.conf", uid)
+			}
+			s.AddFile(path, "[Slice]\n"+tc.setting+"\n", 0o644)
+			s.sliceDropIns = []string{path, fmt.Sprintf(agentSliceDropIn, uid)}
+			s.reloadAgentSlice()
+			res, err := engine.Apply(t.Context(), e, All())
+			if err != nil || len(res.Changes)+len(res.Deferred)+len(res.Failed) != 0 || s.Ran("systemctl daemon-reload") || s.content(dir+"/"+tc.control) != tc.want+"\n" {
+				t.Errorf("apply with %s: %+v, %v", tc.setting, res, err)
+			}
+			if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelOK {
+				t.Errorf("doctor with %s: %+v", tc.setting, f)
+			}
+		})
+	}
+}
+
+func TestSliceSettingsOnlyInSliceSection(t *testing.T) {
+	s, e, dir := resizeBox(t, "")
+	ours := fmt.Sprintf(agentSliceDropIn, e.AgentUser().UID)
+	last := strings.Replace(ours, "50-keelbox-limits", "90-mine", 1)
+	s.sliceDropIns = []string{ours, last}
+	s.AddFile(last, "[Slice]\nTasksMax=4000\n[Unit]\nMemoryMax=1G\n", 0o644)
+	s.AddFile(dir+"/memory.max", "1073741824\n", 0o644)
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelFail || strings.Contains(f.Detail, last) {
+		t.Errorf("a setting outside [Slice] hid drift: %+v", f)
+	}
+}
+
+func TestContainerCeilingUsesGuestRAM(t *testing.T) {
+	s, e, dir := resizeBox(t, "")
+	s.lxc, s.systemdRAM = true, 32<<30
+	s.reloadAgentSlice()
+	path := fmt.Sprintf(agentSliceDropIn, e.AgentUser().UID)
+	check := func(ram int64) {
+		t.Helper()
+		want := ram / 100 * 90
+		if !strings.Contains(s.content(path), fmt.Sprintf("MemoryMax=%d\n", want)) || s.content(dir+"/memory.max") != fmt.Sprintln(want&^4095) {
+			t.Errorf("memory.max %s, drop-in:\n%s", s.content(dir+"/memory.max"), s.content(path))
+		}
+	}
+	if res, err := engine.Apply(t.Context(), e, All()); err != nil || len(res.Deferred) != 0 {
+		t.Fatalf("apply in container: %+v, %v", res, err)
+	}
+	check(4 << 30)
+	s.resize(4000<<20, 2<<30, 4)
+	if res, err := engine.Apply(t.Context(), e, All()); err != nil || len(res.Changes) != 0 {
+		t.Errorf("small change rewrote a byte limit: %+v, %v", res.Changes, err)
+	}
+	check(4 << 30)
+	s.resize(2<<30, 2<<30, 4)
+	watchTick(t, e)
+	watchTick(t, e)
+	check(2 << 30)
+	delete(s.Files, "/proc/meminfo")
+	if res, err := engine.Apply(t.Context(), e, []engine.Module{Host{}}); err != nil || len(res.Deferred) != 1 {
+		t.Errorf("unknown guest RAM: %+v, %v", res, err)
+	}
+	check(2 << 30)
+}
+
+func TestResizeWithRefusedCgroup(t *testing.T) {
+	s, e, dir := resizeBox(t, limitsYAML)
+	s.lxc = true
+	s.Files["/sys/fs/cgroup"] = &system.FakeFile{Dir: true, Owner: "nobody", Mode: 0o755}
+	if _, err := s.ReadFile(dir + "/memory.max"); err == nil {
+		t.Fatal("root could read the cgroup")
+	}
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	s.Calls = nil
+	s.resize(2<<30, 2<<30, 2)
+	s.AddFile(dir+"/memory.current", fmt.Sprint(1800<<20), 0o444)
+	s.AddFile(dir+"/memory.stat", "file 0\nshmem 0\n", 0o444)
+	watchTick(t, e)
+	watchTick(t, e)
+	if st, _ := watch.ReadState(s); !st.SizeHeld || s.Ran("systemctl daemon-reload") {
+		t.Errorf("ignored current memory: %+v", st)
+	}
+	s.AddFile(dir+"/memory.stat", fmt.Sprintf("file %d\nshmem 0\n", 700<<20), 0o444)
+	watchTick(t, e)
+	if !s.Ran("systemctl daemon-reload") || s.content(dir+"/memory.max") != fmt.Sprintln(int64(2<<30)/100*70&^4095) {
+		t.Error("did not discount the agent's reclaimable cache and lower the ceiling")
+	}
+	// The agent's own view must not supply doctor with a figure.
+	s.AddFile(agentlimits.AppDir(e.AgentUser().UID)+"/memory.high", "1", 0o444)
+	f := verifyAgentLimits(t.Context(), e)[0]
+	if f.Level != engine.LevelOK || !strings.Contains(f.Detail, "CPU 150%") || !strings.Contains(f.Detail, "memory ceiling 1.4 GB") || !strings.Contains(f.Detail, "weight 50") {
+		t.Errorf("doctor after resize: %+v", f)
+	}
+	s.AddFile(dir+"/memory.max", "max\n", 0o644)
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelFail || !strings.Contains(f.Detail, "no memory ceiling") {
+		t.Errorf("unlimited slice: %+v", f)
+	}
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil || s.content(dir+"/memory.max") == "max\n" {
+		t.Errorf("apply ignored stale systemd limits: %v", err)
+	}
+}
+
+func TestResizeWithoutEitherReading(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	s.Files["/sys/fs/cgroup"] = &system.FakeFile{Dir: true, Owner: "nobody", Mode: 0o755}
+	s.Fail("systemctl show")
+	s.resize(2<<30, 2<<30, 4)
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || strings.Contains(f.Detail, "nothing runs") {
+		t.Errorf("doctor guessed the slice was absent: %+v", f)
+	}
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	watchTick(t, e)
+	if s.Ran("systemctl daemon-reload") {
+		t.Fatal("reloaded before confirmation")
+	}
+	watchTick(t, e)
+	ev := resizeEvents(t, s, 1)[0]
+	if !s.Ran("systemctl daemon-reload") || ev.Fields["ceiling"] != "" || strings.Contains(ev.Fields["detail"], "1.8 GB") {
+		t.Errorf("resize without a reading: %+v", ev.Fields)
+	}
+	s.Calls = nil
+	watchTick(t, e)
+	if s.Ran("systemctl daemon-reload") {
+		t.Fatal("repeated a blind reload")
+	}
+}
+
+func TestSwapChangeIsFileDrift(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	for _, swap := range []int64{0, 1 << 30, 2 << 30} {
+		s.resize(4<<30, swap, 4)
+		drift := false
+		for _, f := range engine.Doctor(t.Context(), e, []engine.Module{Host{}}) {
+			if f.Check == "agent-limits" {
+				if f.Level == engine.LevelFail {
+					t.Errorf("swap %d: %+v", swap, f)
+				}
+				drift = drift || f.Level == engine.LevelWarn && strings.Contains(f.Detail, "50-keelbox-limits.conf")
+			}
+		}
+		if !drift {
+			t.Errorf("no drop-in warning for swap %d", swap)
+		}
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBalloonMovesDuringReload(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	s.resize(1813<<20, 2<<30, 4)
+	s.systemdRAM = 1854 << 20
+	res, err := engine.Apply(t.Context(), e, All())
+	if err != nil || len(res.Deferred)+len(res.Failed) != 0 || !s.Ran("systemctl daemon-reload") {
+		t.Fatalf("percentage resolved while RAM was moving: %+v, %v", res, err)
+	}
+}
+
+func TestWatchReadingsWithinThreshold(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	s.resize(2000<<20, 2<<30, 4)
+	watchTick(t, e)
+	s.resize(2050<<20, 2<<30, 4)
+	watchTick(t, e)
+	if st, _ := watch.ReadState(s); st.Size.RAM != 2050<<20 || !s.Ran("systemctl daemon-reload") {
+		t.Errorf("did not follow two matching readings: %+v", st)
+	}
+	resizeEvents(t, s, 1)
+}
+
+func TestRecordingSizeIsBookkeeping(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	s.resize(2<<30, 2<<30, 4)
+	s.reloadAgentSlice() // only the size record is behind
+	mods := []engine.Module{Watch{}}
+	for _, p := range engine.Plan(t.Context(), e, mods) {
+		if p.Step == "limits-size" && !p.OK {
+			t.Errorf("planned bookkeeping: %+v", p)
+		}
+	}
+	for _, f := range engine.Doctor(t.Context(), e, mods) {
+		if f.Check == "limits-size" {
+			t.Errorf("reported bookkeeping: %+v", f)
+		}
+	}
+	if _, err := engine.Apply(t.Context(), e, mods); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := watch.ReadState(s); st.Size.RAM != 2<<30 {
+		t.Errorf("apply did not record the size: %v", st.Size)
+	}
+}
+
+func TestReloadThatLeavesLimitsUnchanged(t *testing.T) {
+	s, e, dir := resizeBox(t, "")
+	s.resize(2<<30, 2<<30, 4)
+	s.OK("systemctl daemon-reload", "")
+	delete(s.Files, unitDir+watch.Timer)
+	res, err := engine.Apply(t.Context(), e, All())
+	if err != nil || len(res.Failed) != 0 || len(res.Deferred) != 1 || !strings.Contains(res.Deferred[0].Detail, "memory ceiling") || !s.has(unitDir+watch.Timer) {
+		t.Fatalf("stale limit stopped apply or went unreported: %+v, %v", res, err)
+	}
+	watchTick(t, e)
+	watchTick(t, e)
+	if st, _ := watch.ReadState(s); !st.SizeFailed || st.Size.RAM != 4<<30 {
+		t.Fatalf("watch accepted an ineffective reload: %+v", st)
+	}
+	resizeEvents(t, s, 0)
+	s.OnFunc("systemctl daemon-reload", s.run)
+	watchTick(t, e)
+	resizeEvents(t, s, 1)
+	if s.content(dir+"/memory.max") != fmt.Sprintln(int64(2<<30)*90/100&^4095) {
+		t.Error("watch failed to retry")
+	}
+}
+
+func TestDoctorDistinguishesFileDriftFromLiveDrift(t *testing.T) {
+	s, e, dir := resizeBox(t, limitsYAML)
+	s.AddFile(agentlimits.AppDir(e.AgentUser().UID)+"/memory.high", s.sliceHigh["app.slice"], 0o644)
+	e.Cfg = testConfig(t, "  agent:\n    limits: {cpu: 60%, memory: 80%, cpu_weight: 40}\n")
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelOK {
+		t.Errorf("the limits in the file are still in force: %+v", f)
+	}
+	s.AddFile(dir+"/memory.max", "max\n", 0o644)
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelFail || !strings.Contains(f.Detail, "no memory ceiling") {
+		t.Errorf("file drift hid a missing live limit: %+v", f)
+	}
+}
+
+func TestAgentLimitsWriteFailureStopsApply(t *testing.T) {
+	s, e, _ := resizeBox(t, "")
+	path := fmt.Sprintf(agentSliceDropIn, e.AgentUser().UID)
+	s.resize(4<<30, 0, 4)
+	e.X = refuseWrite{s, path}
+	if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "host/agent-limits") {
+		t.Fatalf("writing the drop-in should fail apply: %v", err)
+	}
 }

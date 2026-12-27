@@ -119,7 +119,7 @@ func (Watch) Steps(e *engine.Env) []engine.Step {
 	agent := e.AgentUser()
 	steps := []engine.Step{
 		engine.DirStep("watch-dir", watch.Dir, 0o755, "root", "root"),
-		watch.SizeStep(),
+		watch.SizeStep(agentSliceStep(true)),
 		engine.DirStep("power-dir", watch.PowerDir, 0o755, "root", "root"),
 		unitFileStep("boot-unit-file", watch.BootUnit, bootUnit, false),
 		engine.ServiceStep("boot-unit", watch.BootUnit),
@@ -173,7 +173,7 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 // Keep the deadline through each check, change and re-check. In particular
 // do not run the rest of Primer, which manages files in the agent's home.
 func Resize(ctx context.Context, e *engine.Env, host *snap.Host) error {
-	steps := []engine.Step{agentSliceStep()}
+	steps := []engine.Step{agentSliceStep(true)}
 	if _, on := limitsSlowDown(e.Cfg); on {
 		steps = append(steps, workSliceSteps()...)
 	}

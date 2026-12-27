@@ -85,6 +85,18 @@ func liveResizeChecks(t *testing.T, host, box, cfg string) {
 		logf(t, "PASS live resize to %s: the second watch run changed memory.max from %d to %d and updated the primer", size, old, got)
 	}
 
+	// The default drop-in has no quota, so an earlier one still applies.
+	const first = "/etc/systemd/system/user-.slice.d/10-users.conf"
+	defer must(t, host, "admin", "sudo rm -f "+first+" && sudo systemctl daemon-reload")
+	must(t, host, "admin", "sudo mkdir -p /etc/systemd/system/user-.slice.d && printf '%s\\n' '[Slice]' 'CPUQuota=150%' | sudo tee "+first+" && sudo systemctl daemon-reload")
+	if out, err := kb(t, "apply", cfg); err != nil || strings.Contains(out, "Deferred host/agent-limits") {
+		t.Fatalf("apply with the owner's quota: %v\n%s", err, out)
+	}
+	must(t, host, "agent", `awk '{print 100 * $1 / $2}' /sys/fs/cgroup/user.slice/user-$(id -u).slice/cpu.max`, "150")
+	if out, err := kb(t, "doctor", cfg); err != nil || strings.Contains(out, "warn  agent-limits") || !strings.Contains(out, "CPU 150%") {
+		t.Fatalf("doctor with the owner's quota: %v\n%s", err, out)
+	}
+
 	// A later drop-in takes precedence even after apply reloads systemd.
 	path := "/etc/systemd/system/user-" + strconv.FormatInt(number("id -u"), 10) + ".slice.d/90-mine.conf"
 	defer must(t, host, "admin", "sudo rm -f "+path+" && sudo systemctl daemon-reload")

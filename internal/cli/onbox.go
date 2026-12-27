@@ -119,7 +119,8 @@ func agentHelp(box string) string {
 
 // The agent can read its own slice without sudo, even between snapshots.
 var ownSlice = func() (agentlimits.Counters, bool) {
-	return agentlimits.ReadSlice(&system.Real{}, os.Getuid())
+	c, found, _ := agentlimits.ReadSlice(context.Background(), &system.Real{}, os.Getuid())
+	return c, found
 }
 
 // agentStatus reads the agent's slice and the world-readable snapshot
@@ -164,7 +165,7 @@ func agentStatus(stdout, stderr io.Writer) int {
 			v = fmt.Sprintf("%s of %s memory limit", agentlimits.Size(c.Memory), agentlimits.Size(c.MemoryMax))
 		}
 		row("agent", v)
-	} else if u := s.AgentUsage; u != nil && u.MemoryMax > 0 {
+	} else if u := s.AgentUsage; u != nil && u.Memory >= 0 && u.MemoryMax > 0 {
 		row("agent", fmt.Sprintf("%s of %s memory limit at last watch run", agentlimits.Size(u.Memory), agentlimits.Size(u.MemoryMax)))
 	}
 	if s.Updates != nil {

@@ -59,7 +59,7 @@ var userPages = []page{
 	{path: "guides/backups.md", title: "Back up and restore", words: 500},
 	{path: "guides/notifications.md", title: "Notifications", words: 350},
 	{path: "guides/reports.md", title: "Reports", words: 400},
-	{path: "guides/resize-park-resume.md", title: "Change size or pause billing: resize, park and resume", words: 690},
+	{path: "guides/resize-park-resume.md", title: "Change size or pause billing: resize, park and resume", words: 740},
 	{path: "guides/public-ssh.md", title: "Closing public SSH, and getting back in when locked out", words: 500, until: "Getting back in"},
 	{path: "guides/removing-a-box.md", title: "Remove a box", words: 750},
 	// Understand

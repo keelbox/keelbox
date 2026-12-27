@@ -41,21 +41,21 @@ at a time (stop a dev server before a browser test), and tell the human if
 memory runs out.{{end}}
 {{- end}}
 {{- if .MemoryMax}}
-Everything you run shares {{.MemoryMax}}.
-That includes sub-agents, test runners, builds, dev servers and containers alike.
+The box config sets a shared ceiling of {{.MemoryMax}}.
+It covers sub-agents, test runners, builds, dev servers and containers alike.
 {{- if .AboveRAM}}
 The box can run out of memory before you reach that ceiling.
 {{- else}}
 At the ceiling the kernel stops the largest process and the rest keep running.
 {{- if .MemoryHigh}}
-Your services slow down from {{.MemoryHigh}}.{{end}}
+Your services are set to slow down from {{.MemoryHigh}}.{{end}}
 {{- end}}
 {{- else}}
-Nothing holds your processes back short of all the memory. When it runs out
+The box config sets no memory ceiling. If the box runs out of memory,
 the whole box stalls, SSH included, and the kernel stops the largest process.
 {{- end}}
 Limit concurrent heavy jobs. The box can change size mid-session.
-Check ` + "`keelbox status`" + ` for current usage{{if .MemoryMax}} and the ceiling{{end}}.
+Check ` + "`keelbox status`" + ` for current usage and the ceiling.
 
 ## Rules
 - **Bind every service to 127.0.0.1**, never 0.0.0.0. In Compose:

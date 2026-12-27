@@ -58,6 +58,8 @@ type sim struct {
 	sliceHigh map[string]string
 	// sliceDropIns is systemd's load order when other files also set limits.
 	sliceDropIns []string
+	// systemdRAM overrides MemTotal for percentages resolved by systemd.
+	systemdRAM int64
 	// tmuxEnv is the agent's running tmux server's global environment;
 	// nil while no server runs.
 	tmuxEnv map[string]string
@@ -229,12 +231,8 @@ func (s *sim) reloadAgentSlice() {
 	if !s.has(dir + "/cpu.max") {
 		return
 	}
-	paths := s.sliceDropIns
-	if paths == nil {
-		paths = []string{fmt.Sprintf(agentSliceDropIn, uid)}
-	}
 	var unit strings.Builder
-	for _, p := range paths {
+	for _, p := range s.agentDropIns() {
 		unit.WriteString(s.content(p))
 	}
 	conf := engine.ParseEnvFile(unit.String())
@@ -253,13 +251,51 @@ func (s *sim) reloadAgentSlice() {
 			pct, _ := strconv.ParseInt(strings.TrimSuffix(value, "%"), 10, 64)
 			var kb int64
 			_, _ = fmt.Sscanf(s.content("/proc/meminfo"), "MemTotal: %d", &kb)
-			value = fmt.Sprint((kb * 1024 * pct / 100) &^ 4095)
+			ram := s.systemdRAM
+			if ram == 0 {
+				ram = kb << 10
+			}
+			value = fmt.Sprint((ram * pct / 100) &^ 4095)
+		case strings.HasSuffix(value, "G"):
+			n, _ := strconv.ParseInt(strings.TrimSuffix(value, "G"), 10, 64)
+			value = fmt.Sprint(n << 30)
 		default:
 			n, _ := strconv.ParseInt(value, 10, 64)
 			value = fmt.Sprint(n &^ 4095)
 		}
 		s.AddFile(dir+"/"+name, value+"\n", 0o644)
 	}
+}
+
+func (s *sim) agentDropIns() []string {
+	if s.sliceDropIns != nil {
+		return s.sliceDropIns
+	}
+	return []string{fmt.Sprintf(agentSliceDropIn, s.Users["agent"].UID)}
+}
+
+// PID 1 can still read the controls when root's path check refuses them.
+func (s *sim) showAgentSlice() string {
+	dir := agentlimits.Dir(s.Users["agent"].UID)
+	if !s.has(dir + "/cpu.stat") {
+		return "ActiveState=inactive\n"
+	}
+	value := func(file string) string {
+		switch v := strings.TrimSpace(s.content(dir + "/" + file)); v {
+		case "max":
+			return "infinity"
+		case "":
+			return "[not set]"
+		default:
+			return v
+		}
+	}
+	quota := "infinity"
+	if n, err := strconv.Atoi(strings.Fields(value("cpu.max"))[0]); err == nil {
+		quota = fmt.Sprintf("%dms", n/100)
+	}
+	return fmt.Sprintf("ActiveState=active\nCPUQuotaPerSecUSec=%s\nCPUWeight=%s\nIOWeight=50\nMemoryMax=%s\nMemorySwapMax=%s\nMemoryHigh=%s\nMemoryCurrent=%s\n",
+		quota, value("cpu.weight"), value("memory.max"), value("memory.swap.max"), value("memory.high"), value("memory.current"))
 }
 
 func res(out string) (system.Result, error) { return system.Result{Stdout: out}, nil }
@@ -804,7 +840,10 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			s.units[unit] = false
 		case "show":
 			if strings.Contains(c.String(), "-p DropInPaths") {
-				return res(strings.Join(s.sliceDropIns, " ") + "\n")
+				return res(strings.Join(s.agentDropIns(), " ") + "\n")
+			}
+			if unit == agentlimits.Slice(s.Users["agent"].UID) {
+				return res(s.showAgentSlice())
 			}
 			return res("0.0.0.0/0 ::/0\n")
 		}

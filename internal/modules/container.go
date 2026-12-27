@@ -46,12 +46,17 @@ type lxcHost struct {
 	name string // the container's name, or NAME when it cannot be known
 }
 
-// lxcContainer reports whether the box is an LXC container, and on which
-// kind of host. systemd-detect-virt prints "lxc" in LXC, LXD, Incus and
-// Proxmox containers, "none" outside a container.
-func lxcContainer(ctx context.Context, e *engine.Env) (lxcHost, bool) {
+// systemd-detect-virt prints "lxc" in LXC, LXD, Incus and Proxmox
+// containers, "none" outside a container.
+func containerType(ctx context.Context, e *engine.Env) string {
 	out, _ := system.Output(ctx, e.X, system.Cmd{Name: "systemd-detect-virt", Args: []string{"--container"}, Timeout: 10 * time.Second})
-	if out != "lxc" {
+	return out
+}
+
+// lxcContainer reports whether the box is an LXC container, and on which
+// kind of host.
+func lxcContainer(ctx context.Context, e *engine.Env) (lxcHost, bool) {
+	if containerType(ctx, e) != "lxc" {
 		return lxcHost{}, false
 	}
 	// The directory of the guest API socket belongs to the host's root,

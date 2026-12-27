@@ -96,3 +96,23 @@ func TestRunWithoutAnythingToRead(t *testing.T) {
 		t.Errorf("snapshot on a box with nothing to report: %+v %v %v", s, found, err)
 	}
 }
+
+func TestFollowSizeDeadline(t *testing.T) {
+	e, x := env(t, "")
+	x.AddUser("agent", 1001)
+	st := State{Size: &boxSize{CPUs: 2, RAM: 2 << 30}, PendingSize: &boxSize{CPUs: 2, RAM: 4 << 30}}
+	called := false
+	start := time.Now()
+	followSize(t.Context(), e, &st, &snapshot.Host{CPUs: 2, Memory: 4 << 30}, start,
+		func(ctx context.Context, _ *engine.Env, _ *snapshot.Host) error {
+			called = true
+			deadline, ok := ctx.Deadline()
+			if !ok || deadline.Before(start.Add(8*time.Second)) || deadline.After(time.Now().Add(8*time.Second)) {
+				t.Errorf("resize deadline %s after start", deadline.Sub(start))
+			}
+			return nil
+		})
+	if !called {
+		t.Fatal("confirmed resize skipped")
+	}
+}
