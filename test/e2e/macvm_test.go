@@ -348,6 +348,9 @@ want {again-43}`)
 	// Another box, stopped twice on its way. Without its marks its VM is not
 	// keelbox's to delete.
 	h.interrupted("starting the VM", up("kb-two")...)
+	// Lima can finish booting after Ctrl-C. Let the guest write its keys
+	// under its real name before changing the marks for the refusal test.
+	h.interrupted("keelbox apply: kb-two", "up", "kb-two", "--yes", "--skip-sign-in")
 	limaYAML := filepath.Join(dir, ".config/keelbox/vm/lima", vmName(t, h, "kb-two"), "lima.yaml")
 	marked, err := os.ReadFile(limaYAML)
 	if err != nil || !strings.Contains(string(marked), "box: kb-two") {
@@ -361,7 +364,6 @@ want {again-43}`)
 		t.Fatal(err)
 	}
 	// Each box is held to its own host keys.
-	h.interrupted("keelbox apply: kb-two", "up", "kb-two", "--yes", "--skip-sign-in")
 	known := filepath.Join(dir, ".config/keelbox/known_hosts")
 	good, err := os.ReadFile(known)
 	if err != nil {
