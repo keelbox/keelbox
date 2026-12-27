@@ -89,8 +89,10 @@ func (h vmHome) attached(box, commands string) {
 set timeout 30
 proc want {pattern} { expect -re $pattern {} timeout { puts "\nno $pattern"; exit 1 } eof { puts "\nended before $pattern"; exit 1 } }
 spawn ` + keelbox + " attach " + box + commands + `
+# A restored pane can repaint before tmux accepts the prefix key.
+after 300
 send "\002d"
-expect eof
+expect eof {} timeout { puts "detach timed out"; exit 1 }
 exit [lindex [wait] 3]`}
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 	out, err := cmd.CombinedOutput()
