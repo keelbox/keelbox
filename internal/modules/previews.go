@@ -280,7 +280,8 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 		switch {
 		case len(bad) > 0:
-			out = append(out, fail(mod, "binding", "Caddy listens off the tailnet at "+strings.Join(bad, ", ")+". Stop the listener with "+adminCommand(e, "sudo systemctl stop "+previews.CaddyUnit)))
+			stop := "sudo systemctl stop " + strings.Join([]string{previews.TimerUnit, previews.PathUnit, previews.SyncUnit, previews.CaddyUnit}, " ")
+			out = append(out, fail(mod, "binding", "Caddy listens off the tailnet at "+strings.Join(bad, ", ")+". Identify the conflicting listener with "+adminCommand(e, "sudo ss -Hltnp")+". Stop it and remove the binding. For keelbox previews, stop sync and Caddy with "+stop+". Then run keelbox apply "+e.Cfg.Box))
 		case len(good) > 0:
 			out = append(out, ok(mod, "binding", "Caddy listens on tailnet addresses only"))
 		default:

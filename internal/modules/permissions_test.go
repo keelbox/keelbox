@@ -132,7 +132,7 @@ func TestPermissionsConvergeInEachMode(t *testing.T) {
 		}
 		switch mode {
 		case config.PermissionsFull:
-			if s.Ran("sudo -n -l") {
+			if s.Ran("/usr/bin/sudo -n -l") {
 				t.Error("checked for a denial in full mode")
 			}
 			if !strings.Contains(s.content(agentSudoers), "agent ALL=(ALL:ALL) NOPASSWD:ALL") {

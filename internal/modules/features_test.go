@@ -233,8 +233,10 @@ func TestPreviewsDoctorFailsOnAPublicListener(t *testing.T) {
 		t.Errorf("tailnet listener: %+v", f)
 	}
 	s.listening += "LISTEN 0 4096 0.0.0.0:8402 0.0.0.0:* users:((\"caddy\",pid=9,fd=8))\n"
-	if f := find("binding"); f.Level != engine.LevelFail {
-		t.Errorf("public listener passed: %+v", f)
+	if f := find("binding"); f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo ss -Hltnp") ||
+		!strings.Contains(f.Detail, "sudo systemctl stop "+previews.TimerUnit+" "+previews.PathUnit+" "+previews.SyncUnit+" "+previews.CaddyUnit) ||
+		!strings.HasSuffix(f.Detail, "keelbox apply testbox") {
+		t.Errorf("public listener: %+v", f)
 	}
 	if f := find("firewall"); f.Level != engine.LevelOK {
 		t.Errorf("firewall: %+v", f)

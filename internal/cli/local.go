@@ -355,8 +355,8 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	var warnings []string
 	for _, m := range mods {
 		if m.Name() == "host" {
-			for _, f := range modules.SSHDChecks(ctx, e) {
-				if f.Level == engine.LevelFail {
+			for _, f := range modules.AfterApplyChecks(ctx, e) {
+				if f.Level != engine.LevelOK {
 					warnings = append(warnings, plain.Line(f.Detail))
 				}
 			}

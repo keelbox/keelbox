@@ -85,9 +85,45 @@ func TestApplyWarnsAboutSSHOverride(t *testing.T) {
 	x := e.X.(*system.Fake)
 	const file = "/etc/ssh/sshd_config.d/00-oops.conf"
 	x.AddFile(file, "PasswordAuthentication yes\n", 0o644)
+	x.AddFile("/usr/bin/sudo", "", 0o755)
+	x.OK("/usr/bin/sudo -n -l -U agent", "User agent is not allowed to run sudo on acme.\n")
 	x.OK("sshd -T", "passwordauthentication yes\nkbdinteractiveauthentication no\npermitrootlogin no\npermitemptypasswords no\npubkeyauthentication yes\nauthenticationmethods publickey\nx11forwarding no\nallowagentforwarding no\n")
 	var out bytes.Buffer
 	if code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &out); code != 0 || strings.Contains(out.String(), "box matches the config") || !strings.Contains(out.String(), "warning: SSH password authentication is on") || !strings.Contains(out.String(), "sudoedit "+file) {
 		t.Fatalf("exit %d: %s", code, out.String())
+	}
+}
+
+func TestApplyReportsEffectiveAccess(t *testing.T) {
+	const ssh = "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin no\npermitemptypasswords no\npubkeyauthentication yes\nauthenticationmethods publickey\nx11forwarding no\nallowagentforwarding no\n"
+	const denied = "User agent is not allowed to run sudo on acme.\n"
+	const grant = "User agent may run the following commands on acme:\n    (root) /usr/bin/id\n"
+	for _, tc := range []struct{ name, mode, stdout, stderr, warning string }{
+		{"rule", "auto", grant, "", "sudo lists a rule for agent"},
+		{"diagnostic", "manual", denied, "/etc/sudoers:4:1: syntax error", "every sudo on the box refuses the agent"},
+		{"unreadable", "manual", "", "", "could not check"},
+		{"X11", "auto", denied, "", "SSH X11 forwarding is on"},
+		{"denied", "auto", denied, "", ""},
+		{"full", "full", grant, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := gateEnv(t)
+			e.Cfg.Users.Agent.Permissions = tc.mode
+			e.Cfg.ApplyDefaults()
+			x := e.X.(*system.Fake)
+			x.AddFile("/usr/bin/sudo", "", 0o755)
+			x.On("/usr/bin/sudo -n -l -U agent", system.Result{Stdout: tc.stdout, Stderr: tc.stderr})
+			x.OK("sshd -T", ssh)
+			if tc.name == "X11" {
+				x.OK("sshd -T", strings.Replace(ssh, "x11forwarding no", "x11forwarding yes", 1))
+			}
+			var out, errOut bytes.Buffer
+			code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &errOut)
+			if code != 0 || x.Ran("/usr/bin/sudo -n") != (tc.mode != "full") ||
+				strings.Contains(out.String(), "The box matches the config") != (tc.warning == "") ||
+				strings.Contains(errOut.String(), "warning: "+tc.warning) != (tc.warning != "") {
+				t.Errorf("exit %d: %s\n%s", code, out.String(), errOut.String())
+			}
+		})
 	}
 }

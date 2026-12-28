@@ -266,6 +266,7 @@ func lstat(path string) (FileInfo, error) {
 		info.LinkTarget, _ = os.Readlink(path)
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		info.ID = FileID{device: uint64(st.Dev), inode: st.Ino}
 		info.Owner = uidName(int(st.Uid))
 		info.Group = gidName(int(st.Gid))
 	}

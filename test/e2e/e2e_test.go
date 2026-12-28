@@ -271,7 +271,7 @@ func TestBox(t *testing.T) {
 	permissionsChecks(t, host, cfg)
 	manualPermissionsChecks(t, host, box, cfg)
 	sessionChecks(t, host, box, cfg)
-	remoteControlChecks(t, host, cfg)
+	remoteControlChecks(t, host, box, cfg)
 	previewChecks(t, host, box, cfg)
 	backupChecks(t, host, box, cfg)
 	upgradeChecks(t, host, cfg)

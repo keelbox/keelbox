@@ -141,9 +141,8 @@ type Finding struct {
 	Check  string
 	Level  Level
 	Detail string
-	// Flaky marks a check that depends on the network or another machine
-	// (the tailnet, a backup repository): scheduled doctor alerts on it
-	// only when it fails twice in a row.
+	// Flaky marks a possibly transient failure, such as a timeout.
+	// Scheduled doctor alerts only when it fails twice in a row.
 	Flaky bool
 }
 

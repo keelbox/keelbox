@@ -132,7 +132,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 			Validate: visudo(agentSudoers),
 		}))
 	} else {
-		steps = append(steps, removeAgentSudoers(), groupMemberStep("agent-not-sudo", agent.Name, "sudo", false))
+		steps = append(steps, absentStep("agent-no-sudoers", agentSudoers), groupMemberStep("agent-not-sudo", agent.Name, "sudo", false))
 	}
 	steps = append(steps, sshdStep(agent.Name), cloudInitKeepStep())
 	steps = append(steps, rootNotExpiredStep(), bootstrapSudoersStep())
@@ -627,7 +627,17 @@ func firewallStep() engine.Step {
 	}
 }
 
-// SSHDChecks reads the effective settings for doctor and the warning at
+// AfterApplyChecks reports access settings that can still differ after
+// apply has put keelbox's files and group memberships in place.
+func AfterApplyChecks(ctx context.Context, e *engine.Env) []engine.Finding {
+	out := SSHDChecks(ctx, e)
+	if !e.Cfg.AgentSudo() {
+		out = append(out, verifyAgentSudo(ctx, e))
+	}
+	return out
+}
+
+// SSHDChecks reads the effective settings for doctor and the warnings at
 // the end of apply. The files alone cannot tell us which values won.
 func SSHDChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 	eff, err := system.SSHDConfig(ctx, e.X)
@@ -665,7 +675,11 @@ func SSHDChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 		} else if data, _ := e.X.ReadFile(sshdDropIn); string(data) == sshdConfig(user) {
 			fix = " despite " + sshdDropIn + ". As owner, check the main file and its includes for " + c.key + " with " + adminCommand(e, "sudoedit /etc/ssh/sshd_config, then sudo sshd -t && sudo systemctl reload ssh")
 		}
-		out = append(out, fail("host", c.check, c.problem+fix))
+		finding := fail
+		if c.check == "ssh-x11" {
+			finding = warn
+		}
+		out = append(out, finding("host", c.check, c.problem+fix))
 	}
 	return out
 }

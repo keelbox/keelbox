@@ -340,9 +340,9 @@ Flags:
 ```
 <!-- keelbox apply --help: end -->
 
-Each step is checked, changed if needed and checked again. A failed step stops the run, except an agent CLI that fails to install: the run continues and exits 1. Every apply is recorded in the [logbook](box-files.md#logbook).
+Apply checks each step and rechecks changes. A failed step normally stops apply. An agent CLI installation failure lets it continue but gives exit 1. The [logbook](box-files.md#logbook) records each run.
 
-A failed systemd reload stops apply. Overridden SSH settings and persistent limit mismatches give warnings. Recording box size counts as no change.
+A failed systemd reload stops apply. SSH overrides, persistent limit mismatches and `agent-sudo` findings outside `full` only warn. Recording box size counts as no change.
 
 - With provider `ssh` and an `--ssh-user` other than `target.ssh.user`, apply runs twice: as that account, then as the admin. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account).
 - In an LXC container without nesting, or without `/dev/net/tun` while Tailscale is on, apply stops before any change, exit 1, and prints the commands for the container's host: [an LXC container](../guides/troubleshooting.md#an-lxc-container).
@@ -375,7 +375,7 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Drift usually gives a `warn`. In `manual` and `auto`, sudo group membership, any sudo rule for the agent or an inconclusive check gives a `FAIL`. In these modes, `agent-sudo` warns when sudo denies access but skips an unreadable line. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+Drift usually warns. In `manual` and `auto`, `sudo` group membership, any rule listed for the agent or an inconclusive sudo check gives `FAIL`. In those modes `agent-sudo` warns only if every installed sudo refuses the agent and one reports a skipped line or another diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
 Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 

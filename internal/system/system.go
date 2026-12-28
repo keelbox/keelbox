@@ -69,8 +69,15 @@ func (e *ExitError) Error() string {
 	return plain.Text(fmt.Sprintf("%s: exit %d: %s", e.Cmd, e.Result.ExitCode, msg))
 }
 
-// FileInfo is the subset of file metadata keelbox converges.
+// FileID identifies a file across different names in the same executor.
+type FileID struct {
+	device, inode uint64
+	fake          *FakeFile
+}
+
+// FileInfo is the subset of file metadata keelbox uses.
 type FileInfo struct {
+	ID         FileID // Set by root's Stat.
 	Exists     bool
 	IsDir      bool
 	IsSymlink  bool
@@ -288,30 +295,31 @@ func AccountLookPath(f FS, home, name string) (string, error) {
 	}
 	for _, d := range strings.Split(UserPath(home), ":") {
 		p := d + "/" + name
-		if executable(f, p) {
+		if st, err := FollowStat(f, p); err == nil && st.Exists && !st.IsDir && st.Mode&0o111 != 0 {
 			return p, nil
 		}
 	}
 	return "", fmt.Errorf("%s: not on the account's PATH", name)
 }
 
-// executable reports whether p, after up to maxHops symlinks, is a file
-// with an execute bit.
-func executable(f FS, p string) bool {
-	for range maxHops {
+// FollowStat follows final symlinks using the same account for each hop.
+// A missing name is distinct from a broken link.
+func FollowStat(f FS, p string) (FileInfo, error) {
+	for hops := 0; ; hops++ {
 		st, err := f.Stat(p)
-		switch {
-		case err != nil || !st.Exists:
-			return false
-		case st.IsSymlink:
-			t := st.LinkTarget
-			if !path.IsAbs(t) {
-				t = path.Join(path.Dir(p), t)
+		if err != nil || !st.IsSymlink {
+			if err == nil && !st.Exists && hops > 0 {
+				err = fs.ErrNotExist
 			}
-			p = t
-			continue
+			return st, err
 		}
-		return !st.IsDir && st.Mode&0o111 != 0
+		if hops == maxHops || st.LinkTarget == "" {
+			return FileInfo{}, fmt.Errorf("cannot resolve link %s", p)
+		}
+		if path.IsAbs(st.LinkTarget) {
+			p = st.LinkTarget
+		} else {
+			p = path.Join(path.Dir(p), st.LinkTarget)
+		}
 	}
-	return false
 }

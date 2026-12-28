@@ -2,8 +2,8 @@
 // (docs/adr/0042-scheduled-doctor.md). It runs the same checks as keelbox
 // doctor, keeps the result in a root file a laptop's doctor never touches,
 // and raises an event only when a check changes state: doctor-failed when
-// it starts failing, doctor-cleared when it is ok again. A check that
-// depends on the network (Finding.Flaky) must fail twice in a row first.
+// it starts failing, doctor-cleared when it is ok again. A check marked
+// Finding.Flaky must fail twice in a row first.
 package doctorrun
 
 import (

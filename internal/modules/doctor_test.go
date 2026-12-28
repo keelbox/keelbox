@@ -97,6 +97,12 @@ func TestDoctorSSHOverride(t *testing.T) {
 	fs := engine.Doctor(t.Context(), e, All())
 	doctorRow(t, fs, "host", "ssh-password-auth", engine.LevelFail, "SSH password authentication is on", "keelbox ssh testbox --admin", "sudoedit "+override, "sudo sshd -t && sudo systemctl reload ssh")
 	doctorRow(t, fs, "host", "ssh-root-login", engine.LevelFail, "SSH permits root login", override)
+	s.AddFile(override, "X11Forwarding yes\n", 0o644)
+	fs = engine.Doctor(t.Context(), e, All())
+	doctorRow(t, fs, "host", "ssh-x11", engine.LevelWarn, "SSH X11 forwarding is on", "sudoedit "+override, "sudo sshd -t && sudo systemctl reload ssh")
+	if engine.Failed(fs) {
+		t.Fatal("X11 forwarding alone failed doctor")
+	}
 	delete(s.Files, override)
 	if engine.Failed(engine.Doctor(t.Context(), e, All())) {
 		t.Fatal("later file should not win")

@@ -230,8 +230,8 @@ func warn(module, check, detail string) engine.Finding {
 	return engine.Finding{Module: module, Check: check, Level: engine.LevelWarn, Detail: detail}
 }
 
-// flaky marks a finding that depends on the network or another machine:
-// scheduled doctor alerts on it only after two failing runs in a row.
+// Scheduled doctor alerts on a transient failure only after two failing
+// runs in a row.
 func flaky(f engine.Finding) engine.Finding {
 	f.Flaky = true
 	return f

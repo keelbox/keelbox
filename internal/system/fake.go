@@ -155,7 +155,7 @@ func (f *Fake) lstat(p string) (FileInfo, error) {
 		}
 		return FileInfo{}, nil
 	}
-	return FileInfo{Exists: true, IsDir: ff.Dir, IsSymlink: ff.Target != "", LinkTarget: ff.Target,
+	return FileInfo{ID: FileID{fake: ff}, Exists: true, IsDir: ff.Dir, IsSymlink: ff.Target != "", LinkTarget: ff.Target,
 		Mode: ff.Mode, Owner: ff.Owner, Group: ff.Group, Size: ff.size()}, nil
 }
 

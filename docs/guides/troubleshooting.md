@@ -191,22 +191,36 @@ keelbox up acme
 
 ### The agent's sudo rights
 
-In `auto` or `manual`, `agent-not-sudo` means the agent belongs to the `sudo` group. Run `keelbox apply acme` to remove that membership. Keep the group's rule.
+In `auto` or `manual`, run `keelbox apply acme` for `agent-not-sudo`. It removes the agent from `sudo` and deletes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Keep the group's rule.
 
-In these modes, an `agent-sudo` warning means the agent has no sudo now, but sudo skipped a line it could not read.
+`agent-sudo` fails if any installed sudo lists a rule or doctor cannot check them all. Ubuntu 26.04's `sudo.ws` can honour a rule that `sudo` skips. A warning means all refused the agent but one skipped a line or printed another message. Apply reports both outcomes as warnings.
 
-If sudo lists even one command for the agent, `agent-sudo` fails. Use `visudo` to remove the grant from the file doctor names, here `zz-oops`.
+Check the named program as admin. Substitute your agent's name.
 
 ```sh
 keelbox ssh acme --admin
-sudo visudo -f /etc/sudoers.d/zz-oops
+sudo visudo -c
+sudo /usr/bin/sudo.ws -n -l -U agent
 ```
 
-For a warning or an inconclusive check, run `sudo visudo -c` and `sudo -n -l -U agent` as the admin, using your agent's account name. To grant unrestricted sudo, set `users.agent.permissions: full` and run `keelbox apply acme`.
+For a `%build` grant, use `sudo gpasswd -d agent build`. For a direct grant, edit the named file with `sudo visudo -f /etc/sudoers.d/zz-oops`.
 
 ### An SSH setting
 
-For `ssh-password-auth`, sshd keeps the first `PasswordAuthentication` setting. Doctor and apply name an earlier drop-in when they find one. For `00-oops.conf`, remove the conflicting line, validate and reload.
+Doctor checks these effective settings with `sshd -T`. Only `ssh-x11` gives a warning. The other seven fail on a mismatch. Apply warns for all eight.
+
+| Check | Expected setting |
+|---|---|
+| `ssh-password-auth` | `PasswordAuthentication no` |
+| `ssh-kbd-interactive` | `KbdInteractiveAuthentication no` |
+| `ssh-root-login` | `PermitRootLogin no` |
+| `ssh-empty-passwords` | `PermitEmptyPasswords no` |
+| `ssh-pubkey` | `PubkeyAuthentication yes` |
+| `ssh-auth-methods` | `AuthenticationMethods publickey` |
+| `ssh-x11` | `X11Forwarding no` |
+| `ssh-agent-forwarding` | `AllowAgentForwarding no` for the agent |
+
+sshd keeps the first value. Remove the conflicting line in the earlier file doctor names, then validate and reload.
 
 ```sh
 keelbox ssh acme --admin
@@ -214,7 +228,7 @@ sudoedit /etc/ssh/sshd_config.d/00-oops.conf
 sudo sshd -t && sudo systemctl reload ssh
 ```
 
-Keep the admin session open while you test a new connection. If no file is named, check `/etc/ssh/sshd_config` and its `Match` blocks. Run `keelbox doctor acme` again.
+Keep the admin session open while testing a new connection. If no file is named, check `/etc/ssh/sshd_config` and its `Match` blocks. Run `keelbox doctor acme` again.
 
 ### A Docker check
 

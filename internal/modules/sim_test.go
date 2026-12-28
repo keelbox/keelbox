@@ -144,6 +144,7 @@ func newSim(t *testing.T) *sim {
 	for name, uid := range map[string]int{"systemd-network": 998, "systemd-timesync": 997, "systemd-resolve": 992} {
 		s.Users[name] = system.User{Name: name, UID: uid, GID: uid, Home: "/run/systemd"}
 	}
+	s.AddFile("/usr/bin/sudo", "", 0o755)
 	s.AddFile("/etc/sudoers", "%sudo ALL=(ALL:ALL) ALL\n", 0o440)
 	s.AddFile(cloudInitSudoers, "# Created by cloud-init\n\n# User rules for ubuntu\nubuntu ALL=(ALL) NOPASSWD:ALL\n", 0o440)
 	s.AddFile("/etc/shadow", "root:*:20000:0:99999:7:::\nubuntu:!:20000:0:99999:7:::\n", 0o640)
@@ -704,7 +705,7 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		shadow, _ := s.ReadFile("/etc/shadow")
 		s.AddFile("/etc/shadow", string(shadow)+name+":!:20000:0:99999:7:::\n", 0o640)
 		return res("")
-	case "sudo":
+	case "/usr/bin/sudo", "/usr/bin/sudo.ws", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo":
 		user := arg(3)
 		if c.User != "" || !slices.Equal(a, []string{"-n", "-l", "-U", user}) || !slices.Contains(c.Env, "LC_ALL=C") {
 			return failed(c)

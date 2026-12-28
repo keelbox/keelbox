@@ -167,6 +167,29 @@ func TestFakeUserFSFollowsLinksWithTheUsersRights(t *testing.T) {
 	}
 }
 
+func TestFileIDDistinguishesCopiesFromLinks(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"original", "copy"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("same"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(dir, "original"), filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	id := func(name string) FileID {
+		t.Helper()
+		st, err := lstat(filepath.Join(dir, name))
+		if err != nil || !st.Exists {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		return st.ID
+	}
+	if id("original") != id("alias") || id("original") == id("copy") {
+		t.Fatal("only links to the same file should have the same ID")
+	}
+}
+
 func TestParseStat(t *testing.T) {
 	st, err := parseStat("/p", "a1ff 0 0 9\n/etc\n")
 	if err != nil || !st.IsSymlink || st.LinkTarget != "/etc" || st.Owner != "root" || st.Mode != 0o777 {

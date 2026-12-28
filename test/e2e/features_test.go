@@ -1446,24 +1446,38 @@ func pinChecks(t *testing.T, host, series string) {
 // Only list sudo rights. The test never runs the permitted command.
 func doctorOverrideChecks(t *testing.T, host, cfg string) {
 	t.Helper()
-	for _, tc := range []struct{ file, line, check, fix string }{
-		{"/etc/sudoers.d/zz-keelbox-e2e", "agent ALL=(root) NOPASSWD: /usr/bin/id", "agent-sudo", "sudo visudo -f "},
-		{"/etc/ssh/sshd_config.d/00-keelbox-e2e.conf", "PasswordAuthentication yes", "ssh-password-auth", "sudoedit "},
-	} {
-		must(t, host, "admin", "test ! -e "+tc.file+" && echo '"+tc.line+"' | sudo install -m 0440 /dev/stdin "+tc.file)
+	const sudoFile = "/etc/sudoers.d/zz-keelbox-e2e"
+	const sshFile = "/etc/ssh/sshd_config.d/00-keelbox-e2e.conf"
+	denied := regexp.MustCompile(`(?m)^  ok    agent-sudo +the agent has no sudo$`)
+	check := func(file, line, row, message, fix string, wantExit int) {
+		t.Helper()
+		must(t, host, "admin", "test ! -e "+file+" && echo '"+line+"' | sudo install -m 0440 /dev/stdin "+file)
 		out, err := kb(t, "doctor", cfg)
-		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(out, "FAIL  "+tc.check) || !strings.Contains(out, tc.fix+tc.file) {
-			t.Errorf("doctor with %s: %v\n%s", tc.file, err, out)
+		if exit(err) != wantExit || !strings.Contains(out, row) || !strings.Contains(out, message) || !strings.Contains(out, fix+file) {
+			t.Errorf("doctor with %s: %v\n%s", file, err, out)
 		}
-		if tc.check == "ssh-password-auth" {
-			if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: SSH password authentication is on") || !strings.Contains(out, tc.file) {
-				t.Errorf("apply with %s: %v\n%s", tc.file, err, out)
-			}
+		if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: "+message) || !strings.Contains(out, fix+file) || strings.Contains(out, "The box matches the config") {
+			t.Errorf("apply with %s: %v\n%s", file, err, out)
 		}
-		must(t, host, "admin", "sudo rm -- "+tc.file)
-		if out, err := kb(t, "doctor", cfg); err != nil || !strings.Contains(out, "the agent has no sudo") {
-			t.Fatalf("doctor after removing %s: %v\n%s", tc.file, err, out)
+		must(t, host, "admin", "sudo rm -- "+file)
+		if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) || strings.Contains(out, row) {
+			t.Fatalf("doctor after removing %s: %v\n%s", file, err, out)
 		}
-		logf(t, "PASS doctor fails with %s and passes once removed", tc.file)
+		logf(t, "PASS doctor reports %s and clears it once %s is removed", row, file)
 	}
+	check(sudoFile, "agent ALL=(root) NOPASSWD: /usr/bin/id", "FAIL  agent-sudo", "sudo lists a rule for agent", "sudo visudo -f ", 1)
+	check(sshFile, "PasswordAuthentication yes", "FAIL  ssh-password-auth", "SSH password authentication is on", "sudoedit ", 1)
+	check(sshFile, "X11Forwarding yes", "warn  ssh-x11", "SSH X11 forwarding is on", "sudoedit ", 0)
+
+	// On Ubuntu 26.04 sudo-rs skips the digest, while sudo.ws lists the rule.
+	sum := strings.TrimSpace(must(t, host, "admin", "if test -e /usr/bin/sudo.ws; then sha256sum /usr/bin/id; else echo absent; fi"))
+	if sum == "absent" {
+		logf(t, "SKIP the digest rule because sudo.ws is absent.")
+		return
+	}
+	digest, _, _ := strings.Cut(sum, " ")
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(digest) {
+		t.Fatalf("unexpected sha256sum output: %q", sum)
+	}
+	check(sudoFile, "agent ALL=(root) NOPASSWD: sha256:"+digest+" /usr/bin/id", "FAIL  agent-sudo", "/usr/bin/sudo.ws lists a rule for agent", "sudo visudo -f ", 1)
 }
