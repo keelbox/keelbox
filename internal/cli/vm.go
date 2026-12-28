@@ -396,7 +396,9 @@ func (v *vmRun) waitForVM(r *vm.Record, cmd string) (vm.State, error) {
 		st.Running = false
 		return st, nil
 	}
-	if r.SSHReady(v.ctx) {
+	// attach has just checked, and a second check would be ten more silent
+	// seconds.
+	if cmd != "attach" && r.SSHReady(v.ctx) {
 		return st, nil
 	}
 	v.view.note("waiting for SSH, or for the VM to shut down (up to five minutes)")
@@ -413,6 +415,7 @@ func (v *vmRun) waitForVM(r *vm.Record, cmd string) (vm.State, error) {
 			// With an open port ssh's own timeout decides. Give a shutdown
 			// the full interval first, since the forward can outlive sshd.
 			if r.Listening(v.ctx) {
+				v.view.note("the SSH port of %s is open but silent. If connecting fails, run keelbox stop %s, then keelbox start %s", r.Box, v.ref, v.ref)
 				return st, nil
 			}
 			return st, v.noSSH()

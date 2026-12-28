@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -914,6 +915,28 @@ func TestLimaRetryAfterENOEXEC(t *testing.T) {
 	}
 	if err := v.Start(t.Context(), r); err != nil || starts != 2 || l.Downloads != 3 || !r.Listening(t.Context()) {
 		t.Fatalf("start: %v, %d attempts, %d downloads", err, starts, l.Downloads)
+	}
+}
+
+// A busy guest's sshd can take seconds to greet.
+func TestSSHReadyWaitsForASlowGreeting(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		time.Sleep(3 * time.Second)
+		_, _ = io.WriteString(c, "SSH-2.0-slow\r\n")
+	}()
+	r := &vm.Record{Port: l.Addr().(*net.TCPAddr).Port}
+	if !r.SSHReady(t.Context()) {
+		t.Error("gave up on a slow greeting")
 	}
 }
 

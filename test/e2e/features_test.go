@@ -150,7 +150,7 @@ systemctl start keelbox-watch.service`)
 	agent(0, "docker stop -t 1 kb-pool-check")
 
 	// A quiet job behind a detached prompt.
-	agent(0, "tmux new-window -d -n kb-job && tmux send-keys -t kb-job 'sleep 600 &' Enter && sleep 2")
+	agent(0, "tmux new-window -d -n kb-job && tmux send-keys -t kb-job 'sleep 1200 &' Enter && sleep 2")
 	h.run(0, "pool", "idle", "kb-one", "62")
 	// An open login would answer first. keelbox keeps its connection for a
 	// minute, and Lima's closes five minutes after the VM starts.

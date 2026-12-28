@@ -503,7 +503,7 @@ func testPoolWait(t *testing.T, budget, cmd, guest string) {
 		}
 		switch {
 		case guest == "no-greeting":
-			if code != 0 || !r.Listening(t.Context()) {
+			if code != 0 || !r.Listening(t.Context()) || !strings.Contains(out.String(), "If connecting fails, run keelbox stop blue, then keelbox start blue") {
 				t.Errorf("%s rejected a listening port: %s", cmd, out.String())
 			}
 		case guest == "interrupted":
