@@ -61,8 +61,9 @@ func machineNoun(cfg *config.Config) string {
 
 // destroyedStatus is a destroyed box's status in keelbox ls and keelbox
 // status --all: when, and the two ways on.
-func destroyedStatus(box string, at time.Time) string {
-	return "server destroyed " + day(at) + ": keelbox up " + box + " or keelbox forget " + box
+func destroyedStatus(cfg *config.Config, at time.Time) string {
+	box := cfg.Box
+	return machineNoun(cfg) + " destroyed " + day(at) + ": keelbox up " + box + " or keelbox forget " + box
 }
 
 // stdoutIsTerminal reports whether a person reads out as it is written;

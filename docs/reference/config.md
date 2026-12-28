@@ -65,7 +65,7 @@ Where the box runs and how keelbox reaches it.
 | `target.gcp.machine_type` | string | none | Required for `gcp`. An x86 machine type of the zone, such as `e2-medium`; the image is Ubuntu 24.04. Editing it does not change an existing VM; `resize` does, and rewrites this value. |
 | `target.gcp.disk_gb` | int | `50` | Boot disk size in GB, 10 to 65536, deleted with the VM. Used only at create: `resize` keeps the disk, and `resume` restores the size it had. |
 | `target.gcp.labels` | map | none | Extra VM labels. Lowercase letters, digits, `_` and `-`, the key starting with a letter. keelbox always adds `keelbox=true` and `keelbox-box=<box>`, which this map cannot name, and deletes only a VM with both. |
-| `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
+| `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. Editing them here does not. |
 | `target.vm.memory_gib` | int | `4` | At least 4. The Mac keeps 4 GB. |
 | `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
 | `target.vm.autostart` | string | `off` | `login` has macOS start the VM when you log in. `keelbox start` puts a change in force. |

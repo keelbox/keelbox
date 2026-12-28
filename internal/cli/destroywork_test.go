@@ -287,7 +287,9 @@ func TestDestroyRemembersAccessAfterConfigEdit(t *testing.T) {
 	want := "  Tailscale  remove the machine at https://login.tailscale.com/admin/machines\n" +
 		"  GitHub     revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n" +
 		"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n"
-	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "OpenAI") {
+	// Taken out of the config, Codex and its sign-in are still on the box.
+	want += "  OpenAI     if you signed in to Codex on it, revoke the box's sign-in in your ChatGPT or OpenAI account settings\n"
+	if !strings.Contains(out.String(), want) {
 		t.Errorf("after editing the config:\n%s", out.String())
 	}
 }

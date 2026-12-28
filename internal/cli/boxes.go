@@ -246,7 +246,7 @@ func listRow(name string) boxRow {
 	}
 	if m, ok := loadDestroyedMark(name); ok && makesMachine(cfg.Target.Provider) {
 		// keelbox destroy deleted the server and kept the config.
-		row.address, row.status, row.state = "-", destroyedStatus(name, m.At), stateDestroyed
+		row.address, row.status, row.state = "-", destroyedStatus(cfg, m.At), stateDestroyed
 	}
 	if m, ok := loadParkMark(name); ok && isCloud(cfg.Target.Provider) {
 		// No server, so no address; the date is when it was parked.
@@ -270,7 +270,7 @@ func statusCell(st ui.Style, s string) string {
 		return st.Tick() + " " + s
 	case strings.HasPrefix(s, stateBroken):
 		return st.Cross() + " " + painted
-	case strings.HasPrefix(s, stateParked), strings.HasPrefix(s, stateDestroyed), strings.HasPrefix(s, stateStopped):
+	case strings.HasPrefix(s, stateParked), strings.HasPrefix(s, stateDestroyed), strings.HasPrefix(s, "VM destroyed"), strings.HasPrefix(s, stateStopped):
 		return st.Faint(st.Bullet()) + " " + painted
 	case strings.Contains(s, ": keelbox "):
 		return st.Bang() + " " + painted

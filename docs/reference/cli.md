@@ -275,7 +275,7 @@ Flags:
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
 | `VM stopped` | The VM is off and its disk is present. | `keelbox start acme` |
 | `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
-| `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
+| `server destroyed <date>`, `VM destroyed <date>` | `keelbox destroy` deleted it. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
 `Which box?`, `keelbox status` and `keelbox status --all` use the same words.

@@ -136,6 +136,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 			}
 			return vmStopped{cfg.Box, ref}
 		}
+		if !r.Listening(ctx) {
+			return fmt.Errorf("the VM of %s runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop %s, then keelbox start %s", cfg.Box, ref, ref)
+		}
 		if !sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard).IsKnown() {
 			return fmt.Errorf("the SSH host key of %s is not pinned on this Mac any more; to read it from the VM's console again: keelbox start %s", cfg.Box, ref)
 		}

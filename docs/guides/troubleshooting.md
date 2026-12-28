@@ -18,7 +18,7 @@ sign-in
 
 `✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). A line that did not pass says why, and most end with the command that clears it. `drift, apply would change:` means a setting no longer matches the config: run `keelbox apply acme`. Doctor also runs on the box hourly by default, and `keelbox status` shows that result.
 
-After a long stop, `watch/last-run` can warn for two minutes while the first watch run is due. It writes a new heartbeat and status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
+After a long stop, `watch/last-run` can warn for two minutes while the first watch run is due. It writes a new heartbeat and status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. After a computer's sleep the check can fail until the next watch run, within about two minutes. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
 
 The box records every apply in its logbook. To read the last five, as the admin:
 

@@ -34,7 +34,7 @@ For a [Mac VM](mac-vm.md), start it first with `keelbox start acme`. The same ch
 
 destroy deletes only resources that carry keelbox's label, tag or description for this box. A resource of the same name that keelbox did not make stops the command and is left alone. On a parked box, it deletes the snapshot, after asking `Delete it without knowing?`. On AWS, while Lightsail is still making a snapshot of the box, destroy changes nothing and says when to run it again.
 
-Afterwards the config stays, and `keelbox ls` shows `server destroyed`. `keelbox up acme` creates a new, empty server from it; `keelbox forget acme` removes it.
+Afterwards the config stays, and `keelbox ls` shows `server destroyed` (`VM destroyed` for a VM). `keelbox up acme` creates a new, empty server from it; `keelbox forget acme` removes it.
 
 ## Forget a box
 
@@ -44,7 +44,7 @@ For a cloud box, run `keelbox destroy acme` first if the server is to go. forget
 
 ## What stays elsewhere
 
-Before deletion, keelbox asks a reachable box to sign out of Tailscale. Afterwards, `destroy` lists access to revoke from the config and local records. Skipped or unchecked sign-ins may have happened later. Check accounts you added yourself too.
+Before deletion, keelbox asks a reachable box to sign out of Tailscale. Afterwards, `destroy` lists the access to revoke. A line that starts with "if" is for a sign-in keelbox has no record of, such as one you made on the box yourself. Check accounts you added yourself too.
 
 - The machine in the Tailscale admin console, and any auth key made for it.
 - The agent's sign-ins: revoke its GitHub token and its Claude and OpenAI sessions in those accounts.

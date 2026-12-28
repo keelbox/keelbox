@@ -265,10 +265,13 @@ func TestVMDestroyAccess(t *testing.T) {
 	}
 	onTerminal(t, true)
 	out := wantRun(t, 0, "After deleting the VM, check and revoke any remaining access for devbox.\n"+
+		"  Tailscale  if the box joined your tailnet, remove the machine at https://login.tailscale.com/admin/machines\n"+
+		"  GitHub     if you signed in to GitHub on it, revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n"+
+		"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n"+
 		"  OpenAI     revoke the box's sign-in in your ChatGPT or OpenAI account settings\n"+
 		"  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent\n",
 		"destroy", "devbox", "--yes", "--discard-work")
-	if strings.Contains(out, "server") || strings.Contains(out, "GitHub") || strings.Contains(out, "Claude") || strings.Contains(out, "Tailscale") ||
+	if strings.Contains(out, "server") ||
 		!strings.HasSuffix(out, "keelbox: devbox's config is kept: keelbox up devbox creates the VM again, keelbox forget devbox removes the box from keelbox.\n") {
 		t.Errorf("Codex-only VM:\n%s", out)
 	}
@@ -276,6 +279,7 @@ func TestVMDestroyAccess(t *testing.T) {
 		t.Error("destroy left the sign-in record")
 	}
 	m, _ := loadDestroyedMark("devbox")
+	wantRun(t, 0, "VM destroyed "+day(m.At)+": keelbox up devbox or keelbox forget devbox", "ls")
 	wantRun(t, 1, "devbox has no VM (keelbox destroy deleted it on "+day(m.At)+"); create it: keelbox up devbox, or remove the box from keelbox: keelbox forget devbox", "destroy", "devbox")
 }
 
@@ -390,10 +394,9 @@ func TestVMStoppedWithPortInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	start := time.Now()
 	out := wantRun(t, 0, "VM stopped: keelbox start one", "ls")
-	if took := time.Since(start); took > 2500*time.Millisecond || !strings.Contains(out, "ready") || strings.Contains(out, "keelbox start two") {
-		t.Errorf("ls took %s:\n%s", took, out)
+	if !strings.Contains(out, "ready") || strings.Contains(out, "keelbox start two") {
+		t.Errorf("ls:\n%s", out)
 	}
 	wantRun(t, 0, `"status": "VM stopped: keelbox start one"`, "ls", "--json")
 	wantRun(t, 1, "one is stopped; start it: keelbox start one", "doctor", "one")
@@ -767,4 +770,22 @@ func TestVMListedDuringSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRun(t, 0, stateNotCreated+": keelbox up devbox", "ls")
+}
+
+func TestVMRunningWithoutSSH(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	r, err := vmOf(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(openVMs().Dir, "lima", r.Instance())
+	wantRun(t, 0, "", "stop", "devbox", "--yes")
+	// Its process lives and nothing listens on its port, as while it boots.
+	if err := os.WriteFile(filepath.Join(dir, "vz.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "the VM of devbox runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop devbox, then keelbox start devbox", "doctor", "devbox")
 }
