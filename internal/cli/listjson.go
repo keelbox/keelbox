@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"io"
-	"sort"
 	"strings"
 )
 
@@ -22,11 +21,8 @@ type listedBox struct {
 
 // cmdListJSON is keelbox ls --json: the rows of keelbox ls, as a JSON array.
 func cmdListJSON(stdout io.Writer) int {
-	boxes := append(registeredBoxes(), pendingBoxes()...)
-	sort.Strings(boxes)
 	out := []listedBox{}
-	for _, b := range boxes {
-		r := listRow(b)
+	for _, r := range listRows() {
 		addr, tailnet := strings.CutSuffix(r.address, " (tailnet)")
 		if addr == "-" {
 			addr = ""

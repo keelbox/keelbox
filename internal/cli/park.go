@@ -760,13 +760,13 @@ func destroyParked(ctx context.Context, cl cloud, cfg *config.Config, o options,
 	cl.sweep(ctx, logf)
 	mark, _ := loadParkMark(box)
 	st, _ := loadUpState(cfg)
+	stillValid(cfg, false, stdout)
 	forgetBox(cfg, mark.Address)
 	if st.Address != "" && st.Address != mark.Address {
 		provider.ForgetHost(knownHosts(cfg), st.Address)
 	}
 	forgetUpState(box)
 	forgetParkMark(box)
-	stillValid(cfg, false, stdout)
 	noteDestroyed(cfg, o, stdout, stderr)
 	return 0
 }

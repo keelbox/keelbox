@@ -189,7 +189,7 @@ The steps one by one: [your first box](../getting-started.md).
 
 - `up` writes the config to `~/.config/keelbox/boxes/<box>.yaml`. Until then the answers wait in `~/.config/keelbox/up-draft.json`, and the next `keelbox up` offers to carry on with them.
 - `keelbox up acme` continues at the first step not done. On a box that is set up it prints the closing screen again.
-- Setup flags leave an existing config alone. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
+- Setup flags leave an existing config alone. VM size and autostart flags prompt advice only when they differ. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
 - Until a cloud box's server is created, `--provider` moves the box to another cloud with your other answers kept, and on Hetzner `--location` and `--size` change where it is created. At a new price, `up` asks again, or without a terminal needs `--yes`. When the cloud refuses to create the server, `up` asks how to go on, or without a terminal prints these commands. After a create that fails for another reason, the server may exist, and these flags change nothing.
 - A second `up` on a box while one runs stops at once, and so does `keelbox create` on it: each names its own command to run once the other is done.
 - For Hetzner, `up` uploads your SSH public key to the project as `keelbox-<this computer's hostname>`, or reuses a project key with the same fingerprint.
@@ -260,7 +260,7 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads local files and checks each local VM's SSH port on the Mac. It shows the last known tailnet address, otherwise the public address or `this Mac`.
+`ls` checks each VM's Lima process files locally. If it cannot tell, it checks the Mac's SSH port. It shows the last known tailnet address, public address or `this Mac`.
 
 | Status | Means | Command |
 |---|---|---|
@@ -273,12 +273,12 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
-| `VM stopped` | The disk is present but the Mac's SSH port does not answer. | `keelbox start acme` |
+| `VM stopped` | The VM is off and its disk is present. | `keelbox start acme` |
 | `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
-| `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
+| `server destroyed <date>`, `VM destroyed <date>` | `keelbox destroy` deleted it. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
-`Which box?`, `keelbox status` and `keelbox status --all` use the same words.
+`Which box?`, `keelbox status` and `keelbox status --all` use the same words, but call a destroyed VM `server destroyed` too.
 
 ### plan
 
@@ -372,7 +372,7 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Each finding is `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. Only the box's scheduled doctor records its result and sends notifications. What a finding means: [check the box and fix problems](../guides/troubleshooting.md).
+Findings are `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. For two minutes after boot, an old watch heartbeat from before boot gives a warning. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
 Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 
@@ -404,7 +404,7 @@ Flags:
 | `REACH` | Means |
 |---|---|
 | `ok` | Reached, and the snapshot is under 10 minutes old. |
-| `stale (HH:MM)` | The snapshot is older: the box's watch run has stopped. |
+| `stale (HH:MM)` | Over 10 minutes old. Allow two minutes after boot for a fresh snapshot. |
 | `unreachable` | ssh did not reach the box. The reason is under the table. |
 | `parked`, `server destroyed`, `VM stopped` | As in [ls](#ls). All allow exit 0. A stopped VM has `"reach":"stopped"` in JSON. |
 | `no status` | The box gave no snapshot. The reason is under the table. |
@@ -566,18 +566,18 @@ Examples:
 
 Flags:
   --yes           delete without typing the box name; work that is only on the box still stops it
-  --discard-work  skip the check: delete the server with whatever work is only on it
+  --discard-work  skip the check and delete the box with whatever work is only on it
 ```
 <!-- keelbox destroy --help: end -->
 
-- destroy deletes only a server that carries keelbox's labels, with the firewall and address it created.
+- destroy checks the VM's marks or the server's labels. It removes any firewall and address it created.
 - A no to either question, or a wrong box name, deletes nothing and exits 1.
-- The config stays, so `keelbox up acme` creates the server again. `keelbox ls` shows `server destroyed`.
+- The config stays. `keelbox up acme` creates a new VM or server.
 - A box with both a server and a parked snapshot loses both.
 - On AWS, while a snapshot of the box is still being made, destroy changes nothing, exit 1.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
-What the check for work reads, and what else to delete: [remove a box](../guides/removing-a-box.md).
+For the work check and the list of access to revoke, see [remove a box](../guides/removing-a-box.md).
 
 ### forget
 

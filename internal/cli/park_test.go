@@ -620,11 +620,15 @@ func TestDestroyParkedBox(t *testing.T) {
 	if code, out := w.do(t, "destroy", options{}, str("y\nwrong\n")); code != 1 || len(w.writes()) != 0 || !strings.Contains(out, "Delete snapshot 1001 and everything in it? Type the box name to confirm: ") {
 		t.Errorf("the wrong name: exit %d\n%s", code, out)
 	}
+	if err := saveUpState("acme", upState{Via: viaHetzner, Stage: stageReady}); err != nil {
+		t.Fatal(err)
+	}
 	code, out := w.do(t, "destroy", options{}, str("y\nacme\n"))
 	if code != 0 || left(w) != others {
 		t.Fatalf("destroy: exit %d, left %s\n%s", code, left(w), out)
 	}
-	wantAll(t, "destroy", out, "keelbox: deleted snapshot 1001\n", "keelbox: deleted firewall keelbox-acme (id 7)\n")
+	wantAll(t, "destroy", out, "  Claude     revoke the box's sign-in in your Claude account settings\n", // read before the record goes
+		"keelbox: deleted snapshot 1001\n", "keelbox: deleted firewall keelbox-acme (id 7)\n")
 	if got := strings.Join(w.writes(), "\n"); got != "DELETE /images/1001\nDELETE /firewalls/7" {
 		t.Errorf("calls:\n%s", got)
 	}

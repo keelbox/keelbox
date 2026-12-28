@@ -74,15 +74,21 @@ func destroyWorkCheck(ctx context.Context, cfg *config.Config, ip string, o opti
 	st, box := o.style, cfg.Box
 	say(stdout, st, st.Faint(st.Bullet()), fmt.Sprintf("checking %s for work that exists only there", box))
 	p, err := boxProjects(ctx, cfg, ip, o)
-	override := fmt.Sprintf("keelbox destroy %s --yes --discard-work", box)
-	owner := "keelbox destroy " + box
+	ref, machine := boxRef(cfg, o.configFile), machineNoun(cfg)
+	advice := func(action string) string {
+		cmd := "keelbox destroy " + ref
+		if underAgent() {
+			return "Ask the owner to confirm on their terminal with " + cmd
+		}
+		return "To " + action + ", run " + cmd + " --yes --discard-work"
+	}
 	if err != nil {
 		why := fmt.Sprintf("could not check %s for work that exists only there (%v)", box, err)
 		if !stdinIsTerminal() {
-			failf(stderr, "not deleted: %s. Start the server and run it again, %s\n", why, orOwner("or delete it without the check: "+override, owner))
+			failf(stderr, "not deleted: %s. Make sure the %s is running and try again. %s", why, machine, advice("delete it without the check"))
 			return 1
 		}
-		sayAsIs(stdout, st, st.Bang(), why+". Deleting the server deletes whatever is on it.")
+		sayAsIs(stdout, st, st.Bang(), why+". Deleting the "+machine+" deletes whatever is on it.")
 		return confirmed(ask, "Delete it without knowing?", stdout)
 	}
 	here := p.OnlyHere()
@@ -90,12 +96,12 @@ func destroyWorkCheck(ctx context.Context, cfg *config.Config, ip string, o opti
 		say(stdout, st, st.Tick(), fmt.Sprintf("no work that is only on %s: %s", box, p.Summary()))
 		return 0
 	}
-	fmt.Fprint(stdout, workList(st, box, p))
+	fmt.Fprint(stdout, workList(st, cfg, ref, p))
 	if !stdinIsTerminal() {
-		failf(stderr, "not deleted: %s holds work that exists nowhere else. Push it or copy it off first, %s\n", box, orOwner("or delete it with the server: "+override, owner))
+		failf(stderr, "not deleted: %s holds work that exists nowhere else. Push it or copy it off first. %s", box, advice("delete it with the "+machine))
 		return 1
 	}
-	return confirmed(ask, "Delete this work with the server?", stdout)
+	return confirmed(ask, "Delete this work with the "+machine+"?", stdout)
 }
 
 // confirmed asks a question whose yes deletes something, No by default,
@@ -114,10 +120,10 @@ func confirmed(ask *prompt.Prompter, question string, stdout io.Writer) int {
 // workList is what destroy shows before it asks: each project with work
 // that is only on the box, at most snapshot.Shown, and how to keep it.
 // Names are the agent's: plain text, one line each.
-func workList(st ui.Style, box string, p *snapshot.Projects) string {
+func workList(st ui.Style, cfg *config.Config, ref string, p *snapshot.Projects) string {
 	here := p.OnlyHere()
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s on %s holds work that exists nowhere else:\n", p.Dir, box)
+	fmt.Fprintf(&b, "%s on %s holds work that exists nowhere else:\n", p.Dir, cfg.Box)
 	w := 0
 	for i, pr := range here {
 		if i < snapshot.Shown {
@@ -149,7 +155,7 @@ func workList(st ui.Style, box string, p *snapshot.Projects) string {
 	case p.Unlisted() > 0:
 		fmt.Fprintf(&b, "  and %d more that were not read\n", p.Unlisted())
 	}
-	keep := fmt.Sprintf("Deleting the server deletes it. To keep it, commit and push as the agent (keelbox ssh %s), or copy it off, before you delete.", box)
+	keep := fmt.Sprintf("Deleting the %s deletes it. To keep it, commit and push as the agent (keelbox ssh %s), or copy it off, before you delete.", machineNoun(cfg), ref)
 	if st.Live {
 		keep = ui.Hang(keep, st.Cols(), 0)
 	}

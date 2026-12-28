@@ -38,9 +38,16 @@ var watchService = rootService{
 	Description: "keelbox watch run", Command: watch.Command, DayTwo: true, Timeout: "1min",
 }
 
+const (
+	watchBootSec     = 90
+	watchAccuracySec = 15
+	// Allow another 15 seconds for the service to start and write its heartbeat.
+	firstWatchRun = (watchBootSec + watchAccuracySec + 15) * time.Second
+)
+
 var watchTimer = rootTimer{
 	Unit: watch.Timer, Header: ". Starts the watch run every two minutes.", Description: "keelbox watch schedule",
-	Service: watch.Service, Timer: []string{"OnBootSec=90s", "OnUnitActiveSec=2min", "AccuracySec=15s"},
+	Service: watch.Service, Timer: []string{fmt.Sprintf("OnBootSec=%ds", watchBootSec), "OnUnitActiveSec=2min", fmt.Sprintf("AccuracySec=%ds", watchAccuracySec)},
 }
 
 var eventsSyncService = rootService{
@@ -137,10 +144,19 @@ func (Watch) Steps(e *engine.Env) []engine.Step {
 	return append(steps, pathSteps("events-path", eventsPathUnit(agent.Home))...)
 }
 
-// Before the first watch run there is no heartbeat to go stale.
-func lastWatchRun(heartbeat time.Time) (age time.Duration, stale bool) {
-	age = time.Since(heartbeat).Round(time.Second)
-	return age, !heartbeat.IsZero() && age > watch.StaleAfter
+// Only a missed run fails. Until then a resize can still be pending.
+func lastWatchRun(ctx context.Context, x system.Executor, st watch.State) engine.Finding {
+	age := time.Since(st.Heartbeat).Round(time.Second)
+	switch {
+	case st.Heartbeat.IsZero():
+		return warn("watch", "last-run", "no watch run yet; it starts within two minutes of apply")
+	case age <= watch.StaleAfter:
+		return ok("watch", "last-run", fmt.Sprintf("%s ago", age))
+	case watch.BeforeFirstRun(ctx, x, st.Heartbeat, st.BootID, firstWatchRun):
+		return warn("watch", "last-run", "the last watch run was before this boot. The first run is due within two minutes of boot")
+	default:
+		return fail("watch", "last-run", fmt.Sprintf("last watch run %s ago, over %s: journalctl -u %s", age, watch.StaleAfter, watch.Service))
+	}
 }
 
 func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
@@ -153,16 +169,8 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			out = append(out, fail(mod, u[0], u[1]+" is not active (systemctl status "+u[1]+"); keelbox apply "+e.Cfg.Box+" starts it again"))
 		}
 	}
-	st, found := watch.ReadState(e.X)
-	age, stale := lastWatchRun(st.Heartbeat)
-	switch {
-	case !found || st.Heartbeat.IsZero():
-		out = append(out, warn(mod, "last-run", "no watch run yet; it starts within two minutes of apply"))
-	case stale:
-		out = append(out, fail(mod, "last-run", fmt.Sprintf("last watch run %s ago, over %s: journalctl -u %s", age, watch.StaleAfter, watch.Service)))
-	default:
-		out = append(out, ok(mod, "last-run", fmt.Sprintf("%s ago", age)))
-	}
+	st, _ := watch.ReadState(e.X)
+	out = append(out, lastWatchRun(ctx, e.X, st))
 	if q, err := events.Pending(e.X); err == nil {
 		out = append(out, ok(mod, "event-queue", fmt.Sprintf("%d queued", len(q))))
 	}

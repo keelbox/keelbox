@@ -140,6 +140,9 @@ func (in *Instance) off() {
 		in.listener = nil
 	}
 	in.Status = "Stopped"
+	for _, file := range []string{"ha.pid", "vz.pid"} {
+		_ = os.Remove(filepath.Join(in.Dir, file))
+	}
 }
 
 // ensureDisk makes a missing disk from the image the template names, as Lima
@@ -185,6 +188,11 @@ func (in *Instance) on(mute bool) error {
 		}
 	}()
 	in.listener, in.Status = l, "Running"
+	for _, file := range []string{"ha.pid", "vz.pid"} {
+		if err := os.WriteFile(filepath.Join(in.Dir, file), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
 	console := "[    0.000000] Booting Linux\r\n"
 	if !mute {
 		console += fmt.Sprintf("keelbox-host-key true %s %s %s\r\n", in.Param["box"], in.Param["id"], HostKey)

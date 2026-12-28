@@ -52,10 +52,18 @@ func saveDestroyedMark(box string, m destroyedMark) error {
 
 func forgetDestroyedMark(box string) { _ = os.Remove(destroyedMarkPath(box)) }
 
+func machineNoun(cfg *config.Config) string {
+	if cfg.Target.Provider == config.ProviderVM {
+		return "VM"
+	}
+	return "server"
+}
+
 // destroyedStatus is a destroyed box's status in keelbox ls and keelbox
 // status --all: when, and the two ways on.
-func destroyedStatus(box string, at time.Time) string {
-	return "server destroyed " + day(at) + ": keelbox up " + box + " or keelbox forget " + box
+func destroyedStatus(cfg *config.Config, at time.Time) string {
+	box := cfg.Box
+	return machineNoun(cfg) + " destroyed " + day(at) + ": keelbox up " + box + " or keelbox forget " + box
 }
 
 // stdoutIsTerminal reports whether a person reads out as it is written;
@@ -74,9 +82,9 @@ func noteDestroyed(cfg *config.Config, o options, stdout, stderr io.Writer) {
 		return // a config file of the user's own: the registry has nothing to note
 	}
 	if err := saveDestroyedMark(box, destroyedMark{At: time.Now().UTC()}); err != nil {
-		notef(stderr, "warning: could not note here that the server is destroyed: %v", err)
+		notef(stderr, "warning: could not note here that the %s is destroyed: %v", machineNoun(cfg), err)
 	}
 	if stdoutIsTerminal(stdout) {
-		fmt.Fprintf(stdout, "keelbox: %s's config is kept: keelbox up %s creates the server again, keelbox forget %s removes the box from keelbox.\n", box, box, box)
+		fmt.Fprintf(stdout, "keelbox: %s's config is kept: keelbox up %s creates the %s again, keelbox forget %s removes the box from keelbox.\n", box, box, machineNoun(cfg), box)
 	}
 }

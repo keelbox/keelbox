@@ -234,6 +234,25 @@ func parseDF(out string) []snapshot.Disk {
 	return disks
 }
 
+// BeforeFirstRun reports whether last predates this boot and the timer
+// still has time to run. Unknown boot times give no grace.
+func BeforeFirstRun(ctx context.Context, x system.Executor, last time.Time, lastBoot string, window time.Duration) bool {
+	now := time.Now()
+	if system.Succeeds(ctx, x, system.ContainerProbe) {
+		// Both btime and boot_id can belong to the host. PID 1 started
+		// with the container, which has its own systemd timers.
+		out, err := system.Output(ctx, x, system.C("ps", "-p", "1", "-o", "etimes="))
+		seconds, parseErr := strconv.ParseInt(out, 10, 32)
+		up := time.Duration(seconds) * time.Second
+		return err == nil && parseErr == nil && up >= 0 && up < window && last.Before(now.Add(-up))
+	}
+	if lastBoot != "" && lastBoot == bootID(x) {
+		return false
+	}
+	boot, ok := bootTime(x)
+	return ok && !boot.After(now) && now.Sub(boot) < window && last.Before(boot)
+}
+
 // bootTime reads btime from /proc/stat.
 func bootTime(x system.Executor) (time.Time, bool) {
 	data, err := x.ReadFile("/proc/stat")
