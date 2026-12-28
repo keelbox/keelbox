@@ -13,7 +13,9 @@ Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk f
 
 On a Mac you need Apple silicon and macOS 13 or later. There is nothing else to install.
 
-On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU with its socket network backend, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver. On Ubuntu 24.04 or later install the packages for your CPU.
+On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU with its socket network backend, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver.
+
+Use Ubuntu 26.04 on the computer running the VM. Ubuntu 24.04's passt package is too old. It lets the guest reach services on the host's loopback. keelbox requires a passt build dated 2024-12-11 or later. On Ubuntu 26.04 install the packages for your CPU.
 
 ```sh
 # amd64
@@ -40,9 +42,9 @@ keelbox start devbox
 
 `stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls` shows stopped VMs. Commands such as `attach` and `status` leave them off.
 
-Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. Automatic starts leave your last box selection unchanged. macOS uses a login item. Linux needs an IPv4 default route and DNS.
+Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. Automatic starts leave your last box selection unchanged. macOS uses a login item.
 
-On Linux you need systemd 250 or later. The VM starts with your user manager if the config still names the same VM and requests automatic startup. With lingering enabled this can be at boot. keelbox waits up to a minute for DNS. If the network takes longer, run `keelbox start devbox` once connected.
+On Linux you need systemd 250 or later. The VM starts with your user manager if the config still names the same VM and requests automatic startup. With lingering enabled this can be at boot. keelbox waits up to a minute for DNS and an IPv4 default route. If the network takes longer, run `keelbox start devbox` once connected.
 
 Without lingering, logging out of your last session can end the VM. The login service asks Ubuntu to shut down, but the host may give your user manager only seconds to finish. Run `keelbox stop devbox` before logging out or shutting down the host. Check the host limit with `systemctl show "user@$(id -u).service" -p TimeoutStopUSec`.
 
@@ -67,6 +69,8 @@ keelbox resize devbox --memory 12 --disk 100
 A running box restarts. The disk only grows.
 
 ## Network
+
+On Linux the guest keeps the DNS resolver it started with. After changing networks, run `keelbox stop devbox && keelbox start devbox`.
 
 The guest reaches the internet, your LAN, tailnet and services on the host's LAN address. The SSH forward binds only to host loopback. For a dev server use [a preview](previews.md). See the [security model](../security-model.md#a-local-vm).
 

@@ -22,3 +22,13 @@ On Linux an optional systemd user service runs `keelbox start` at user manager s
 - The Linux guest has IPv4 networking. Host LAN services and other machines reachable from the host remain in scope.
 - A change to Lima's QEMU arguments can block a start. Exercise the Linux VM test when changing the Lima pin.
 - User manager startup can precede login when lingering is enabled. Ending the user session can also end the VM.
+
+## Amendment, 2026-12-27
+
+Require a readable passt build date of 2024-12-11 or later before creation and startup. Disabling gateway mapping alone leaves direct destinations open. Upstream rejected loopback in [f15be719](https://passt.top/passt/commit/?id=f15be719b370ab694b933ab7ceb7fc3481687284) and `0.0.0.0` for [TCP](https://passt.top/passt/commit/?id=3b59b9748aa13a244c173585dfbaf79dfff9ea8f) and [UDP](https://passt.top/passt/commit/?id=1db4f773e87fc77eae2c4965a6bb90fcb56a0ff3) in separate changes. The Linux VM test sends both protocols from guest root to all three destinations and checks host loopback listeners.
+
+Recommend Ubuntu 26.04 for the host. Ubuntu 24.04's passt predates the fixes and reports an unknown version. Upstream's unofficial x86-64 packages lack published verification files. The guest stays on Ubuntu 24.04.
+
+Omit the deprecated `-e`. Wait up to five seconds for passt's parent to exit after binding the SSH port and forking. Return startup errors before executing QEMU. At login wait up to a minute for DNS and an IPv4 default route. The guest keeps its initial resolver until stopped and started again.
+
+Leave PID files to Lima. Since 2.3 it records the boot a PID file was written in and ignores one from an earlier boot. A PID reused within the same boot after a crash can still mislead it. A second check in keelbox would have to recognise Lima's processes from their arguments, and a wrong answer there could orphan a running VM.

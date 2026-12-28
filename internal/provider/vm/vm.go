@@ -248,7 +248,17 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 	if err := v.save(r); err != nil {
 		return err
 	}
+	launcherError := filepath.Join(v.instanceDir(r), qemuError)
+	if r.linux {
+		_ = os.Remove(launcherError) // left by an interrupted start
+		defer os.Remove(launcherError)
+	}
 	if _, err := v.lima(ctx, 10*time.Minute, "start", "--tty=false", "--timeout=9m", r.Instance()); err != nil {
+		if r.linux {
+			if msg, _ := os.ReadFile(launcherError); len(msg) > 0 {
+				err = errors.New(strings.TrimSpace(string(msg)))
+			}
+		}
 		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox up %s", r.Box, err, v.console(r), r.Box)
 	}
 	return v.started(r)

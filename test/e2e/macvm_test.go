@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -262,6 +263,7 @@ func testHostVM(t *testing.T, base string) {
 		if err != nil || !bytes.Contains(args, []byte("accel=kvm")) || !bytes.Contains(args, []byte("socket,id=net0")) {
 			t.Fatal("expected KVM with a private socket network", err)
 		}
+		checkPasstLoopback(t, admin, l.(*net.TCPListener))
 	}
 	probe := fmt.Sprintf("timeout 5 bash -c '</dev/tcp/%s/%d' && echo open || echo closed", gateway, l.Addr().(*net.TCPAddr).Port)
 	want(t, admin(probe), "closed")
@@ -502,4 +504,63 @@ func swapPins(known []byte) []byte {
 		return nil
 	}
 	return []byte(strings.NewReplacer(order[0], order[1], order[1], order[0]).Replace(string(known)))
+}
+
+// Ordinary connects to 127.0.0.1 and 0.0.0.0 stay inside Ubuntu. Send a
+// TCP SYN and a UDP datagram on the guest NIC for each destination. Check
+// the test listeners on the host even if no reply makes it to the guest.
+func checkPasstLoopback(t *testing.T, admin func(string) string, tcp *net.TCPListener) {
+	t.Helper()
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	admin(fmt.Sprintf(`python3 - %d %d <<'PY'
+import json, socket, struct, subprocess, sys
+
+tcp, udp = map(int, sys.argv[1:])
+gateway = "192.168.105.2"
+route = json.loads(subprocess.check_output(["ip", "-j", "route", "get", gateway]))[0]
+dev = route["dev"]
+assert route["prefsrc"] == "192.168.105.15" and dev != "lo"
+neighbour = json.loads(subprocess.check_output(["ip", "-j", "neigh", "get", gateway, "dev", dev]))[0]
+mac = bytes.fromhex(neighbour["lladdr"].replace(":", ""))
+
+def checksum(data):
+    total = sum(n for n, in struct.iter_unpack("!H", data))
+    while total >> 16:
+        total = (total & 65535) + (total >> 16)
+    return struct.pack("!H", total ^ 65535)
+
+nic = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+for i, addr in enumerate([gateway, "127.0.0.1", "0.0.0.0"]):
+    ips = socket.inet_aton(route["prefsrc"]) + socket.inet_aton(addr)
+    syn = struct.pack("!HHIIHHHH", 42000+i, tcp, 1, 0, 0x5002, 4096, 0, 0)
+    check = checksum(ips + struct.pack("!HH", 6, len(syn)) + syn)
+    syn = syn[:16] + check + syn[18:]
+    datagram = struct.pack("!HHHH", 42000+i, udp, 12, 0) + b"kbe2"
+    for proto, body in [(6, syn), (17, datagram)]:
+        header = struct.pack("!HHHHBB", 0x4500, 20+len(body), i, 0, 64, proto)
+        packet = header + checksum(header + b"\0\0" + ips) + ips + body
+        if nic.sendto(packet, (dev, 0x0800, 0, 0, mac)) != len(packet):
+            raise RuntimeError("short send")
+PY`, tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port))
+	if err := tcp.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := tcp.Accept(); err == nil {
+		_ = c.Close()
+		t.Error("guest reached host loopback over TCP")
+	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if err := udp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := udp.ReadFromUDP(make([]byte, 16)); err == nil {
+		t.Error("guest reached host loopback over UDP")
+	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
 }

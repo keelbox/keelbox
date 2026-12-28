@@ -560,7 +560,7 @@ func TestStartedSinceTheStop(t *testing.T) {
 		started  time.Duration // against the stop
 		stopping bool
 	}{{-time.Minute, true}, {time.Minute, false}} {
-		if err := os.WriteFile(agent, nil, 0o600); err != nil {
+		if err := os.WriteFile(agent, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		at := time.Now().Add(c.started)
@@ -908,5 +908,26 @@ func TestLoginShutdownChecksOwner(t *testing.T) {
 	}
 	if err := stop(r.Instance()); err == nil || !strings.Contains(err.Error(), "marks") {
 		t.Fatalf("unmarked instance: %v", err)
+	}
+}
+
+func TestPasstErrorReachesStart(t *testing.T) {
+	v, l := vmtest.New(t)
+	v.OS, v.Arch = "linux", "amd64"
+	r := create(t, v, "blue")
+	file := filepath.Join(l.Instances[r.Instance()].Dir, "keelbox-qemu.err")
+	l.Hook = func(cmd string) {
+		if cmd == "start" {
+			if err := os.WriteFile(file, []byte("starting passt: address already in use\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	l.Fail["start"] = errors.New("host agent exited")
+	if err := v.Start(t.Context(), r); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("left startup error behind")
 	}
 }
