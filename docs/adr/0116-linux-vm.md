@@ -31,4 +31,6 @@ Recommend Ubuntu 26.04 for the host. Ubuntu 24.04's passt predates the fixes and
 
 Omit the deprecated `-e`. Wait up to five seconds for passt's parent to exit after binding the SSH port and forking. Return startup errors before executing QEMU. At login wait up to a minute for DNS and an IPv4 default route. The guest keeps its initial resolver until stopped and started again.
 
+Connect QEMU to passt with `-netdev stream`, which needs QEMU 7.2. The first version used `-netdev socket`. QEMU 10.2, which Ubuntu 26.04 ships, can abort the VM on that backend when a read finds no data ([fixed upstream](https://github.com/qemu/qemu/commit/2f19344d0343) after 10.2.1). It ended two of three test VMs during package downloads. `stream` had [the same flaw](https://github.com/qemu/qemu/commit/5b88a0279907), but it waits for data another way and did not fail under the same load.
+
 Leave PID files to Lima. Since 2.3 it records the boot a PID file was written in and ignores one from an earlier boot. A PID reused within the same boot after a crash can still mislead it. A second check in keelbox would have to recognise Lima's processes from their arguments, and a wrong answer there could orphan a running VM.

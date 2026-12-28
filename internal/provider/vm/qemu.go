@@ -99,8 +99,8 @@ func linuxProblem(ctx context.Context, arch string) string {
 	if !qemuHas(probe, qemu(arch), "-accel", "kvm") {
 		return "QEMU needs KVM support" + install
 	}
-	if !qemuHas(probe, qemu(arch), "-netdev", "socket") {
-		return "QEMU needs the socket network backend" + install
+	if !qemuHas(probe, qemu(arch), "-netdev", "stream") {
+		return "QEMU needs the stream network backend, of 7.2 or later" + install
 	}
 	if problem := passtProblem(probe, "/usr/bin/passt", arch); problem != "" {
 		return problem
@@ -282,7 +282,10 @@ func QEMUHelper(args []string) (handled bool, err error) {
 	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, guest.Fd(), syscall.F_SETFD, 0); errno != 0 {
 		return true, errno
 	}
-	args[i] = "socket,id=net0,fd=" + strconv.Itoa(pair[0])
+	// Not -netdev socket: QEMU 10.2 watches that one through io_uring, whose
+	// late wakeups make it read an empty socket and abort the VM. Fixed
+	// upstream in 2f19344d0343, after 10.2.1. stream polls for itself.
+	args[i] = "stream,id=net0,server=off,addr.type=fd,addr.str=" + strconv.Itoa(pair[0])
 	return true, run()
 }
 

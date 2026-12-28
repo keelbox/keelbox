@@ -13,7 +13,7 @@ Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk f
 
 On a Mac you need Apple silicon and macOS 13 or later. There is nothing else to install.
 
-On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU with its socket network backend, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver.
+On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU 7.2 or later, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver.
 
 Use Ubuntu 26.04 on the computer running the VM. Ubuntu 24.04's passt package is too old. It lets the guest reach services on the host's loopback. keelbox requires a passt build dated 2024-12-11 or later. On Ubuntu 26.04 install the packages for your CPU.
 

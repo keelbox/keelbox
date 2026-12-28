@@ -260,7 +260,7 @@ func testHostVM(t *testing.T, base string) {
 		vmDir := filepath.Join(dir, ".config/keelbox/vm/lima", vmName(t, h, "kb-one"))
 		pid, _ := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
 		args, err := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(string(pid)), "cmdline"))
-		if err != nil || !bytes.Contains(args, []byte("accel=kvm")) || !bytes.Contains(args, []byte("socket,id=net0")) {
+		if err != nil || !bytes.Contains(args, []byte("accel=kvm")) || !bytes.Contains(args, []byte("stream,id=net0")) {
 			t.Fatal("expected KVM with a private socket network", err)
 		}
 		checkPasstLoopback(t, admin, l.(*net.TCPListener))
@@ -519,14 +519,14 @@ func checkPasstLoopback(t *testing.T, admin func(string) string, tcp *net.TCPLis
 	}
 	defer udp.Close()
 	admin(fmt.Sprintf(`python3 - %d %d <<'PY'
-import json, socket, struct, subprocess, sys
+import json, socket, struct, subprocess, sys, time
 
 tcp, udp = map(int, sys.argv[1:])
 gateway = "192.168.105.2"
 route = json.loads(subprocess.check_output(["ip", "-j", "route", "get", gateway]))[0]
 dev = route["dev"]
 assert route["prefsrc"] == "192.168.105.15" and dev != "lo"
-neighbour = json.loads(subprocess.check_output(["ip", "-j", "neigh", "get", gateway, "dev", dev]))[0]
+neighbour = json.loads(subprocess.check_output(["ip", "-j", "neigh", "show", "to", gateway, "dev", dev]))[0]
 mac = bytes.fromhex(neighbour["lladdr"].replace(":", ""))
 
 def checksum(data):
@@ -535,18 +535,46 @@ def checksum(data):
         total = (total & 65535) + (total >> 16)
     return struct.pack("!H", total ^ 65535)
 
-nic = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
-for i, addr in enumerate([gateway, "127.0.0.1", "0.0.0.0"]):
+nic = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+nic.bind((dev, 0x0800))
+
+def send(addr, proto, sport, dport, data):
     ips = socket.inet_aton(route["prefsrc"]) + socket.inet_aton(addr)
-    syn = struct.pack("!HHIIHHHH", 42000+i, tcp, 1, 0, 0x5002, 4096, 0, 0)
-    check = checksum(ips + struct.pack("!HH", 6, len(syn)) + syn)
-    syn = syn[:16] + check + syn[18:]
-    datagram = struct.pack("!HHHH", 42000+i, udp, 12, 0) + b"kbe2"
-    for proto, body in [(6, syn), (17, datagram)]:
-        header = struct.pack("!HHHHBB", 0x4500, 20+len(body), i, 0, 64, proto)
-        packet = header + checksum(header + b"\0\0" + ips) + ips + body
-        if nic.sendto(packet, (dev, 0x0800, 0, 0, mac)) != len(packet):
-            raise RuntimeError("short send")
+    if proto == 6:
+        body = struct.pack("!HHIIHHHH", sport, dport, 1, 0, 0x5002, 4096, 0, 0)
+        check = checksum(ips + struct.pack("!HH", 6, len(body)) + body)
+        body = body[:16] + check + body[18:]
+    else:
+        body = struct.pack("!HHHH", sport, dport, 8+len(data), 0) + data
+    header = struct.pack("!HHHHBB", 0x4500, 20+len(body), sport, 0, 64, proto)
+    packet = header + checksum(header + b"\0\0" + ips) + ips + body
+    if nic.sendto(packet, (dev, 0x0800, 0, 0, mac)) != len(packet):
+        raise RuntimeError("short send")
+
+# The same packets must reach a server and a resolver. Otherwise silence
+# on the host's loopback would prove nothing.
+def answered(addr, proto, sport, dport, data=b""):
+    send(addr, proto, sport, dport, data)
+    until = time.monotonic() + 10
+    while (left := until - time.monotonic()) > 0:
+        nic.settimeout(left)
+        try:
+            got = nic.recv(2048)
+        except TimeoutError:
+            break
+        at = (got[0] & 15) * 4
+        if got[9] == proto and got[12:16] == socket.inet_aton(addr) and got[at:at+4] == struct.pack("!HH", dport, sport):
+            if proto == 17 or got[at+13] & 0x12 == 0x12:
+                return
+    raise RuntimeError(f"no answer from {addr} to protocol {proto}")
+
+resolver = next(line.split()[1] for line in open("/run/systemd/resolve/resolv.conf") if line.startswith("nameserver") and ":" not in line)
+answered(resolver, 17, 41000, 53, struct.pack("!6H", 7, 0x0100, 1, 0, 0, 0) + b"\6ubuntu\3com\0" + struct.pack("!HH", 1, 1))
+answered(socket.gethostbyname("archive.ubuntu.com"), 6, 41001, 80)
+
+for i, addr in enumerate([gateway, "127.0.0.1", "0.0.0.0"]):
+    send(addr, 6, 42000+i, tcp, b"")
+    send(addr, 17, 42000+i, udp, b"kbe2")
 PY`, tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port))
 	if err := tcp.SetDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)

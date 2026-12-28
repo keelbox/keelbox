@@ -83,14 +83,14 @@ func TestQEMUProbesWithoutDefaultMachine(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in
   "-M none -accel help") echo "tcg kvm" ;;
-  "-M none -netdev help") echo "socket user" ;;
+  "-M none -netdev help") echo "stream user" ;;
   *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !qemuHas(t.Context(), exe, "-accel", "kvm") || !qemuHas(t.Context(), exe, "-netdev", "socket") {
+	if !qemuHas(t.Context(), exe, "-accel", "kvm") || !qemuHas(t.Context(), exe, "-netdev", "stream") {
 		t.Fatal("could not probe QEMU without a default board")
 	}
 	if qemuHas(t.Context(), exe, "-netdev", "kvm") {
