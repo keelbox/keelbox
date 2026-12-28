@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 // What keelbox fetches for a VM: Lima's limactl, kept in Dir, and the
@@ -92,19 +93,40 @@ func (v *VMs) installedLima() string {
 // ensureLima fetches limactl unless the pinned one is there. The path stays
 // the same across versions, because a login item names it.
 func (v *VMs) ensureLima(ctx context.Context) error {
-	if v.limaCurrent() {
-		return nil
-	}
-	return v.fetchLima(ctx)
+	return v.fetchLima(ctx, v.limaCurrent)
 }
 
-func (v *VMs) fetchLima(ctx context.Context) error {
-	release := v.Pins.Lima.SHA256[v.platform()]
-	if release == "" {
-		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
+// Lock only for a download. Another command may have installed Lima by
+// the time we get the lock. After ENOEXEC no stamp suffices (ready is nil).
+func (v *VMs) fetchLima(ctx context.Context, ready func() bool) error {
+	if ready != nil && ready() {
+		return nil
 	}
 	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
 		return err
+	}
+	// Keep the lock file even after the last VM goes. A waiter can
+	// already have it open when a new command opens it by name.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lock, err := runlock.Own(filepath.Join(v.Dir, "lima.lock"), time.Second)
+		if errors.Is(err, runlock.ErrBusy) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		defer lock.Unlock()
+		break
+	}
+	if ready != nil && ready() {
+		return nil
+	}
+	release := v.Pins.Lima.SHA256[v.platform()]
+	if release == "" {
+		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
 	}
 	tgz := filepath.Join(v.Cache, filepath.Base(v.Pins.LimaURL(v.platform())))
 	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(v.platform()), release, tgz); err != nil {
@@ -125,10 +147,7 @@ func (v *VMs) fetchLima(ctx context.Context) error {
 // anyLima makes sure there is a limactl to run. An older one will do to
 // look at a VM or stop it, so that needs no network.
 func (v *VMs) anyLima(ctx context.Context) error {
-	if v.installedLima() != "" {
-		return nil
-	}
-	return v.fetchLima(ctx)
+	return v.fetchLima(ctx, func() bool { return v.installedLima() != "" })
 }
 
 // ensureImage returns the Ubuntu image's path, fetched if it is not there.

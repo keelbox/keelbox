@@ -132,8 +132,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 		return err
 	}
 	if r != nil {
-		if openVMs().Stopped(ctx, r) {
-			if err := openVMs().CheckDisk(r); err != nil {
+		vms := openVMs().WithRef(cfg.Box, ref)
+		if vms.Stopped(ctx, r) {
+			if err := vms.CheckDisk(r); err != nil {
 				return err
 			}
 			return vmStopped{cfg.Box, ref}
@@ -230,8 +231,9 @@ type vmRun struct {
 
 func newVMRun(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) *vmRun {
 	view := newStepView(stdout, o, func(f string, a ...any) { say(stdout, o.style, o.style.Pointer(), fmt.Sprintf(f, a...)) })
-	return &vmRun{ctx: ctx, cfg: cfg, o: o, p: p, vms: openVMs(), view: view,
-		stdout: view.writer(stdout), stderr: view.writer(stderr), ref: boxRef(cfg, o.configFile)}
+	ref := boxRef(cfg, o.configFile)
+	return &vmRun{ctx: ctx, cfg: cfg, o: o, p: p, vms: openVMs().WithRef(cfg.Box, ref), view: view,
+		stdout: view.writer(stdout), stderr: view.writer(stderr), ref: ref}
 }
 
 func (v *vmRun) fail(err error) int {
@@ -312,7 +314,7 @@ func (v *vmRun) ready(create bool, retry string) error {
 
 func (v *vmRun) make(retry string) (*vm.Record, error) {
 	size, host := vmSize(v.cfg.Target.VM), vmHost(v.ctx)
-	if err := vmUnsupported(host, retry, v.cfg.Box); err != nil {
+	if err := vmUnsupported(host, retry, ""); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(host.Fits(size), host.Room()); err != nil {

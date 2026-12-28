@@ -10,10 +10,10 @@ import (
 
 func TestUnitQuoting(t *testing.T) {
 	r := &Record{Box: "blue", ID: "0123456789ab"}
-	unit := r.unitText(`/a $HOME/%n/"keelbox"`, `/a $HOME/%n/"blue".yaml`)
+	unit := r.unitText(`/a $HOME/%n/keelbox`, `/a $HOME/%n/"blue".yaml`)
 	for _, want := range []string{
-		`ExecStart="/a $HOME/%%n/\"keelbox\"" start "/a $$HOME/%%n/\"blue\".yaml"`,
-		`ExecStop="/a $HOME/%%n/\"keelbox\"" __vm-poweroff blue`,
+		`ExecStart="/a $HOME/%%n/keelbox" start "/a $$HOME/%%n/\"blue\".yaml"`,
+		`ExecStop="/a $HOME/%%n/keelbox" __vm-poweroff blue`,
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("missing %s in:\n%s", want, unit)

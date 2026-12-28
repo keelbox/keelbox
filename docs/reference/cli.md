@@ -1205,6 +1205,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `boxes/<box>.yaml` | Config from `up`. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
 | `vm-ports.lock` | SSH port allocation. |
+| `vm/lima.lock` | Lima installation lock, kept after `destroy`. |
 | `vm/limactl` (Mac), `vm/limactl-linux` (Linux), `vm/lima/` | Lima, `.sha256` stamp, disks and admin SSH private key in `_config/`. |
 | `up-draft.json` | Unfinished setup answers. |
 | `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
@@ -1220,7 +1221,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `known_hosts`, `known_hosts.lock` | SSH pins and lock. |
 | `credentials/` | Hetzner tokens (mode 600) when neither Keychain nor Secret Service is available. |
 
-The [update check](../guides/upgrades.md#the-update-check) saves `update-check.json` in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). The Ubuntu image is cached there too. Login jobs live in `~/Library/LaunchAgents/` on macOS and `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Turning automatic startup off removes the Linux service link. A running VM keeps the service file for shutdown until `destroy`.
+The Ubuntu image and [`update-check.json`](../guides/upgrades.md#the-update-check) live in `~/.cache/keelbox/` (Linux) or `~/Library/Caches/keelbox/` (macOS). Login jobs live in `~/Library/LaunchAgents/` (macOS) or `$XDG_CONFIG_HOME/systemd/user/` (usually `~/.config/systemd/user/`) on Linux. Disabling autostart removes the Linux service link. A running VM keeps the service file for shutdown until `destroy`.
 
 ## Environment
 

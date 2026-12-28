@@ -40,11 +40,27 @@ type VMs struct {
 	HTTP       *http.Client
 	Progress   Progress
 	FirstPort  int // of the host's loopback, that a VM's sshd may be at
+
+	refBox, refArg string
 }
 
 // New returns the VMs kept in dir; downloads go through cache.
 func New(dir, cache string, pins *manifest.Manifest) *VMs {
 	return &VMs{OS: runtime.GOOS, Arch: runtime.GOARCH, Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient, FirstPort: 48200}
+}
+
+// WithRef returns a copy that uses the CLI's quoted argument in commands
+// for this box. Records for other boxes still use their own names.
+func (v VMs) WithRef(box, ref string) *VMs {
+	v.refBox, v.refArg = box, ref
+	return &v
+}
+
+func (v *VMs) ref(box string) string {
+	if box == v.refBox && v.refArg != "" {
+		return v.refArg
+	}
+	return box
 }
 
 func (v *VMs) home() string                 { return filepath.Join(v.Dir, "lima") }
@@ -145,7 +161,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 		return nil, err
 	}
 	if r != nil && r.Created {
-		return nil, fmt.Errorf("%s has a VM on this computer already; start it: keelbox start %s", box, box)
+		return nil, fmt.Errorf("%s has a VM on this computer already; start it: keelbox start %s", box, v.ref(box))
 	}
 	if r != nil {
 		if err := v.remove(ctx, r); err != nil {
@@ -201,7 +217,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 func (v *VMs) CheckDisk(r *Record) error {
 	disk := filepath.Join(v.instanceDir(r), "disk")
 	if fi, err := os.Lstat(disk); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
+		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, v.ref(r.Box))
 	}
 	return nil
 }
@@ -259,7 +275,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 				err = errors.New(strings.TrimSpace(string(msg)))
 			}
 		}
-		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox up %s", r.Box, err, v.console(r), r.Box)
+		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox start %s", r.Box, err, v.console(r), v.ref(r.Box))
 	}
 	return v.started(r)
 }
@@ -302,7 +318,7 @@ func (v *VMs) waitForKeys(ctx context.Context, r *Record) error {
 			return inspectErr
 		}
 		if !in.Running {
-			return fmt.Errorf("the VM stopped during startup. Try again: keelbox start %s", r.Box)
+			return fmt.Errorf("the VM stopped during startup. Try again: keelbox start %s", v.ref(r.Box))
 		}
 	}
 }
@@ -341,9 +357,9 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 // notOff is the error for a VM that err kept from being seen off.
 func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
+		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. %s shows whether it is off", r.Box, v.listCommand(r))
 	}
-	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. %s", r.Box, err, v.forceStop(r))
+	return fmt.Errorf("the VM of %s did not shut down: %w. %s shows whether it is off by now. %s", r.Box, err, v.listCommand(r), v.forceStop(r))
 }
 
 func (v *VMs) waitOff(ctx context.Context, r *Record) error {
@@ -369,7 +385,7 @@ func (v *VMs) Resize(ctx context.Context, r *Record, to Size) error {
 		return err
 	}
 	if st.Running {
-		return fmt.Errorf("the VM of %s is running; stop it first: keelbox stop %s", r.Box, r.Box)
+		return fmt.Errorf("the VM of %s is running; stop it first: keelbox stop %s", r.Box, v.ref(r.Box))
 	}
 	if to.DiskGiB < st.Size.DiskGiB {
 		return fmt.Errorf("a disk only grows: %s has %d GB", r.Box, st.Size.DiskGiB)
@@ -458,7 +474,8 @@ func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
 	}
 	keys := provider.ParseHostKeys(strings.Join(lines, "\n"))
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("the VM of %s wrote no SSH host key to its console (%s), so keelbox cannot tell that it is talking to it; restart it: keelbox stop %s && keelbox start %s", r.Box, v.console(r), r.Box, r.Box)
+		ref := v.ref(r.Box)
+		return nil, fmt.Errorf("the VM of %s wrote no SSH host key to its console (%s), so keelbox cannot tell that it is talking to it; restart it: keelbox stop %s && keelbox start %s", r.Box, v.console(r), ref, ref)
 	}
 	return keys, nil
 }

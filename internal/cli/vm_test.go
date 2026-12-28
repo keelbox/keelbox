@@ -87,7 +87,8 @@ func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
 	host := vm.Host{OS: vms.OS, Arch: vms.Arch, CPUs: 8, MemoryGiB: 32, FreeGiB: 100}
 	vmHost = func(context.Context) vm.Host { return host }
 	vmBox(t, "devbox")
-	wantRun(t, 1, "/dev/kvm", "create", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox create devbox\n", "create", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox up devbox\n", "up", "devbox")
 	if lima.Downloads != 0 || len(lima.Instances) != 0 {
 		t.Fatal("started creating a VM without KVM")
 	}
@@ -571,24 +572,43 @@ func TestVMFromAnotherComputer(t *testing.T) {
 
 func TestVMStandaloneConfig(t *testing.T) {
 	isolate(t)
-	onMac(t)
+	lima, _ := onMac(t)
 	cfg := vmBox(t, "devbox")
 	const path = "my box.yaml"
 	if err := os.Rename(boxConfigPath("devbox"), path); err != nil {
 		t.Fatal(err)
 	}
 	wantRun(t, 1, "keelbox create 'my box.yaml'", "start", path)
+	host := vmHost
+	unsupported := func(context.Context) vm.Host { return vm.Host{OS: "darwin", Arch: "arm64", MacOS: 12} }
+	vmHost = unsupported
+	wantRun(t, 1, "Software Update, then run: keelbox create 'my box.yaml'\n", "create", path)
+	vmHost = host
 	wantRun(t, 0, "creating the VM", "create", path)
 	wantRun(t, 0, "", "stop", path, "--yes")
 	wantRun(t, 1, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy 'my box.yaml' --yes --discard-work\n", "destroy", path, "--yes")
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
-	host := vmHost
-	vmHost = func(context.Context) vm.Host { return vm.Host{OS: "darwin", Arch: "arm64", MacOS: 12} }
+	vmHost = unsupported
 	wantRun(t, 1, "Software Update, then run: keelbox start 'my box.yaml'\n", "start", path)
 	vmHost = host
+	lima.BrokenOnce = true
+	out := wantRun(t, 1, "the VM of devbox is Broken", "start", path)
+	if !strings.Contains(out, "keelbox ssh 'my box.yaml' --admin -- sudo systemctl poweroff") ||
+		!strings.Contains(out, " list kb-") || strings.Count(out, "keelbox start 'my box.yaml'") != 2 {
+		t.Errorf("shutdown advice: %s", out)
+	}
+	lima.Fail["start"] = errors.New("failed boot")
+	wantRun(t, 1, "to try again: keelbox start 'my box.yaml'\n", "start", path)
+	delete(lima.Fail, "start")
 	wantRun(t, 0, "keelbox attach 'my box.yaml'", "start", path)
 	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
+	r, _ := vmOf(cfg)
+	lima.PowerOff(r.Instance())
+	if err := os.Remove(filepath.Join(lima.Instances[r.Instance()].Dir, "disk")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "keelbox destroy 'my box.yaml' --discard-work", "doctor", path)
 }
 
 func TestVMCommandsOnOtherBoxes(t *testing.T) {
