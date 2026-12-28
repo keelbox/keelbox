@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.0-rc.1](https://github.com/keelbox/keelbox/compare/v0.6.0...v0.7.0-rc.1) (2026-12-28)
+
+### Features
+
+* Run an Ubuntu 24.04 box in a VM on Linux with `keelbox up NAME --provider vm`, as on an Apple silicon Mac. It needs KVM, QEMU 7.2 or later and passt dated 2024-12-11 or later. ([#68](https://github.com/keelbox/keelbox/pull/68))
+* Share memory between local VMs. `keelbox pool 8` sets a budget of 8 GiB, and keelbox refuses a start or resize beyond it. With a budget, `keelbox attach` starts a stopped VM. ([#69](https://github.com/keelbox/keelbox/pull/69))
+* Let a local VM shut itself down when idle with `keelbox pool idle NAME 30`. It is off by default. Open agents, containers and background jobs keep the VM on. Cron jobs, timers and other system services can go unnoticed. ([#69](https://github.com/keelbox/keelbox/pull/69))
+
+### Bug Fixes
+
+* Show a stopped VM as stopped when another program answers on its port. ([#75](https://github.com/keelbox/keelbox/pull/75))
+* Warn instead of failing when `keelbox doctor` finds an old watch run just after a box starts. ([#75](https://github.com/keelbox/keelbox/pull/75))
+* Wait up to five minutes for a local VM that is starting or shutting down, and say what to do if SSH stays silent. ([#69](https://github.com/keelbox/keelbox/pull/69))
+* Release the terminal a local VM was started from. ([#69](https://github.com/keelbox/keelbox/pull/69))
+
 ## [0.6.0](https://github.com/keelbox/keelbox/compare/v0.5.1...v0.6.0) (2026-12-28)
 
 ### Features

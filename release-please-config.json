@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "bootstrap-sha": "559aa91289542178807babf3aef14a5c2d21b32f",
+  "bootstrap-sha": "81cc1a8eaf3edd5397cf04cfd810a2bb61c325e9",
   "release-type": "go",
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
