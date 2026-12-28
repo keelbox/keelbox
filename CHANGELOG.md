@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/keelbox/keelbox/compare/v0.6.0...v0.7.0) (2026-12-28)
+
+
+### Features
+
+* **provider:** run local Ubuntu VMs on Linux with KVM ([#68](https://github.com/keelbox/keelbox/issues/68)) ([6653be3](https://github.com/keelbox/keelbox/commit/6653be30b9c4e5744af4b6d0e3952bcfeb11cf14))
+* **provider:** share a memory budget across local VMs ([#69](https://github.com/keelbox/keelbox/issues/69)) ([0ffc4e8](https://github.com/keelbox/keelbox/commit/0ffc4e86b07640c5b12fd7459d7b8f962158d5a3))
+
+
+### Bug Fixes
+
+* **cli:** tell a stopped VM by its own processes ([#75](https://github.com/keelbox/keelbox/issues/75)) ([c6e2c00](https://github.com/keelbox/keelbox/commit/c6e2c00584183146cbc2e7ec16e183fd94dc9bc2))
+
 ## [0.6.0](https://github.com/keelbox/keelbox/compare/v0.5.1...v0.6.0) (2026-12-28)
 
 ### Features
