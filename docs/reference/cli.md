@@ -1205,7 +1205,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `boxes/<box>.yaml` | Config from `up`. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
 | `vm-ports.lock` | SSH port allocation. |
-| `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
+| `vm/limactl` (Mac), `vm/limactl-linux` (Linux), `vm/lima/` | Lima, `.sha256` stamp, disks and admin SSH private key in `_config/`. |
 | `up-draft.json` | Unfinished setup answers. |
 | `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
 | `boxes/<box>.cloud-config` | Cloud-config from `up`, deleted after its single-use host key is replaced. |

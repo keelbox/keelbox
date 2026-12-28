@@ -36,14 +36,19 @@ var vmHost = func(ctx context.Context) vm.Host {
 	return vm.ThisHost(ctx, configDir())
 }
 
-// vmUnsupported is why no box can run in a VM here, with the routes that
-// work from here, or nil.
-func vmUnsupported(ctx context.Context, box string) error {
-	why := vmHost(ctx).Unsupported()
+// Only a new box can start elsewhere. An existing VM needs this host.
+func vmUnsupported(host vm.Host, retry, newBox string) error {
+	why := host.Unsupported()
 	if why == "" {
 		return nil
 	}
-	up := "keelbox up " + firstNonEmpty(box, "acme")
+	if why == vm.ProbeTimeout {
+		return fmt.Errorf("%s; try again: %s", why, retry)
+	}
+	if newBox == "" {
+		return fmt.Errorf("%s, then run: %s", why, retry)
+	}
+	up := "keelbox up " + newBox
 	return fmt.Errorf("this computer cannot run a box in a VM: %s. A server you reach over SSH: %s --provider ssh; a new cloud server: %s --provider hetzner (or aws, digitalocean or gcp)", why, up, up)
 }
 
@@ -251,7 +256,7 @@ func (v *vmRun) create() int {
 		err = fmt.Errorf("%s has a VM on this computer already; start it: keelbox start %s; bring it to its config: keelbox apply %s", v.cfg.Box, v.ref, v.ref)
 	}
 	if err == nil {
-		err = v.ready(true)
+		err = v.ready(true, "keelbox create "+v.ref)
 	}
 	if err != nil {
 		return v.fail(err)
@@ -277,7 +282,7 @@ func (v *vmRun) checkLoginPins() error {
 
 // ready has the box's VM up. With create it makes one, unless this computer
 // holds one for the box already.
-func (v *vmRun) ready(create bool) error {
+func (v *vmRun) ready(create bool, retry string) error {
 	r, err := vmOf(v.cfg)
 	switch {
 	case err != nil:
@@ -289,7 +294,7 @@ func (v *vmRun) ready(create bool) error {
 		return err
 	}
 	if r == nil {
-		if r, err = v.make(); err != nil {
+		if r, err = v.make(retry); err != nil {
 			return err
 		}
 	}
@@ -302,14 +307,14 @@ func (v *vmRun) ready(create bool) error {
 		}
 	}
 	forgetDestroyedMark(v.cfg.Box)
-	return v.boot(r)
+	return v.boot(r, retry)
 }
 
-func (v *vmRun) make() (*vm.Record, error) {
-	if err := vmUnsupported(v.ctx, v.cfg.Box); err != nil {
+func (v *vmRun) make(retry string) (*vm.Record, error) {
+	size, host := vmSize(v.cfg.Target.VM), vmHost(v.ctx)
+	if err := vmUnsupported(host, retry, v.cfg.Box); err != nil {
 		return nil, err
 	}
-	size, host := vmSize(v.cfg.Target.VM), vmHost(v.ctx)
 	if err := errors.Join(host.Fits(size), host.Room()); err != nil {
 		return nil, err
 	}
@@ -350,14 +355,14 @@ func (v *vmRun) showDownloads(step string) {
 
 // boot starts the VM unless it runs, pins the host keys that start wrote to
 // its console, and has the host start it by itself as the config says.
-func (v *vmRun) boot(r *vm.Record) error {
+func (v *vmRun) boot(r *vm.Record, retry string) error {
 	st, err := v.vms.Inspect(v.ctx, r)
 	if err != nil {
 		return err
 	}
 	startingVM := !st.Running || r.Stopping || r.Starting
 	if startingVM {
-		if err := vmUnsupported(v.ctx, v.cfg.Box); err != nil {
+		if err := vmUnsupported(vmHost(v.ctx), retry, ""); err != nil {
 			return err
 		}
 		const starting = "Starting the VM"
@@ -418,7 +423,7 @@ func (v *vmRun) autostart(r *vm.Record) {
 }
 
 func (v *vmRun) start() int {
-	if err := v.ready(false); err != nil {
+	if err := v.ready(false, "keelbox start "+v.ref); err != nil {
 		return v.fail(err)
 	}
 	fmt.Fprintf(v.stdout, "%s runs: keelbox attach %s\n", v.cfg.Box, v.ref)
@@ -458,7 +463,11 @@ func (v *vmRun) shutDown(r *vm.Record) error {
 	err := v.vms.Stop(v.ctx, r, func(ctx context.Context) error {
 		err := powerOff(ctx, v.cfg, loopback(r))
 		if err != nil && !r.Stopping {
-			v.view.note("%s does not take the shutdown over SSH, so its VM is cut off if it takes over 30 seconds", v.cfg.Box)
+			limit := "30 seconds"
+			if v.vms.OS == "linux" {
+				limit = "3 minutes"
+			}
+			v.view.note("%s does not take the shutdown over SSH, so its VM is cut off if it takes over %s", v.cfg.Box, limit)
 		}
 		return err
 	})
@@ -554,10 +563,14 @@ func (v *vmRun) resize() int {
 	if err != nil {
 		return v.fail(err)
 	}
-	if err := vmUnsupported(v.ctx, box); err != nil {
+	host, to := vmHost(v.ctx), v.o.sizeFlags(st.Size)
+	retry := "keelbox resize " + v.ref
+	if flags := flagArgs(v.o); len(flags) > 0 {
+		retry += " " + shellWords(flags)
+	}
+	if err := vmUnsupported(host, retry, ""); err != nil {
 		return v.fail(err)
 	}
-	host, to := vmHost(v.ctx), v.o.sizeFlags(st.Size)
 	if to == st.Size && v.p.Interactive() {
 		fmt.Fprintf(v.stdout, "%s has %s.\n", box, st.Size)
 		if to, err = askSize(v.p, host, to, st.Size.DiskGiB); err != nil {
@@ -605,7 +618,7 @@ func (v *vmRun) resize() int {
 		v.fail(rerr)
 	}
 	if st.Running {
-		if err := v.boot(r); err != nil {
+		if err := v.boot(r, "keelbox start "+v.ref); err != nil {
 			return v.fail(err)
 		}
 	}

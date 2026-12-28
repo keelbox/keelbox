@@ -64,7 +64,7 @@ func inLoginService(dir string) (bool, error) {
 }
 
 // powerButton speaks QMP to the socket of the checked instance. Unlike
-// limactl stop, this does not kill QEMU after 30 seconds.
+// limactl stop, this does not kill QEMU after three minutes.
 func powerButton(ctx context.Context, socket string) error {
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
 	if err != nil {

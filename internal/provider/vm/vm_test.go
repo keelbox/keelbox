@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -353,6 +354,12 @@ func TestBrokenVM(t *testing.T) {
 	l.Instances[r.Instance()].Status = "Broken"
 	if err := v.Start(ctx, r); err == nil {
 		t.Error("started")
+	} else {
+		before, after, ok := strings.Cut(err.Error(), "power cut and can lose what was being written")
+		if !ok || !strings.Contains(before, "keelbox ssh devbox --admin -- sudo systemctl poweroff, then keelbox start devbox") ||
+			!strings.Contains(after, "stop --force "+r.Instance()+" && keelbox start devbox") {
+			t.Errorf("shutdown advice: %v", err)
+		}
 	}
 	if err := v.Delete(ctx, r); err != nil || len(l.Instances) != 0 {
 		t.Errorf("delete: %v, %d VMs left", err, len(l.Instances))
@@ -721,6 +728,83 @@ func TestHost(t *testing.T) {
 	}
 	if h := vm.ThisHost(context.Background(), "/no/such/dir"); h.CPUs == 0 {
 		t.Errorf("this host: %+v", h)
+	}
+}
+
+func TestLinuxLimaReplacement(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := t.Context()
+	v, l := vmtest.New(t)
+	v.OS, v.Arch = "linux", "amd64"
+	r := used(t, v, "blue")
+	mac := filepath.Join(v.Dir, "limactl")
+	linux := mac + "-linux"
+	// A 64-bit Mach-O header, as left by the Mac download in 0.6.0.
+	macho := []byte("\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + strings.Repeat("\x00", 24))
+	replace := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, macho, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(mac)
+	// A VM created on this branch before the rename has only the old path.
+	if err := os.Remove(linux); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Start(ctx, r); err != nil || l.Downloads != 3 {
+		t.Fatalf("start with only the Mac binary: %v, downloads %d", err, l.Downloads)
+	}
+	l.PowerOff(r.Instance())
+	replace(linux) // the stamp still names the pinned archive
+	if len(v.Missing()) != 1 || !v.Stopped(ctx, r) || l.Downloads != 3 {
+		t.Fatal("read-only checks missed the replacement or fetched Lima")
+	}
+	if err := v.Start(ctx, r); err != nil || l.Downloads != 4 || len(v.Missing()) != 0 {
+		t.Fatalf("start with replaced binary: %v, downloads %d", err, l.Downloads)
+	}
+	if err := os.Chmod(linux, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Stop(ctx, r, unasked); err != nil || l.Downloads != 5 {
+		t.Fatalf("stop without execute permission: %v, downloads %d", err, l.Downloads)
+	}
+	replace(linux)
+	if err := v.Delete(ctx, r); err != nil || l.Downloads != 6 {
+		t.Fatalf("delete with replaced binary: %v, downloads %d", err, l.Downloads)
+	}
+	if got, err := os.ReadFile(mac); err != nil || !bytes.Equal(got, macho) {
+		t.Errorf("changed the old path: %v", err)
+	}
+	for _, file := range []string{linux, linux + ".sha256"} {
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("left %s: %v", file, err)
+		}
+	}
+}
+
+func TestOlderLimaOffline(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := used(t, v, "blue")
+	// keelbox 0.6.0 on a Mac fetches Lima again unless this is all there is.
+	stamp, err := os.ReadFile(filepath.Join(v.Dir, "limactl.sha256"))
+	if err != nil || string(stamp) != v.Pins.Lima.SHA256["darwin-arm64"]+"\n" {
+		t.Fatalf("stamp %q: %v", stamp, err)
+	}
+	v.Pins.Lima.SHA256["darwin-arm64"] = strings.Repeat("0", 64)
+	if _, err := v.Inspect(t.Context(), r); err != nil || l.Downloads != 2 {
+		t.Fatalf("inspect fetched Lima: %v, downloads %d", err, l.Downloads)
+	}
+	// The new archive fails verification. The installed one still works.
+	if err := v.Start(t.Context(), r); err != nil || l.Downloads != 3 {
+		t.Fatalf("start: %v, downloads %d", err, l.Downloads)
+	}
+	if err := v.Stop(t.Context(), r, unasked); err != nil || l.Downloads != 3 {
+		t.Fatalf("stop fetched Lima: %v, downloads %d", err, l.Downloads)
+	}
+	l.Fail["list"] = syscall.ENOEXEC
+	if _, err := v.Inspect(t.Context(), r); err == nil || !strings.Contains(err.Error(), "SHA-256") || l.Downloads != 4 {
+		t.Fatalf("did not try to replace unusable legacy Lima: %v, downloads %d", err, l.Downloads)
 	}
 }
 

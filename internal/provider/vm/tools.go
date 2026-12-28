@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -29,10 +30,18 @@ func (v *VMs) platform() string { return v.OS + "-" + v.Arch }
 // Progress is told how much of a download is here.
 type Progress func(what string, done, total int64)
 
-func (v *VMs) limactl() string { return filepath.Join(v.Dir, "limactl") }
+func (v *VMs) limactl() string {
+	// keelbox 0.6.0 writes the Mac binary to limactl even on Linux.
+	if v.OS == "linux" {
+		return filepath.Join(v.Dir, "limactl-linux")
+	}
+	return filepath.Join(v.Dir, "limactl")
+}
 
-// limaStamp holds the checksum of the release limactl was taken from.
-func (v *VMs) limaStamp() string { return filepath.Join(v.Dir, "limactl.sha256") }
+// limaStamp holds the checksum of the release limactl was taken from. On
+// Linux a second line holds the extracted file's own, so replacing just the
+// executable shows. A Mac keeps the one line keelbox 0.6.0 reads.
+func (v *VMs) limaStamp() string { return v.limactl() + ".sha256" }
 
 func (v *VMs) imagePath() string {
 	return filepath.Join(v.Cache, filepath.Base(v.Pins.UbuntuImageURL(v.Arch))+"-"+v.Pins.UbuntuImage.Version)
@@ -51,44 +60,75 @@ func (v *VMs) Missing() []string {
 }
 
 func (v *VMs) limaCurrent() bool {
-	stamp, err := os.ReadFile(v.limaStamp())
-	if err != nil || strings.TrimSpace(string(stamp)) != v.Pins.Lima.SHA256[v.platform()] {
-		return false
+	release := v.installedLima()
+	return release != "" && release == v.Pins.Lima.SHA256[v.platform()]
+}
+
+// installedLima returns the archive checksum of an intact installation.
+func (v *VMs) installedLima() string {
+	if fi, err := os.Lstat(v.limactl()); err != nil || !fi.Mode().IsRegular() {
+		return ""
 	}
-	_, err = os.Stat(v.limactl())
-	return err == nil
+	if _, err := exec.LookPath(v.limactl()); err != nil {
+		return ""
+	}
+	stamp, err := os.ReadFile(v.limaStamp())
+	if err != nil {
+		return ""
+	}
+	release, installed, ok := strings.Cut(strings.TrimSpace(string(stamp)), "\n")
+	if len(release) != sha256.Size*2 {
+		return ""
+	}
+	if !ok && v.OS == "darwin" {
+		return release
+	}
+	if got, err := fileSum(v.limactl()); err != nil || got != installed {
+		return ""
+	}
+	return release
 }
 
 // ensureLima fetches limactl unless the pinned one is there. The path stays
 // the same across versions, because a login item names it.
 func (v *VMs) ensureLima(ctx context.Context) error {
-	if v.Pins.Lima.SHA256[v.platform()] == "" {
-		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
-	}
 	if v.limaCurrent() {
 		return nil
+	}
+	return v.fetchLima(ctx)
+}
+
+func (v *VMs) fetchLima(ctx context.Context) error {
+	release := v.Pins.Lima.SHA256[v.platform()]
+	if release == "" {
+		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())
 	}
 	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
 		return err
 	}
 	tgz := filepath.Join(v.Cache, filepath.Base(v.Pins.LimaURL(v.platform())))
-	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(v.platform()), v.Pins.Lima.SHA256[v.platform()], tgz); err != nil {
+	if err := v.download(ctx, "Lima "+v.Pins.Lima.Version, v.Pins.LimaURL(v.platform()), release, tgz); err != nil {
 		return err
 	}
 	defer os.Remove(tgz)
-	if err := extract(tgz, "bin/limactl", v.limactl()); err != nil {
+	digest := sha256.New()
+	if err := extract(tgz, "bin/limactl", v.limactl(), digest); err != nil {
 		return fmt.Errorf("unpack Lima: %w", err)
 	}
-	return durable.WriteFile(v.limaStamp(), []byte(v.Pins.Lima.SHA256[v.platform()]+"\n"), 0o600)
+	stamp := release + "\n"
+	if v.OS == "linux" {
+		stamp += fmt.Sprintf("%x\n", digest.Sum(nil))
+	}
+	return durable.WriteFile(v.limaStamp(), []byte(stamp), 0o600)
 }
 
 // anyLima makes sure there is a limactl to run. An older one will do to
 // look at a VM or stop it, so that needs no network.
 func (v *VMs) anyLima(ctx context.Context) error {
-	if _, err := os.Stat(v.limactl()); err == nil {
+	if v.installedLima() != "" {
 		return nil
 	}
-	return v.ensureLima(ctx)
+	return v.fetchLima(ctx)
 }
 
 // ensureImage returns the Ubuntu image's path, fetched if it is not there.
@@ -113,7 +153,7 @@ func (v *VMs) dropImages(keep string) error {
 }
 
 // extract writes one executable out of a release's tarball.
-func extract(tgz, name, dest string) error {
+func extract(tgz, name, dest string, digest io.Writer) error {
 	f, err := os.Open(tgz)
 	if err != nil {
 		return err
@@ -130,7 +170,7 @@ func extract(tgz, name, dest string) error {
 		}
 		if strings.TrimPrefix(h.Name, "./") == name && h.Typeflag == tar.TypeReg {
 			return durable.Write(dest, 0o700, func(out *os.File) error {
-				_, err := io.Copy(out, tr) //nolint:gosec // G110: the tarball matched its pinned checksum
+				_, err := io.Copy(io.MultiWriter(out, digest), tr) //nolint:gosec // G110: the tarball matched its pinned checksum
 				return err
 			})
 		}

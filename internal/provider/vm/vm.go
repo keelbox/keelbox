@@ -313,8 +313,8 @@ const stopLimit = 5 * time.Minute
 
 // Stop shuts Ubuntu down and waits until the VM is off. powerOff asks Ubuntu
 // to, and an interrupt waits for its answer. limactl stop is only for a guest
-// that cannot be asked: it cuts the VM off after 30 seconds, and calls that a
-// stop too.
+// that cannot be asked. It cuts the VM off after three minutes on Linux
+// or 30 seconds on a Mac, and calls that a stop too.
 func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
 	if err != nil || !st.Running {
@@ -343,7 +343,7 @@ func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
 	}
-	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
+	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. %s", r.Box, err, v.forceStop(r))
 }
 
 func (v *VMs) waitOff(ctx context.Context, r *Record) error {

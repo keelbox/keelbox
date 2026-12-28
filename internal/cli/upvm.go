@@ -103,9 +103,13 @@ func vmRows(st ui.Style, a *answers) []ui.Line {
 	if a.starter.VM.Autostart == config.AutostartLogin {
 		runs = "now, and " + vmLoginWhen()
 	}
+	network := "the box reaches the same addresses as this computer except host loopback. That includes the internet, LAN, tailnet and the host's LAN address"
+	if openVMs().OS == "linux" {
+		network = "over IPv4, " + network + ", plus Docker, LXD and other VM networks. Publishing on 127.0.0.1 leaves the container's own address reachable. The host firewall sees passt connections as yours"
+	}
 	return append(rows,
 		ui.Row("runs", runs+". It pauses while the host sleeps"),
-		ui.Row("network", "the box reaches the internet, whatever this computer reaches on its LAN and tailnet, and the host's own services, except those on 127.0.0.1 only"))
+		ui.Row("network", network+". Give private services a password, stop them or use a separate machine."))
 }
 
 // vmReach is reachSentence for a box in a VM.
@@ -123,7 +127,7 @@ func vmReach(ss ui.Style, cfg *config.Config, st upState) string {
 func (realRunner) vmReady(ctx context.Context, cfg *config.Config, o options, create bool, stdout, stderr io.Writer) int {
 	v := newVMRun(ctx, cfg, o, nil, stdout, stderr)
 	defer v.view.close()
-	if err := v.ready(create); err != nil {
+	if err := v.ready(create, "keelbox up "+cfg.Box); err != nil {
 		return v.fail(err)
 	}
 	return 0

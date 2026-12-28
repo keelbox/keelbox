@@ -94,10 +94,27 @@ func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
 	host.Virtualisation = true
 	wantRun(t, 0, "downloading Ubuntu", "create", "devbox")
 	host.Virtualisation = false
-	wantRun(t, 1, "/dev/kvm", "resize", "devbox", "--memory", "12", "--yes")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox resize devbox --memory=12 --yes=true\n", "resize", "devbox", "--memory", "12", "--yes")
 	wantRun(t, 0, "shutting devbox down", "stop", "devbox", "--yes")
-	wantRun(t, 1, "/dev/kvm", "start", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox start devbox\n", "start", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox up devbox\n", "up", "devbox")
+	host.Problem = vm.ProbeTimeout
+	wantRun(t, 1, "checking QEMU and passt took too long; try again: keelbox start devbox\n", "start", "devbox")
 	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
+}
+
+func TestVMShutdownFallback(t *testing.T) {
+	for platform, limit := range map[string]string{"linux": "3 minutes", "darwin": "30 seconds"} {
+		t.Run(platform, func(t *testing.T) {
+			isolate(t)
+			onMac(t)
+			openVMs().OS = platform
+			vmBox(t, "blue")
+			wantRun(t, 0, "", "create", "blue")
+			powerOff = func(context.Context, *config.Config, addr) error { return errors.New("no SSH") }
+			wantRun(t, 0, "cut off if it takes over "+limit, "stop", "blue", "--yes")
+		})
+	}
 }
 
 func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
@@ -113,7 +130,7 @@ func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
 		t.Fatalf("manual start: %v", err)
 	}
 	cfg.Target.VM.Autostart = config.AutostartLogin
-	if err := v.ready(true); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
+	if err := v.ready(true, "keelbox create blue"); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
 		t.Fatalf("relative path: %v, downloads: %d", err, lima.Downloads)
 	}
 	for _, path := range []string{"", "~/project/known_hosts", filepath.Join(t.TempDir(), "known_hosts")} {
@@ -158,6 +175,12 @@ func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
 		t.Fatal("a stale login service started the VM")
 	}
 	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	host := vmHost
+	vmHost = func(context.Context) vm.Host {
+		return vm.Host{OS: "linux", Arch: "amd64", Problem: "passt needs an IPv4 default route and DNS. Connect to the network"}
+	}
+	wantRun(t, 1, "Connect to the network, then run: keelbox start blue\n", "start", path)
+	vmHost = host
 	// Forget after the first read but before the login job has the lock.
 	stale, err := loadConfig(path)
 	if err != nil {
@@ -471,8 +494,17 @@ func (l slowLima) Run(ctx context.Context, _, _ string, args ...string) ([]byte,
 }
 
 func TestVMStoppedWithPortInUse(t *testing.T) {
+	for platform, binary := range map[string]string{"darwin": "limactl", "linux": "limactl-linux"} {
+		t.Run(platform, func(t *testing.T) {
+			testVMStoppedWithPortInUse(t, platform, binary)
+		})
+	}
+}
+
+func testVMStoppedWithPortInUse(t *testing.T, platform, binary string) {
 	isolate(t)
 	lima, _ := onMac(t)
+	openVMs().OS = platform
 	one, two := vmBox(t, "one"), vmBox(t, "two")
 	for _, name := range []string{"one", "two"} {
 		wantRun(t, 0, "", "create", name)
@@ -510,7 +542,7 @@ func TestVMStoppedWithPortInUse(t *testing.T) {
 
 	// No Lima: neither download it nor assume a listening VM is off.
 	downloads := lima.Downloads
-	if err := os.Remove(filepath.Join(v.Dir, "limactl")); err != nil {
+	if err := os.Remove(filepath.Join(v.Dir, binary)); err != nil {
 		t.Fatal(err)
 	}
 	if out := wantRun(t, 0, "ready", "ls"); strings.Count(out, "ready") != 2 || lima.Downloads != downloads {
@@ -550,6 +582,10 @@ func TestVMStandaloneConfig(t *testing.T) {
 	wantRun(t, 0, "", "stop", path, "--yes")
 	wantRun(t, 1, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy 'my box.yaml' --yes --discard-work\n", "destroy", path, "--yes")
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
+	host := vmHost
+	vmHost = func(context.Context) vm.Host { return vm.Host{OS: "darwin", Arch: "arm64", MacOS: 12} }
+	wantRun(t, 1, "Software Update, then run: keelbox start 'my box.yaml'\n", "start", path)
+	vmHost = host
 	wantRun(t, 0, "keelbox attach 'my box.yaml'", "start", path)
 	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
@@ -650,8 +686,10 @@ func TestUpVMRefusals(t *testing.T) {
 		}
 	}
 	// Declined at the review: nothing is made.
-	if code, _ := upWith(t, r, script("", "", "", "", "", "n"), "up", "devbox", "--provider", "vm"); code != 0 {
-		t.Errorf("declined: exit %d", code)
+	openVMs().OS = "linux"
+	if code, out := upWith(t, r, script("", "", "", "", "", "n"), "up", "devbox", "--provider", "vm"); code != 0 ||
+		!strings.Contains(out, "Docker, LXD and other VM networks") || !strings.Contains(out, "container's own address") {
+		t.Errorf("declined: exit %d\n%s", code, out)
 	}
 	if len(r.calls) != 0 || isRegistered("devbox") {
 		t.Errorf("calls %v", r.calls)

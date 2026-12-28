@@ -282,7 +282,7 @@ want {again-43}`)
 	// Power: the files stay, and only start brings a stopped VM back.
 	h.run(0, "reboot", "kb-one", "--yes")
 	want(t, agent(0, "cat projects/demo/file"), "kept")
-	// A service that takes longer to stop than the 30 seconds Lima gives.
+	// A service that takes longer to stop than the 30 seconds Lima gives on a Mac.
 	admin(`printf '[Service]\nExecStart=sleep infinity\nExecStop=sh -c "sleep 35; touch /var/lib/kb-e2e-stopped"\n' > /run/systemd/system/kb-e2e.service && systemctl start kb-e2e`)
 	h.interrupted("shutting kb-one down", "stop", "kb-one", "--yes")
 	if out := h.run(0, "stop", "kb-one", "--yes"); strings.Contains(out, "cut off") || strings.Contains(out, "stopped already") {
@@ -400,8 +400,14 @@ want {again-43}`)
 		t.Error("destroying kb-one took kb-two's record")
 	}
 	h.run(0, "destroy", "kb-two", "--yes", "--discard-work")
-	if _, err := os.Stat(filepath.Join(dir, ".config/keelbox/vm/limactl")); err == nil {
-		t.Error("Lima stays after the last VM")
+	binary := "limactl"
+	if runtime.GOOS == "linux" {
+		binary = "limactl-linux"
+	}
+	for _, name := range []string{binary, binary + ".sha256"} {
+		if _, err := os.Stat(filepath.Join(dir, ".config/keelbox/vm", name)); err == nil {
+			t.Errorf("%s stays after the last VM", name)
+		}
 	}
 }
 

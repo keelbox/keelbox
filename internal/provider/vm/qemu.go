@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,42 +15,51 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 func qemu(arch string) string { return "/usr/bin/qemu-system-" + machine(arch) }
 
 func installVMTools(arch string) string {
-	packages := "qemu-system-x86 ovmf"
+	ubuntu, fedora := "qemu-system-x86 ovmf", "qemu-system-x86 edk2-ovmf"
 	if arch == "arm64" {
-		packages = "qemu-system-arm qemu-efi-aarch64"
+		ubuntu, fedora = "qemu-system-arm qemu-efi-aarch64", "qemu-system-aarch64 edk2-aarch64"
 	}
-	return ". On Ubuntu 26.04, run sudo apt install " + packages + " qemu-utils passt openssh-client"
+	return ". On Ubuntu 26.04, run sudo apt install " + ubuntu + " qemu-utils passt openssh-client" +
+		". On Fedora 44, run sudo dnf install " + fedora + " qemu-img passt openssh-clients"
 }
 
 // --no-map-gw alone leaves direct destinations open. passt rejected
 // loopback in f15be719 and 0.0.0.0 for TCP in 3b59b974, then for UDP
 // in 1db4f773. The first tag with all three was 2024_12_11.09478d5.
-// Accept upstream tags and Debian's compact package dates.
-var passtVersion = regexp.MustCompile(`^passt (?:0\.0~git)?(\d{8}|\d{4}_\d{2}_\d{2})\.[0-9a-f]{7,40}(?:[-+~][0-9a-zA-Z.+~-]+)?$`)
+// Accept upstream tags and the package versions from Debian and Fedora.
+var passtVersion = regexp.MustCompile(`^passt (?:(?:0\.0~git)?(\d{8}|\d{4}_\d{2}_\d{2})\.|0\^(\d{8})\.g)[0-9a-f]{7,40}(?:[-+~][0-9a-zA-Z._+~-]+)?$`)
 
 func passtProblem(ctx context.Context, exe, arch string) string {
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
+	out, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
 	line, _, _ := strings.Cut(string(out), "\n")
-	m := passtVersion.FindStringSubmatch(line)
-	if err != nil || m == nil || !validPasstDate(m[1]) {
-		return "keelbox needs a dated passt build from 2024-12-11 or later. Ubuntu 24.04's package is too old" + installVMTools(arch)
+	var date string
+	if m := passtVersion.FindStringSubmatch(line); m != nil {
+		date = strings.ReplaceAll(cmp.Or(m[1], m[2]), "_", "")
+	}
+	const need = "keelbox needs a dated passt build from 2024-12-11 or later"
+	if _, parseErr := time.Parse("20060102", date); err != nil || parseErr != nil {
+		line = strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return -1
+			}
+			return r
+		}, line)
+		return fmt.Sprintf("passt --version printed %.120q. ", line) + need + installVMTools(arch)
+	}
+	if date < "20241211" {
+		return line + " is too old. " + need + installVMTools(arch)
 	}
 	out, err = exec.CommandContext(ctx, exe, "--help").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
 		return "update passt to a version with --fd and --no-map-gw" + installVMTools(arch)
 	}
 	return ""
-}
-
-func validPasstDate(date string) bool {
-	date = strings.ReplaceAll(date, "_", "")
-	_, err := time.Parse("20060102", date)
-	return err == nil && date >= "20241211"
 }
 
 func linuxProblem(ctx context.Context, arch string) string {
@@ -64,8 +74,36 @@ func linuxProblem(ctx context.Context, arch string) string {
 		return "no usable /dev/kvm. Enable hardware virtualisation in the firmware or nested KVM on the outer host"
 	}
 	_ = dev.Close()
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if problem := linuxTools(ctx, arch); problem != "" {
+		return problem
+	}
+	if os.Getenv(LoginInstanceEnv) != "" {
+		// A lingering user manager can start before DHCP. Wait here,
+		// never by restarting a service the owner may have stopped.
+		ready, stop := context.WithTimeout(ctx, time.Minute)
+		defer stop()
+		if waitForNetwork(ready, resolver, defaultRoute, time.Second) {
+			return ""
+		}
+		return "passt needs an IPv4 default route and DNS. Connect to the network"
+	}
+	if resolver() == "" {
+		return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	}
+	return ""
+}
+
+// ProbeTimeout calls for a retry of the command, not a package change.
+const ProbeTimeout = "checking QEMU and passt took too long"
+
+func linuxTools(ctx context.Context, arch string) (problem string) {
+	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	defer func() {
+		if errors.Is(probe.Err(), context.DeadlineExceeded) {
+			problem = ProbeTimeout
+		}
+	}()
 	uname, err := exec.CommandContext(probe, "/usr/bin/uname", "-m").Output()
 	if err != nil || strings.TrimSpace(string(uname)) != machine(arch) {
 		return "use the native Linux build of keelbox on amd64 or arm64"
@@ -102,23 +140,7 @@ func linuxProblem(ctx context.Context, arch string) string {
 	if !qemuHas(probe, qemu(arch), "-netdev", "stream") {
 		return "QEMU needs the stream network backend, of 7.2 or later" + install
 	}
-	if problem := passtProblem(probe, "/usr/bin/passt", arch); problem != "" {
-		return problem
-	}
-	if os.Getenv(LoginInstanceEnv) != "" {
-		// A lingering user manager can start before DHCP. Wait here,
-		// never by restarting a service the owner may have stopped.
-		ready, stop := context.WithTimeout(ctx, time.Minute)
-		defer stop()
-		if waitForNetwork(ready, resolver, defaultRoute, time.Second) {
-			return ""
-		}
-		return "passt needs an IPv4 default route and DNS. Connect to the network and start the VM again"
-	} else if resolver() != "" {
-		return ""
-	}
-
-	return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	return passtProblem(probe, "/usr/bin/passt", arch)
 }
 
 // Arm QEMU has no default machine. Select none for both feature
@@ -295,7 +317,7 @@ func QEMUHelper(args []string) (handled bool, err error) {
 func startPasst(ctx context.Context, exe, dns, port string, network *os.File) error {
 	cmd := exec.CommandContext(ctx, exe, "-1", "-F", "3",
 		"-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
-		"-D", dns, "-t", "127.0.0.1/"+port+":22", "-u", "none")
+		"-D", dns, "--search", "none", "-t", "127.0.0.1/"+port+":22", "-u", "none")
 	cmd.ExtraFiles = []*os.File{network}
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()

@@ -326,12 +326,12 @@ keelbox deletes the server only once the snapshot is complete, and touches only 
 
 Lima runs in plain mode. It shares no host folders, SSH agent or proxy settings. A single SSH forward listens on the host's `127.0.0.1`. Any local program can connect and must pass sshd's key check. keelbox reads the guest's host keys from its serial console and pins them under the VM's ID. If startup stops before the keys are saved, the next `keelbox start` reads the console again. Root in the VM chooses what the console says.
 
-On macOS Lima disables host loopback access. On Linux keelbox replaces QEMU's default network with a private socket to passt. IPv4 only, no gateway mapping and no UDP forwards. keelbox requires passt dated 2024-12-11 or later to drop packets addressed directly to loopback or `0.0.0.0`.
+On macOS Lima disables host loopback access. On Linux keelbox replaces QEMU's default network with a private socket to passt. IPv4 only, no gateway mapping and no UDP forwards. keelbox requires passt dated 2024-12-11 or later to drop packets addressed directly to loopback or `0.0.0.0`. The guest gets an upstream DNS resolver without the host's search domains.
 
 The VM tests check that the guest cannot reach a loopback listener through its gateway, that no host folder or SSH agent is shared and that a guest dev server stays off host loopback. On Linux the test also sends TCP and UDP from guest root over the VM's network interface to the gateway, `127.0.0.1` and `0.0.0.0` and checks both listeners on the host.
 
-- **The VM can reach the internet, LAN and tailnet** through the host, with the host's network identity. The [agent's network rule](#the-agents-network-rule) blocks SSH back to the box and cloud metadata. It leaves the LAN reachable.
-- **Services on the host's LAN address** are reachable too, including servers listening on `0.0.0.0`. Bind private services to `127.0.0.1`.
+- **The VM can reach the addresses the host reaches** except host loopback. That includes the internet, LAN, tailnet and services on the host's LAN address, even those listening on all interfaces. The [agent's network rule](#the-agents-network-rule) blocks SSH back to the box and cloud metadata. It leaves the LAN reachable.
+- **On Linux this includes Docker, LXD and other VM networks.** Publishing a port on `127.0.0.1` leaves the service reachable at the container's own IPv4 address. passt opens connections as your user, so host firewall rules based on address or user cannot distinguish the guest from your own processes. Stop private services, require a password or run the box on a separate machine.
 - **There is no public SSH to close.** Outside your tailnet only the host's loopback port leads to the VM's sshd. Doctor says "open (to the host it runs on)".
 - **Anyone who can read your files on the host** can read the VM's disk and Lima's admin key under `~/.config/keelbox/vm`. Disk encryption depends on the host.
 

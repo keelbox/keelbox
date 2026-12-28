@@ -98,27 +98,42 @@ esac
 	}
 }
 
+func TestLinuxToolsTimeout(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if got := linuxTools(ctx, "amd64"); got != ProbeTimeout {
+		t.Errorf("timeout: %q", got)
+	}
+}
+
 func TestPasstPrerequisites(t *testing.T) {
-	for arch, packages := range map[string]string{"amd64": "qemu-system-x86 ovmf", "arm64": "qemu-system-arm qemu-efi-aarch64"} {
-		if !strings.Contains(installVMTools(arch), "Ubuntu 26.04, run sudo apt install "+packages+" qemu-utils passt openssh-client") {
-			t.Errorf("%s: %s", arch, installVMTools(arch))
+	for _, tc := range []struct{ arch, ubuntu, fedora string }{
+		{"amd64", "qemu-system-x86 ovmf", "qemu-system-x86 edk2-ovmf"},
+		{"arm64", "qemu-system-arm qemu-efi-aarch64", "qemu-system-aarch64 edk2-aarch64"},
+	} {
+		got := installVMTools(tc.arch)
+		if !strings.Contains(got, "On Ubuntu 26.04, run sudo apt install "+tc.ubuntu+" qemu-utils passt openssh-client") ||
+			!strings.Contains(got, "On Fedora 44, run sudo dnf install "+tc.fedora+" qemu-img passt openssh-clients") {
+			t.Errorf("%s: %s", tc.arch, got)
 		}
 	}
 	exe := filepath.Join(t.TempDir(), "passt")
-	for _, tc := range []struct {
-		version string
-		ok      bool
-	}{
-		{"unknown version", false},
-		{"0.0~git20240220.1e6f92b-1", false},
-		{"2024_11_27.c0fbc7e", false},
-		{"0.0~git20241210.1234567-1", false},
-		{"2024_12_11.09478d5", true},
-		{"0.0~git20250217.a1e48a0-1", true},
-		{"0.0~git20260120.386b5f5-1ubuntu0.1", true},
-		{"2026_12_23.4f22a85", true},
-		{"2026_13_23.4f22a85", false},
-		{"unknown version 2026_12_23.4f22a85", false},
+	for _, tc := range []struct{ version, want string }{
+		{"unknown version", `printed "passt unknown version"`},
+		{"0.0~git20240220.1e6f92b-1", "too old"},
+		{"2024_11_27.c0fbc7e", "too old"},
+		{"0.0~git20241210.1234567-1", "too old"},
+		{"0^20241210.g4f2c8e7-2.fc41.x86_64", "too old"},
+		{"2024_12_11.09478d5", ""},
+		{"20241211.09478d5", ""},
+		{"0.0~git20250217.a1e48a0-1", ""},
+		{"0.0~git20260120.386b5f5-1ubuntu0.1", ""},
+		{"0^20250121.g4f2c8e7-2.fc41.x86_64", ""},
+		{"0^20260120.g386b5f5-1.fc44", ""},
+		{"2026_12_23.4f22a85", ""},
+		{"2026_13_23.4f22a85", `printed "passt 2026_13_23.4f22a85"`},
+		{"unknown version 2026_12_23.4f22a85", `printed "passt unknown version 2026_12_23.4f22a85"`},
+		{"a\033b\tc\rd" + strings.Repeat("x", 200), `printed "passt abcd` + strings.Repeat("x", 110) + `"`},
 	} {
 		script := `#!/bin/sh
 case "$1" in
@@ -131,8 +146,15 @@ esac
 			t.Fatal(err)
 		}
 		why := passtProblem(t.Context(), exe, "amd64")
-		if (why == "") != tc.ok || !tc.ok && (!strings.Contains(why, "24.04") || !strings.Contains(why, "26.04")) {
-			t.Errorf("passt %s: %q", tc.version, why)
+		if tc.want == "" {
+			if why != "" {
+				t.Errorf("rejected passt %q: %s", tc.version, why)
+			}
+			continue
+		}
+		if !strings.Contains(why, tc.want+". keelbox needs a dated passt build from 2024-12-11 or later") ||
+			strings.Contains(why, "too old") != (tc.want == "too old") || strings.Contains(why, "Copyright") {
+			t.Errorf("passt %q: %q", tc.version, why)
 		}
 	}
 }
@@ -141,7 +163,7 @@ func TestPasstStartup(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "passt")
 	script := `#!/bin/sh
-echo "$@" > "$0.args"
+printf '%s\n' "$@" > "$0.args"
 case "$*" in
   *127.0.0.1/48201:22*) echo "address already in use" >&2; exit 1 ;;
   *127.0.0.1/48202:22*) exec sleep 1 ;;
@@ -157,7 +179,9 @@ esac
 		t.Fatal(err)
 	}
 	args, _ := os.ReadFile(exe + ".args")
-	if got := string(args); strings.Contains(got, "-e") || strings.Contains(got, "-f") || !strings.Contains(got, "--no-map-gw") || !strings.Contains(got, "-t 127.0.0.1/48200:22 -u none") {
+	want := []string{"-1", "-F", "3", "-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
+		"-D", "192.0.2.1", "--search", "none", "-t", "127.0.0.1/48200:22", "-u", "none"}
+	if got := string(args); got != strings.Join(want, "\n")+"\n" {
 		t.Errorf("passt arguments: %s", got)
 	}
 	if err := start(t.Context(), "48201"); err == nil || !strings.Contains(err.Error(), "address already in use") {

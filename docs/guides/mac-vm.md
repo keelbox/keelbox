@@ -5,17 +5,17 @@ keelbox up devbox --provider vm
 keelbox attach devbox
 ```
 
-keelbox makes an Ubuntu 24.04 VM on this computer and sets it up like any other box. There is no cloud account or bill. The box works while the computer is awake.
+keelbox runs Ubuntu 24.04 on this computer in a VM. There is no cloud account or bill.
 
 ## What you need
 
-Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk file grows as the box fills it, up to the size you choose.
+Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk file grows to your chosen limit.
 
 On a Mac you need Apple silicon and macOS 13 or later. There is nothing else to install.
 
-On Linux use the native amd64 or arm64 build on a system with glibc 2.34 or later for Lima. Run keelbox as a regular user with read and write access to `/dev/kvm`. You need QEMU 7.2 or later, its image tools, UEFI firmware, OpenSSH and passt with an upstream IPv4 nameserver.
+On Linux use the native amd64 or arm64 build, glibc 2.34 or later and a regular account with read and write access to `/dev/kvm`. You need QEMU 7.2 or later, its image tools, UEFI firmware, OpenSSH, passt and an upstream IPv4 nameserver.
 
-Use Ubuntu 26.04 on the computer running the VM. Ubuntu 24.04's passt package is too old. It lets the guest reach services on the host's loopback. keelbox requires a passt build dated 2024-12-11 or later. On Ubuntu 26.04 install the packages for your CPU.
+keelbox requires passt dated 2024-12-11 or later. Ubuntu 24.04's package is older and lets guests reach host loopback. On Ubuntu 26.04 install the packages for your CPU.
 
 ```sh
 # amd64
@@ -25,13 +25,15 @@ sudo apt install qemu-system-x86 ovmf qemu-utils passt openssh-client
 sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils passt openssh-client
 ```
 
-If `/dev/kvm` is missing, enable hardware virtualisation in the firmware. Inside a VM the outer host must allow nested virtualisation. If the device belongs to the `kvm` group and you lack access, run `sudo usermod -aG kvm "$USER"`, then log out and back in. keelbox requires KVM and refuses emulation.
+If `/dev/kvm` is missing, enable hardware virtualisation in firmware or nested virtualisation on the outer host. If the `kvm` group owns the device and you lack access, run `sudo usermod -aG kvm "$USER"`, then log out and back in.
 
 ## Set it up
 
-Choose “An Ubuntu VM on this computer” in `keelbox up`. The default is half the host's cores (2 to 4), a quarter of its memory (4 to 8 GB) and 64 GB of disk. Without a terminal use `--cpus`, `--memory`, `--disk` and `--autostart`.
+Choose “An Ubuntu VM on this computer” in `keelbox up`. If the choice is missing, `keelbox up devbox --provider vm` tells you why.
 
-keelbox downloads its own Lima and Ubuntu image, about 650 MB together, and checks both against the release checksums. It leaves any other Lima installation alone. If setup stops, `keelbox up devbox` carries on with the same VM.
+Defaults are half the host's cores (2 to 4), a quarter of its memory (4 to 8 GB) and 64 GB of disk. Without a terminal use `--cpus`, `--memory`, `--disk` and `--autostart`.
+
+keelbox downloads its own Lima and Ubuntu image (about 650 MB) and verifies both checksums. It leaves other Lima installations alone. If interrupted, `keelbox up devbox` resumes setup.
 
 ## Turn it off and on
 
@@ -40,13 +42,15 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls`, `attach` and `status` leave a stopped VM off and suggest `keelbox start devbox`.
+`stop` waits up to five minutes for Ubuntu to shut down and keeps the disk. `keelbox ls`, `attach` and `status` leave stopped VMs off.
 
-Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. Automatic starts leave your last box selection unchanged. macOS uses a login item.
+If the Linux host runs out of disk space, QEMU pauses the VM and SSH hangs. Free some space, then run `keelbox stop devbox` and `keelbox start devbox`.
 
-On Linux you need systemd 250 or later. The VM starts with your user manager if the config still names the same VM and requests automatic startup. With lingering enabled this can be at boot. keelbox waits up to a minute for DNS and an IPv4 default route. If the network takes longer, run `keelbox start devbox` once connected.
+For automatic starts set `target.vm.autostart: login` (default `"off"`) and run `keelbox start devbox`. Your last box selection stays unchanged. macOS uses a login item.
 
-Without lingering, logging out of your last session can end the VM. The login service asks Ubuntu to shut down, but the host may give your user manager only seconds to finish. Run `keelbox stop devbox` before logging out or shutting down the host. Check the host limit with `systemctl show "user@$(id -u).service" -p TimeoutStopUSec`.
+On Linux the VM starts with your systemd user manager (250 or later), possibly at boot with lingering enabled. keelbox checks the VM identity and autostart setting and waits up to a minute for DNS and an IPv4 default route. If the network takes longer, run `keelbox start devbox` once connected.
+
+Without lingering, your last logout can end the VM. The service requests shutdown but may get only seconds. Run `keelbox stop devbox` before logout or host shutdown. Check the limit with `systemctl show "user@$(id -u).service" -p TimeoutStopUSec`.
 
 ## Sleep
 
@@ -58,7 +62,7 @@ Say yes to Tailscale to reach the box from [a phone](sessions.md) or another com
 
 ## Your files
 
-Clone repositories inside the box. No host folder is shared. [Back up the box](backups.md) for copies of individual files.
+No host folder is shared. Clone repositories inside the box. On a Mac, FileVault covers the VM disk when enabled. Time Machine copies the whole disk file when it changes. [Back up the box](backups.md) for individual files.
 
 ## Change its size
 
@@ -70,9 +74,13 @@ A running box restarts. The disk only grows.
 
 ## Network
 
-On Linux the guest keeps the DNS resolver it started with. After changing networks, run `keelbox stop devbox && keelbox start devbox`.
+The guest reaches the same addresses as the host except host loopback. This includes the internet, LAN, tailnet and the host's LAN address. On a Mac it can reach Remote Login or file sharing there.
 
-The guest reaches the internet, your LAN, tailnet and services on the host's LAN address. The SSH forward binds only to host loopback. For a dev server use [a preview](previews.md). See the [security model](../security-model.md#a-local-vm).
+On Linux, passt connects over IPv4 as your user. The host firewall cannot distinguish these connections from your own. Docker, LXD and other VM networks are reachable. Publishing a port on `127.0.0.1` leaves the container's own address reachable. Stop private services, require a password or use a separate machine.
+
+The Linux guest keeps its initial DNS resolver. After changing networks, run `keelbox stop devbox && keelbox start devbox`.
+
+The SSH forward binds only to host loopback. For a dev server use [a preview](previews.md). See the [security model](../security-model.md#a-local-vm).
 
 ## Remove it
 
@@ -80,4 +88,4 @@ The guest reaches the internet, your LAN, tailnet and services on the host's LAN
 keelbox destroy devbox
 ```
 
-Start the VM first so keelbox can check for work that exists only there. After deleting the VM and its disk, keelbox lists [access to revoke](removing-a-box.md#what-stays-elsewhere). Removing the last VM removes keelbox's Lima and image too. `keelbox forget devbox` keeps the VM and config. Run `keelbox up devbox` to take them up again.
+Start it first to check for work held only there. `destroy` deletes the VM and disk, then lists [access to revoke](removing-a-box.md#what-stays-elsewhere). The last deletion removes keelbox's Lima and image. `keelbox forget devbox` keeps the VM and config for `keelbox up devbox`.

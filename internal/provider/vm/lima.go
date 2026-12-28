@@ -81,7 +81,16 @@ func lastMessage(log string) string {
 func (v *VMs) lima(ctx context.Context, limit time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %s", limit))
 	defer cancel()
-	return v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	out, err := v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	// A legacy stamp cannot detect a replaced executable. Retry only
+	// when the kernel rejected the file before the command could run.
+	if errors.Is(err, syscall.ENOEXEC) {
+		if err := v.fetchLima(ctx); err != nil {
+			return nil, err
+		}
+		return v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	}
+	return out, err
 }
 
 // State is a VM as Lima reports it.
@@ -174,7 +183,7 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 		}
 	}
 	if in.Status != "Running" && in.Status != "Stopped" {
-		return State{}, fmt.Errorf("the VM of %s is in a state keelbox does not handle (Lima says %s). Stop what is left of it, then start it: %s && keelbox start %s", r.Box, in.Status, v.forceStop(r), r.Box)
+		return State{}, fmt.Errorf("the VM of %s is %s according to Lima. If SSH still answers, run keelbox ssh %s --admin -- sudo systemctl poweroff, then keelbox start %s. %s && keelbox start %s", r.Box, in.Status, r.Box, r.Box, v.forceStop(r), r.Box)
 	}
 	return State{
 		Running: in.Status == "Running",
@@ -183,10 +192,9 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 	}, nil
 }
 
-// forceStop is the command that ends a VM which does not stop by itself,
-// as pulling a computer's plug would.
+// forceStop warns about lost writes before giving the command.
 func (v *VMs) forceStop(r *Record) string {
-	return fmt.Sprintf("LIMA_HOME='%s' '%s' stop --force %s", v.home(), v.limactl(), r.Instance())
+	return fmt.Sprintf("A forced stop is like a power cut and can lose what was being written. As a last resort, run LIMA_HOME='%s' '%s' stop --force %s", v.home(), v.limactl(), r.Instance())
 }
 
 func sameDir(a, b string) bool {
