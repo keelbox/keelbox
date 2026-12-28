@@ -40,7 +40,7 @@ var laptopCommands = map[string]bool{
 	"ls": true, "boxes": true, "sessions": true, "notify": true,
 	// The owner's side of the agent's package requests: the agent does
 	// not approve its own.
-	"requests": true, "approve": true, "deny": true,
+	"keys": true, "requests": true, "approve": true, "deny": true,
 }
 
 // onBox is the box this machine is, and its agent account, from the

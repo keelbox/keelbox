@@ -52,6 +52,9 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 	// The child gets Ctrl-C from the terminal itself; envChild keeps it
 	// from repeating this process's note about it.
 	args = append(args, "env", envChild+"=1", self, cmd, path)
+	if cmd == "keys" && o.sub != "" {
+		args = append(args[:len(args)-1], o.sub, path, o.keyArg)
+	}
 	args = append(args, flagArgs(o)...)
 	if o.snapshot != "" {
 		args = append(args, o.snapshot)

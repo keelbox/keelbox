@@ -130,7 +130,17 @@ keelbox apply acme
 
 ### Apply would take SSH keys off
 
-`this apply would take 1 SSH key off acme that an apply put there` means the config lists fewer keys than applies have put on the box. It is usually the same config applied from a second computer: `ssh_authorized_key_files` is read on the computer that runs keelbox, so `~/.ssh/id_ed25519.pub` is another key there. Nothing has changed. To keep the key, add each line the message prints under the account's `ssh_authorized_keys` and apply again. To take it off, for a lost laptop say, run `keelbox apply acme --remove-keys`. Setting up a second computer: [from a second computer](sessions.md#from-a-second-computer).
+A config on another computer may lack a key or read a different `.pub` file. Run `keelbox keys acme`. Copy the latest config from the computer that added the key, or add the lines apply prints and run `keelbox apply acme`. To retire a key, use its fingerprint or unique comment.
+
+```sh
+keelbox keys remove acme me@laptop
+```
+
+### A config would restore a removed SSH key
+
+Apply and rollback stop, even with `--remove-keys`. Take the line out of the old config or copy the updated one. Run `keelbox apply acme`. To restore access deliberately, run `keelbox keys add acme laptop.pub`.
+
+If a key change was interrupted or the apply lock was held, repeat the command once the other run finishes. Check with `keelbox keys acme`.
 
 ### Another keelbox apply is running
 

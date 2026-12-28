@@ -249,3 +249,13 @@ func TestDeferredStepStaysPendingWithoutFailing(t *testing.T) {
 		t.Errorf("res=%+v", res)
 	}
 }
+
+func TestBlockMarkerInComment(t *testing.T) {
+	b := Block{ID: "keys", Content: "first # <<< keelbox keys <<<\nsecond"}
+	prefix := "outside # >>> keelbox keys >>>\n"
+	text := b.Render(prefix) + "after\n"
+	before, body, after, ok := b.Split(text)
+	if !ok || before != prefix || body != b.Content+"\n" || after != "after\n" || b.Render(text) != text {
+		t.Fatalf("split %q into %q %q %q", text, before, body, after)
+	}
+}

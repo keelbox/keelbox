@@ -338,6 +338,25 @@ func (b Block) markers() (string, string) {
 	return "# >>> keelbox " + b.ID + " >>>", "# <<< keelbox " + b.ID + " <<<"
 }
 
+// Split finds complete marker lines. A marker in an SSH key comment is
+// data, not a boundary. With no block the whole file is outside it.
+func (b Block) Split(existing string) (before, body, after string, found bool) {
+	begin, end := b.markers()
+	start := -1
+	for i := 0; i < len(existing); {
+		line, rest, _ := strings.Cut(existing[i:], "\n")
+		next := len(existing) - len(rest)
+		if line == begin {
+			start = i
+		}
+		if start >= 0 && line == end {
+			return existing[:start], existing[start+len(begin)+1 : i], rest, true
+		}
+		i = next
+	}
+	return existing, "", "", false
+}
+
 // Render returns the file content with the block converged.
 func (b Block) Render(existing string) string {
 	begin, end := b.markers()
@@ -346,12 +365,8 @@ func (b Block) Render(existing string) string {
 	if body == "" {
 		block = begin + "\n" + end + "\n"
 	}
-	if i := strings.Index(existing, begin); i >= 0 {
-		if j := strings.Index(existing[i:], end); j >= 0 {
-			rest := existing[i+j+len(end):]
-			rest = strings.TrimPrefix(rest, "\n")
-			return existing[:i] + block + rest
-		}
+	if before, _, after, found := b.Split(existing); found {
+		return before + block + after
 	}
 	if b.Top {
 		return block + existing

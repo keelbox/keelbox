@@ -227,20 +227,20 @@ func TestSSHOptions(t *testing.T) {
 	}
 }
 
-// A copy to the box that fails exits 1, like a keelbox command on the box
-// that failed. Run must not hand that on as the box's own exit code: the
-// caller would print nothing.
-func TestRunSetupFailureKeepsItsMessage(t *testing.T) {
+func stagedSSH(t *testing.T, scp string) *SSH {
+	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("STUB_DIR", dir)
 	stubs := map[string]string{
 		"ssh-keygen": "exit 0\n",
 		"ssh": `for a in "$@"; do last=$a; done
 case $last in
 "uname -m") echo x86_64;;
 "mktemp -d") echo /tmp/tmp.abc;;
+*__keys*) printf '%s' "$last" > "$STUB_DIR/script";;
 esac
 `,
-		"scp": "echo 'lost connection' >&2\nexit 1\n",
+		"scp": scp,
 	}
 	for name, body := range stubs {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil { //nolint:gosec // G306: an executable
@@ -252,8 +252,36 @@ esac
 	if err := os.WriteFile(bin, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return &SSH{Host: "192.0.2.1", Port: 22, User: "admin", KnownHosts: filepath.Join(dir, "kh"), Binary: bin}
+}
+
+func TestRunKeysOwnStage(t *testing.T) {
+	s := stagedSSH(t, `echo "$*" >> "$STUB_DIR/uploads"`)
+	if err := s.RunKeys(t.Context(), `{"Box":"acme","Remove":"Sam's laptop"}`); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(s.Binary)
+	uploads, err := os.ReadFile(filepath.Join(dir, "uploads"))
+	if err != nil || strings.Count(string(uploads), "\n") != 1 || !strings.Contains(string(uploads), s.Binary+" admin@192.0.2.1:/tmp/tmp.abc/keelbox") {
+		t.Fatalf("uploads: %v %s", err, uploads)
+	}
+	path := filepath.Join(dir, "script")
+	if out, err := exec.Command("sh", "-n", path).CombinedOutput(); err != nil {
+		t.Fatalf("remote script: %v %s", err, out)
+	}
+	b, _ := os.ReadFile(path)
+	script := string(b)
+	if !strings.Contains(script, "/var/lib/keelbox/stage/keys.") || !strings.Contains(script, "KEELBOX_SSH_CONNECTION") || strings.Contains(script, RemoteBinary) || strings.Contains(script, "apply") {
+		t.Fatal(script)
+	}
+}
+
+// A copy to the box that fails exits 1, like a keelbox command on the box
+// that failed. Run must not hand that on as the box's own exit code: the
+// caller would print nothing.
+func TestRunSetupFailureKeepsItsMessage(t *testing.T) {
+	s := stagedSSH(t, "echo 'lost connection' >&2\nexit 1\n")
 	uploadRetryWait = 0
-	s := &SSH{Host: "192.0.2.1", Port: 22, User: "admin", KnownHosts: filepath.Join(dir, "kh"), Binary: bin}
 	err := s.Run(context.Background(), "doctor", cfg(t, ""))
 	if err == nil || !strings.Contains(err.Error(), "scp keelbox") || !strings.Contains(err.Error(), "lost connection (tried twice). Check the connection to 192.0.2.1 and run the command again") {
 		t.Fatalf("error %v", err)

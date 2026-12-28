@@ -61,7 +61,10 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		if err != nil {
 			return nil, err
 		}
-		public, _, err := cloudPublic(ctx, cl, cfg, boxRef(cfg, o.configFile))
+		public, srv, err := cloudPublic(ctx, cl, cfg, boxRef(cfg, o.configFile))
+		if err == nil && srv.stopped {
+			return nil, fmt.Errorf("%s is stopped. Start it with keelbox resume %s", cfg.Box, boxRef(cfg, o.configFile))
+		}
 		if err != nil {
 			return nil, err
 		}

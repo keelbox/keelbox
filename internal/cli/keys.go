@@ -1,0 +1,285 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/modules"
+	"github.com/keelbox/keelbox/internal/plain"
+	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/provider"
+)
+
+// Only validated public data goes to the staged binary. In particular
+// the path of a .pub file is meaningful only on this computer.
+type keyRequest struct {
+	Box, Add, Remove, Mine string
+	AgentOnly              bool
+}
+
+type keyResult struct {
+	Keys    []keyRow
+	Managed keysOnBox
+	Changed bool
+	Removed string
+	Notes   []string
+}
+
+type keyRow struct {
+	User        string `json:"user"`
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	Comment     string `json:"comment"`
+	Managed     bool   `json:"managed"`
+	Mine        bool   `json:"this_computer"`
+}
+
+func keyInfo(line string) keyRow {
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return keyRow{}
+	}
+	k := provider.HostKey{Type: fields[0], Blob: fields[1]}
+	return keyRow{Type: plain.Line(k.Type), Fingerprint: k.Fingerprint(), Comment: plain.Line(strings.Join(fields[2:], " "))}
+}
+
+func (r keyRow) short() string {
+	return r.Fingerprint[:min(len(r.Fingerprint), len("SHA256:")+12)]
+}
+
+var errPrivateKey = errors.New("that is a private key. Keep it on its computer. Get the public line there with keelbox keys --mine")
+var errPublicKey = errors.New("give one OpenSSH public key line or a .pub file. Get the line with keelbox keys --mine")
+
+func privateKey(s string) bool {
+	return strings.Contains(s, "PRIVATE KEY") || strings.Contains(s, "PuTTY-User-Key-File-")
+}
+
+func publicLine(arg string) (string, error) {
+	const maxKey = 16 << 10
+	line := arg
+	if privateKey(line) {
+		return "", errPrivateKey
+	}
+	if !config.PublicKey(strings.TrimSpace(arg)) {
+		f, err := os.Open(config.ExpandHome(arg))
+		if err != nil {
+			return "", errPublicKey
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, maxKey+1))
+		if err != nil {
+			return "", errPublicKey
+		}
+		line = string(b)
+		if privateKey(line) {
+			return "", errPrivateKey
+		}
+		if !strings.HasSuffix(arg, ".pub") {
+			return "", errPublicKey
+		}
+	}
+	if len(line) > maxKey {
+		return "", errPublicKey
+	}
+	line = strings.TrimSpace(line)
+	if !config.PublicKey(line) || !plain.Safe(line) {
+		return "", errPublicKey
+	}
+	// The config checks the key type. Ask OpenSSH to check the encoded
+	// data too, without ever printing its diagnostics or reading a secret.
+	check := exec.Command("ssh-keygen", "-l", "-f", "-")
+	check.Stdin = strings.NewReader(line + "\n")
+	if check.Run() != nil {
+		return "", errPublicKey
+	}
+	return line, nil
+}
+
+func keyArgs(o *options, pos []string) ([]string, error) {
+	usage := errors.New("use keys [box], keys add [box] KEY|FILE.pub or keys remove [box] FINGERPRINT|COMMENT. See keelbox help keys")
+	if len(pos) > 0 && (pos[0] == "add" || pos[0] == "remove") {
+		if len(pos) < 2 || len(pos) > 3 || o.json || o.mine {
+			return nil, usage
+		}
+		o.sub, o.keyArg = pos[0], pos[len(pos)-1]
+		pos = pos[1 : len(pos)-1]
+		if o.keyArg == "" {
+			return nil, usage
+		}
+		if o.sub == "add" {
+			line, err := publicLine(o.keyArg)
+			if err != nil {
+				return nil, err
+			}
+			o.keyArg = line
+		} else if !plain.Safe(o.keyArg) {
+			return nil, usage
+		}
+	}
+	if len(pos) > 1 || o.agentOnly && o.sub != "add" || o.mine && o.json {
+		return nil, usage
+	}
+	return pos, nil
+}
+
+func myKey(identity string) string {
+	if k, err := findKey(identity); err == nil && k != nil && config.PublicKey(k.public) && plain.Safe(k.public) {
+		return k.public
+	}
+	return ""
+}
+
+func printMine(identity string, out, stderr io.Writer) int {
+	line := myKey(identity)
+	if line == "" {
+		failf(stderr, "no public SSH key found. Create a pair on this computer with ssh-keygen -t ed25519")
+		return 1
+	}
+	fmt.Fprintln(out, line)
+	return 0
+}
+
+func (q keyRequest) retry(ref string) string {
+	switch {
+	case q.Add != "":
+		cmd := "keelbox keys add " + ref + " " + shellWords([]string{q.Add})
+		if q.AgentOnly {
+			cmd += " --agent-only"
+		}
+		return cmd
+	case q.Remove != "":
+		return "keelbox keys remove " + ref + " " + shellWords([]string{q.Remove})
+	}
+	return "keelbox keys " + ref
+}
+
+func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, out, stderr io.Writer) int {
+	if o.mine {
+		return printMine(cfg.Target.SSH.IdentityFile, out, stderr)
+	}
+	ref := boxRef(cfg, o.configFile)
+	q := keyRequest{Box: cfg.Box, AgentOnly: o.agentOnly, Mine: keyInfo(myKey(cfg.Target.SSH.IdentityFile)).Fingerprint}
+	switch o.sub {
+	case "add":
+		q.Add = o.keyArg
+		access := "the agent's work and admin access with sudo"
+		if q.AgentOnly {
+			admin, err := cfg.Users.Admin.AllKeys()
+			if err != nil {
+				failf(stderr, "%v. Check the public key files and repeat %s", err, q.retry(ref))
+				return 1
+			}
+			if hasSSHKey(admin, q.Add) {
+				failf(stderr, "this config already gives that key admin access. On a different computer run keelbox keys --mine")
+				return 1
+			}
+			access = "the agent's work only, with the agent's current permissions"
+			if cfg.AgentSudo() {
+				access += " (including sudo)"
+			}
+		}
+		fmt.Fprintf(out, "%s\nAdding this key to %s gives %s.\n", keyLabel(q.Add), q.Box, access)
+		if !o.yes {
+			if !p.Interactive() {
+				again := q.retry(ref)
+				failf(stderr, "adding a key needs confirmation. %s", orOwner("Run "+again+" --yes", again))
+				return 2
+			}
+			yes, err := p.Confirm("Add this key?", false)
+			if err != nil {
+				fail(stderr, err)
+				return 1
+			}
+			if !yes {
+				fmt.Fprintln(out, nothingChanged)
+				return exitDeclined
+			}
+		}
+	case "remove":
+		q.Remove = o.keyArg
+	}
+	// Keep prompts and host key notices out of the JSON.
+	sh, err := boxShell(ctx, cfg, o, cfg.Users.Admin.Name, stderr, stderr)
+	if err != nil {
+		fail(stderr, err)
+		return 1
+	}
+	data, _ := json.Marshal(q)
+	var result bytes.Buffer
+	if sh.ssh != nil {
+		sh.ssh.Stdout = &result
+		if err := sh.ssh.RunKeys(ctx, string(data)); err != nil {
+			return exitCode(sshFailure(ctx, err, cfg, sh.ssh, o, "keys"), stderr)
+		}
+	} else if os.Geteuid() == 0 {
+		if code := keysHereAsRoot(ctx, string(data), &result, stderr); code != 0 {
+			return code
+		}
+	} else {
+		self, err := os.Executable()
+		if err != nil {
+			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
+			return 1
+		}
+		args := []string{self, "__keys", string(data)}
+		if !p.Interactive() {
+			args = append([]string{"-n"}, args...)
+		}
+		if code := sudoRun(args, &result, stderr); code != 0 {
+			return code
+		}
+	}
+	var r keyResult
+	if json.Unmarshal(result.Bytes(), &r) != nil {
+		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s", cfg.Box, ref)
+		return 1
+	}
+	for _, note := range r.Notes {
+		notef(stderr, "%s", note)
+	}
+	if o.sub == "" {
+		if o.json {
+			_ = json.NewEncoder(out).Encode(r.Keys)
+			return 0
+		}
+		for _, k := range r.Keys {
+			source := ""
+			if !k.Managed {
+				source = "  (not put there by keelbox)"
+			}
+			if k.Mine {
+				source += "  (this computer)"
+			}
+			fmt.Fprintf(out, "%-12s %s %s %s%s\n", k.User, k.Type, k.short(), k.Comment, source)
+		}
+		return 0
+	}
+	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
+		failf(stderr, "could not confirm the key change. Check with keelbox keys %s", ref)
+		return 1
+	}
+	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
+		if err := editKeyConfig(o.configFile, q, r); err != nil {
+			failf(stderr, "%s has the requested keys, but could not update %s (%v). Check the file and repeat %s", cfg.Box, displayPath(o.configFile), err, q.retry(ref))
+			return 1
+		}
+	}
+	switch {
+	case r.Removed != "":
+		fmt.Fprintf(out, "Removed %s from %s.\n", keyLabel(r.Removed), q.Box)
+	case !r.Changed:
+		fmt.Fprintf(out, "Key already present on %s.\n", q.Box)
+	default:
+		fmt.Fprintf(out, "Added %s to %s.\n", keyLabel(q.Add), q.Box)
+	}
+	return 0
+}

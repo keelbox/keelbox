@@ -495,7 +495,7 @@ func TestCommandsOnAParkedBoxNameResume(t *testing.T) {
 	since := day(time.Now())
 	line := "keelbox: acme has been parked since " + since + ": its server is deleted and its disk is kept as a snapshot. Bring it back: keelbox resume acme\n"
 	for _, cmd := range [][]string{
-		{"apply", "acme"}, {"plan", "acme"}, {"doctor", "acme"}, {"status", "acme"}, {"sessions", "acme"}, {"ssh", "acme"}, {"attach", "acme"},
+		{"apply", "acme"}, {"plan", "acme"}, {"doctor", "acme"}, {"status", "acme"}, {"sessions", "acme"}, {"ssh", "acme"}, {"attach", "acme"}, {"keys", "acme"},
 		{"backup", "acme"}, {"rollback", "acme"}, {"reports", "acme"}, {"notify", "test", "acme"},
 		{"create", "acme"}, {"resize", "acme", "--size", "cpx22", "--yes"},
 	} {

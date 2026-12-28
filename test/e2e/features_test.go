@@ -1222,6 +1222,59 @@ func keysChecks(t *testing.T, host, cfg string) {
 		t.Fatalf("--remove-keys did not leave only the first key:\n%s", got)
 	}
 	logf(t, "PASS both keys listed adds the second; --remove-keys takes it off and keeps the first")
+
+	// Leave cfg as the other computer's stale copy. Only the key command
+	// edits the working copy. No apply is needed for either SSH login.
+	if err := os.WriteFile(other, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := kb(t, "keys", "add", other, second+".pub", "--yes"); err != nil || !strings.Contains(out, "Added") {
+		t.Fatalf("keys add: %v\n%s", err, out)
+	}
+	login := func(user, cmd string) (string, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-i", second, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+second+".hosts", user+"@"+host, "--", cmd).CombinedOutput()
+		return string(out), err
+	}
+	defer os.Remove(second + ".hosts")
+	if out, err := login("admin", "sudo -n true"); err != nil {
+		t.Fatalf("second admin: %v %s", err, out)
+	}
+	const pane = "tmux display-message -p -t =kb-keys: '#{pane_pid}'"
+	out, err = login("agent", "tmux new-session -d -s kb-keys && "+pane)
+	if err != nil {
+		t.Fatalf("second agent: %v %s", err, out)
+	}
+	pid := strings.TrimSpace(out)
+	defer sshRun(t, host, "agent", nil, "tmux kill-session -t =kb-keys")
+	if out, err := kb(t, "apply", cfg); err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") {
+		t.Fatalf("stale apply: %v\n%s", err, out)
+	}
+	withBoth, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := kb(t, "keys", "remove", other, "kb-e2e-second"); err != nil || !strings.Contains(out, "Removed") {
+		t.Fatalf("keys remove: %v\n%s", err, out)
+	}
+	for _, user := range []string{"admin", "agent"} {
+		if out, err := login(user, "true"); err == nil || !strings.Contains(out, "Permission denied") {
+			t.Fatalf("expected refusal for %s: %v %s", user, err, out)
+		}
+	}
+	must(t, host, "admin", "sudo -n true")
+	if got := strings.TrimSpace(must(t, host, "agent", pane)); got == "" || got != pid {
+		t.Fatalf("tmux pane changed from %q to %q", pid, got)
+	}
+	if err := os.WriteFile(other, withBoth, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := kb(t, "apply", other, "--remove-keys"); err == nil || !strings.Contains(out, "was removed from") {
+		t.Fatalf("applied removed key: %v\n%s", err, out)
+	}
+	logf(t, "PASS keys add and remove, first key and tmux pane survive, stale applies refused")
 }
 
 // unattendedChecks: unattended-upgrades updates from the vendor

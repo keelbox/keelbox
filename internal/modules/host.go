@@ -465,10 +465,15 @@ func authorizedKeysDir(step string, u system.User) engine.Step {
 // authorizedKeysStep manages a block in authorized_keys; keys the user
 // added by hand outside the block are kept.
 func authorizedKeysStep(step string, u system.User, keys []string) engine.Step {
-	return engine.BlockStep(step, engine.Block{
+	return engine.BlockStep(step, AuthorizedKeys(u, keys))
+}
+
+// AuthorizedKeys is the block shared by apply and keelbox keys.
+func AuthorizedKeys(u system.User, keys []string) engine.Block {
+	return engine.Block{
 		Path: u.Home + "/.ssh/authorized_keys", ID: "keys", Content: strings.Join(keys, "\n"),
 		Mode: 0o600, Owner: u.Name,
-	})
+	}
 }
 
 // sshdStep hardens sshd with a drop-in. It refuses to apply unless the admin

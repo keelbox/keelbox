@@ -65,6 +65,14 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		return 1
 	}
 	if cmd == "rollback" {
+		keys, err := configKeys(cfg)
+		if err != nil {
+			failf(stderr, "%v. Check the public key files and run keelbox rollback %s", err, cfg.Box)
+			return 1
+		}
+		if !checkRemoved(&system.Real{}, cfg.Box, keys, stderr) {
+			return 1
+		}
 		return rollback(ctx, cfg.Box, o.removeKeys, stdout, stderr)
 	}
 	resolved, err := cfg.Resolve()

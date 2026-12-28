@@ -36,7 +36,7 @@ When `keelbox status BOX` says a reboot is needed, say so and offer `keelbox reb
 
 ## Ask the user first
 
-Ask before any command that creates, changes, costs money or deletes, and say what it does: `up`, `create`, `apply`, `add`, `update`, `rollback`, `restore`, `resize`, `pool`, `park`, `resume`, `start`, `stop`, `reboot`, `destroy`, `forget`, `forget-token`, `self-update`, `skills`, `ssh-config` (it can edit `~/.ssh/config`), `login`, `agent-skill` and `ssh --admin`. Your CLI's rules prompt for most of these; they are a reminder, not a boundary, so ask also where no prompt comes. `keelbox ssh --admin` refuses to run under an agent without a terminal.
+Ask before any command that creates, changes, costs money or deletes, and say what it does: `up`, `create`, `apply`, `keys`, `add`, `update`, `rollback`, `restore`, `resize`, `pool`, `park`, `resume`, `start`, `stop`, `reboot`, `destroy`, `forget`, `forget-token`, `self-update`, `skills`, `ssh-config` (it can edit `~/.ssh/config`), `login`, `agent-skill` and `ssh --admin`. Your CLI's rules prompt for most of these; they are a reminder, not a boundary, so ask also where no prompt comes. `keelbox ssh --admin` refuses to run under an agent without a terminal.
 
 Never pass `--yes`, `--discard-work`, `--overwrite` or `--adopt` unless the user asked for that flag on that command. When keelbox stops because it needs a terminal, tell the user the command to run themselves; do not look for a flag around it.
 

@@ -39,15 +39,7 @@ The welcome and status line come from files the agent can change, so they are no
 ## From a phone
 
 1. Put the phone on the box's tailnet, the private Tailscale network between your devices.
-2. Generate an SSH key in the phone's SSH app, add the public key to the config and run `keelbox apply acme`:
-
-   ```yaml
-   users:
-     agent:
-       ssh_authorized_keys:
-         - ssh-ed25519 AAAA... phone
-   ```
-
+2. Generate a key in the SSH app. Save the public line as `phone.pub` on your computer and run `keelbox keys add acme phone.pub --agent-only`.
 3. Connect to `agent@acme` and run `tmux new -A -s main`.
 
 To start Claude Code sessions without SSH, use [the Claude app](remote-control.md).
@@ -66,8 +58,16 @@ Put settings after `source-file` in `~/.tmux.conf`. The options `@resurrect-save
 
 ## From a second computer
 
-1. In `~/.config/keelbox/boxes/acme.yaml` on the first computer, replace `ssh_authorized_key_files` with `ssh_authorized_keys` for both accounts. List both computers' public keys from `~/.ssh/id_ed25519.pub`. Then run `keelbox apply acme`.
-2. Copy that config to the same path on the second computer. If it sets `target.ssh.identity_file`, point that at the second computer's private key.
-3. Join the second computer to your tailnet if public SSH has closed. The first connection shows the box's host key; compare it with `ssh-keygen -lf ~/.config/keelbox/known_hosts` on the first computer.
+1. Run `keelbox keys --mine` on the new computer. Copy the public line. Keep the private key there.
+2. On the first computer, paste the line in quotes. Check the fingerprint before confirming.
 
-If an apply from either computer would take off a key the last apply put there, it stops and prints the lines that keep it: [apply would take SSH keys off](troubleshooting.md#apply-would-take-ssh-keys-off).
+   ```sh
+   keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
+   keelbox keys acme
+   ```
+
+   This gives access to the agent and the admin with sudo. For the agent alone, add `--agent-only`.
+3. Copy the updated `~/.config/keelbox/boxes/acme.yaml` to the same path on the new computer. If set, point `target.ssh.identity_file` at its private key.
+4. Join the tailnet if public SSH has closed. Run `keelbox attach acme`. Check any host key prompt against `ssh-keygen -lf ~/.config/keelbox/known_hosts` on the first computer.
+
+To withdraw access, run `keelbox keys remove acme me@laptop` from another computer. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).

@@ -872,6 +872,9 @@ func ExpandHome(p string) string {
 	return filepath.Join(home, strings.TrimPrefix(p, "~"))
 }
 
+// PublicKey reports whether line has the form of a public key accepted in the config.
+func PublicKey(line string) bool { return sshKeyRe.MatchString(line) }
+
 // AllKeys returns an account's inline keys plus the contents of its key
 // files, read where keelbox runs. Remote providers call this before
 // shipping the config so the box never needs the laptop's files.

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -36,6 +35,9 @@ type keysOnBox struct {
 type keysRecord struct {
 	keysOnBox `yaml:",inline"`
 	Config    string `yaml:"config_sha256"`
+	// Until the copy changes, an interrupted keys add can be finished
+	// by applying the previous config. No earlier key gets this exception.
+	Adding *keysOnBox `yaml:"adding,omitempty"`
 }
 
 // configKeys are the keys a config puts on the box, key files read here.
@@ -73,9 +75,11 @@ func (u *unreadable) Error() string { return u.path + " is unreadable" }
 // Only the copy's key lists are read, so a key keelbox no longer knows
 // elsewhere in it cannot make the check pass by default. found is false
 // on a box never applied.
-func lastKeys(x interface {
-	ReadFile(string) ([]byte, error)
-}) (k keysOnBox, found bool, err error) {
+func lastKeys(x keyReader) (keysOnBox, bool, error) {
+	return readKeys(x, nil)
+}
+
+func readKeys(x keyReader, pending *keysOnBox) (k keysOnBox, found bool, err error) {
 	data, rerr := x.ReadFile(KeysRecord)
 	var rec keysRecord
 	hasRecord := false
@@ -98,6 +102,9 @@ func lastKeys(x interface {
 	case rerr != nil:
 		return keysOnBox{}, true, &unreadable{modules.ConfigPath}
 	case hasRecord && rec.Config == sha256Hex(data):
+		if pending != nil && rec.Adding != nil {
+			*pending = *rec.Adding
+		}
 		return rec.keysOnBox, true, nil
 	}
 	c, ok := copyKeys(data)
@@ -153,11 +160,17 @@ func recordKeys(e *engine.Env) error {
 	return writeRecord(e.X, now)
 }
 
-func writeRecord(x interface {
+type keyWriter interface {
 	ReadFile(string) ([]byte, error)
 	WriteFile(string, []byte, fs.FileMode, string, string) error
 	MkdirAll(string, fs.FileMode, string, string) error
-}, k keysOnBox) error {
+}
+
+func writeRecord(x keyWriter, k keysOnBox) error {
+	return writeKeyRecord(x, k, nil)
+}
+
+func writeKeyRecord(x keyWriter, k keysOnBox, adding *keysOnBox) error {
 	if k.Admin == nil {
 		k.Admin = []string{}
 	}
@@ -168,7 +181,7 @@ func writeRecord(x interface {
 	if err != nil {
 		return err
 	}
-	data, err := yaml.Marshal(keysRecord{k, sum})
+	data, err := yaml.Marshal(keysRecord{k, sum, adding})
 	if err != nil {
 		return err
 	}
@@ -193,10 +206,15 @@ type removedKey struct {
 // up before it, from the config the last apply left in /etc/keelbox; the
 // agent's own authorized_keys does not count.
 func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
-	if removeKeys {
-		return true
+	now, err := configKeys(e.Cfg)
+	if err != nil {
+		failf(stderr, "%v. Check the public key files and run keelbox apply %s", err, e.Cfg.Box)
+		return false
 	}
-	gone, err := keysTakenOff(e)
+	if removeKeys {
+		return checkRemoved(e.X, e.Cfg.Box, now, stderr)
+	}
+	gone, err := keysTakenOff(e, &now)
 	if err != nil {
 		path := unreadablePath(err)
 		if path == KeysRecord {
@@ -206,6 +224,11 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 		} else {
 			failf(stderr, "%v, so keelbox cannot tell which SSH keys applies put on %s. Nothing has changed. See what it holds: sudo cat %s. If this config lists every key the box should have: keelbox apply %s --remove-keys\n", err, e.Cfg.Box, path, e.Cfg.Box)
 		}
+		return false
+	}
+	// Include any grants recovered from an interrupted add. A subsequent
+	// remove may have marked one before it could replace the record.
+	if !checkRemoved(e.X, e.Cfg.Box, now, stderr) {
 		return false
 	}
 	if len(gone) == 0 {
@@ -232,16 +255,36 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 // keysTakenOff compares the keys applies put on the box with this
 // apply's, for the admin and the agent. A box never applied takes nothing
 // off; a record keelbox cannot read is an error.
-func keysTakenOff(e *engine.Env) ([]removedKey, error) {
-	last, found, err := lastKeys(e.X)
+func keysTakenOff(e *engine.Env, now *keysOnBox) ([]removedKey, error) {
+	var pending keysOnBox
+	last, found, err := readKeys(e.X, &pending)
 	if err != nil || !found {
 		return nil, err
 	}
-	now, err := configKeys(e.Cfg)
-	if err != nil {
-		return nil, nil // the config's own check says why
+	gone := takenOff(last, *now)
+	if len(gone) == 0 {
+		return nil, nil
 	}
-	return takenOff(last, now), nil
+	for _, k := range gone {
+		list := pending.Admin
+		if k.account == "users.agent" {
+			list = pending.Agent
+		}
+		if !hasSSHKey(list, k.key) {
+			return gone, nil
+		}
+	}
+	// An add was cut between the record and the config copy. Finish
+	// only that addition, including when applying the old copy locally.
+	for _, k := range gone {
+		acct, keys := &e.Cfg.Users.Admin, &now.Admin
+		if k.account == "users.agent" {
+			acct, keys = &e.Cfg.Users.Agent.Account, &now.Agent
+		}
+		acct.SSHAuthorizedKeys = append(acct.SSHAuthorizedKeys, k.key)
+		*keys = append(*keys, k.key)
+	}
+	return nil, nil
 }
 
 // takenOff are the keys in last that now lacks, per account.
@@ -297,19 +340,8 @@ func keyBlob(line string) string {
 
 // keyLabel is a key as ssh-keygen -l shows it: type, fingerprint, comment.
 func keyLabel(line string) string {
-	f := strings.Fields(line)
-	if len(f) < 2 {
-		return line
-	}
-	label := f[0]
-	if raw, err := base64.StdEncoding.DecodeString(f[1]); err == nil {
-		sum := sha256.Sum256(raw)
-		label += " SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-	}
-	if len(f) > 2 {
-		label += " " + strings.Join(f[2:], " ")
-	}
-	return label
+	k := keyInfo(line)
+	return strings.TrimSpace(k.Type + " " + k.Fingerprint + " " + k.Comment)
 }
 
 // keepKeysYAML is a list item per key, under the account it is for.
@@ -383,11 +415,18 @@ func rollbackConfig(x interface {
 		return "", false
 	}
 	copied, ok := copyKeys(data)
+	if !checkRemoved(x, box, copied, stderr) || !removeKeys && !checkRemoved(x, box, last, stderr) {
+		return "", false
+	}
 	if !ok && !removeKeys {
 		failf(stderr, "%s is unreadable, so keelbox cannot tell which SSH keys applies put on %s. Nothing has changed. See what it holds: sudo cat %s. To roll back to the config applied before as it is: keelbox rollback %s --remove-keys\n", modules.ConfigPath, box, modules.ConfigPath, box)
 		return "", false
 	}
 	if !ok { // --remove-keys, so the config as it is
+		if marks, err := removedKeys(x); err != nil || len(marks) != 0 {
+			failf(stderr, "cannot check %s for removed SSH keys. Repair the copy with keelbox apply %s", modules.ConfigPath, box)
+			return "", false
+		}
 		if rmErr := x.Remove(KeysRecord); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 			failf(stderr, "rollback: %v. Nothing has changed. Check that root can remove %s, then: keelbox rollback %s --remove-keys\n", rmErr, KeysRecord, box)
 			return "", false

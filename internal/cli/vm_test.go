@@ -220,7 +220,7 @@ func TestVMLifecycle(t *testing.T) {
 	wantRun(t, 0, "shutting devbox down", "stop", "devbox", "--yes")
 	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
 	calls := len(lima.Calls)
-	for _, cmd := range []string{"status", "doctor", "plan", "apply", "attach", "ssh", "reboot"} {
+	for _, cmd := range []string{"status", "doctor", "plan", "apply", "attach", "ssh", "reboot", "keys"} {
 		wantRun(t, 1, "devbox is stopped; start it: keelbox start devbox", cmd, "devbox")
 	}
 	wantRun(t, exitNoConnection, "keelbox start devbox", "ssh", "devbox", "--", "true")

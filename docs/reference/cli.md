@@ -33,6 +33,7 @@ Set up:
 Use:
   attach [box]              open the agent's tmux session
   ssh [box] [-- command]    open a shell on the box as the agent, or run one command
+  keys [box]                list, add or remove SSH keys on a box
   ssh-config                let ssh, scp and editors reach each box as BOX.keelbox
   sessions [box]            list the agent's tmux sessions
   skills [box]              copy skills from this computer to the agent on the box
@@ -90,11 +91,11 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 
 | `target.provider` | Where the command runs |
 |---|---|
-| `local` | On this machine. A command that needs root runs itself again with `sudo`. |
-| `ssh` | On `target.ssh.host`. keelbox uploads itself and the config, and runs the same command there with `sudo -n`. |
+| `local` | Here, with `sudo` when needed. |
+| `ssh` | On `target.ssh.host`. keelbox uploads its binary and runs it with `sudo -n`. |
 | `vm` | In Ubuntu over SSH. Only [the host](../guides/mac-vm.md) manages the VM. |
-| `hetzner` | On the server named after the box, found through the Hetzner Cloud API, then as for `ssh`. |
-| `aws`, `digitalocean`, `gcp` | On the box's server, found with your AWS CLI, doctl or gcloud, then as for `ssh`. The command checks that CLI's sign-in first. |
+| `hetzner` | Find the server by box name through the Hetzner API, then use SSH. |
+| `aws`, `digitalocean`, `gcp` | Check sign-in and find the server with the AWS CLI, doctl or gcloud, then use SSH. |
 
 ## Exit codes
 
@@ -802,7 +803,36 @@ Flags:
 ```
 <!-- keelbox attach --help: end -->
 
-attach runs `tmux new-session -A -s NAME` as the agent, creating the session if needed. A name has letters, digits, `.`, `_` and `-`, at most 64 characters; any other is exit 2. After a lost connection attach reopens the session once the box answers; Ctrl-C stops it, exit 130. Leaving and coming back: [sessions](../guides/sessions.md).
+attach runs `tmux new-session -A -s NAME` as the agent. Names allow 1 to 64 letters, digits, `.`, `_` and `-` (otherwise exit 2). attach reconnects after a drop. Ctrl-C stops it (exit 130). See [sessions](../guides/sessions.md).
+
+### keys
+
+<!-- keelbox keys --help: begin -->
+```text
+keelbox keys [box]: list, add or remove SSH keys on a box.
+Add a public key for the admin (with sudo) and the agent, or just the agent.
+Give one quoted public key line or a .pub file. Remove by fingerprint or exact
+comment. Both commands update this computer's config without running apply.
+
+Examples:
+  keelbox keys --mine                           on the new computer
+  keelbox keys acme                             see which key opens what
+  keelbox keys add acme laptop.pub              work as the agent and administer acme
+  keelbox keys add acme phone.pub --agent-only  work as the agent
+  keelbox keys remove acme me@laptop            remove one key from both
+
+Flags:
+  --mine         print this computer's public key
+  --json         list keys as JSON
+  --agent-only   add for the agent alone, with its existing permissions
+  --yes          add without asking
+  --local        run on this machine (with sudo), whatever target.provider says
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
+```
+<!-- keelbox keys --help: end -->
+
+`--json` includes full fingerprints and `managed` for each key and user. See [From a second computer](../guides/sessions.md#from-a-second-computer).
 
 ### ssh-config
 
@@ -1190,9 +1220,11 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |
 | `--adopt` | `apply`, `update`, `up`, `create` | Accept what `plan --impact` marks on a machine in use. It also lets keelbox remove `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`, which stops their containers. |
 | `--impact` | `plan` | What apply would change on a machine in use. |
-| `--json` | `plan --impact`, `status`, `ls`, `sessions` | JSON output. |
+| `--json` | `plan --impact`, `status`, `ls`, `sessions`, `keys` | JSON output. |
+| `--mine` | `keys` | Print this computer's public key. |
+| `--agent-only` | `keys` | Add only for the agent. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |

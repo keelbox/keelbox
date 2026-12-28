@@ -452,6 +452,41 @@ func setupErr(err error) error {
 // Run uploads keelbox and the config and runs `keelbox <command>` on the box
 // as root. The staged auth key is deleted whatever the outcome.
 func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra ...string) error {
+	return s.withBinary(ctx, func(bin string) error {
+		return s.runConfig(ctx, bin, command, c, extra)
+	})
+}
+
+// RunKeys uses a private stage so a concurrent apply cannot lose its
+// binary, config or staged secrets, even before the lock is taken.
+// Only the binary and a request containing public data cross the wire.
+func (s *SSH) RunKeys(ctx context.Context, request string) error {
+	return s.withBinary(ctx, func(bin string) error {
+		stage, err := s.Output(ctx, "mktemp -d")
+		if err != nil {
+			return setupErr(err)
+		}
+		stage = strings.TrimSpace(stage)
+		if !strings.HasPrefix(stage, "/tmp/") || !plainWord.MatchString(stage) {
+			return errors.New("unexpected remote temporary directory")
+		}
+		if err := s.upload(ctx, bin, stage+"/keelbox"); err != nil {
+			return setupErr(err)
+		}
+		return s.Stream(ctx, fmt.Sprintf(`set -e
+s=%s
+sudo -n install -d -m 0700 %s
+k=$(sudo -n mktemp %s/keys.XXXXXXXX)
+trap 'sudo -n rm -f "$k"' EXIT
+sudo -n install -m 0755 "$s/keelbox" "$k"
+rm -f "$s/keelbox"
+rmdir "$s"
+sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __keys %s`, shellQuote(stage), filepath.Dir(RemoteBinary), filepath.Dir(RemoteBinary), shellQuote(request)))
+	})
+}
+
+// withBinary pins the host and shares one admin connection for the upload and run.
+func (s *SSH) withBinary(ctx context.Context, run func(string) error) error {
 	if err := s.TrustHost(ctx); err != nil {
 		return setupErr(err)
 	}
@@ -478,6 +513,10 @@ func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra .
 	if err != nil {
 		return err
 	}
+	return run(bin)
+}
+
+func (s *SSH) runConfig(ctx context.Context, bin, command string, c *config.Config, extra []string) error {
 	shipped, secrets, err := ShipConfig(c)
 	if err != nil {
 		return err

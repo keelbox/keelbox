@@ -243,6 +243,29 @@ var commands = []cmdDoc{
 		flags: []flagDoc{{"--admin", "log in as the admin instead of the agent"}},
 	},
 	{
+		name: "keys", args: "[box]", group: "Use",
+		summary: "list, add or remove SSH keys on a box",
+		about: []string{
+			"Add a public key for the admin (with sudo) and the agent, or just the agent.",
+			"Give one quoted public key line or a .pub file. Remove by fingerprint or exact",
+			"comment. Both commands update this computer's config without running apply.",
+		},
+		examples: []example{
+			{"keelbox keys --mine", "on the new computer"},
+			{"keelbox keys acme", "see which key opens what"},
+			{"keelbox keys add acme laptop.pub", "work as the agent and administer acme"},
+			{"keelbox keys add acme phone.pub --agent-only", "work as the agent"},
+			{"keelbox keys remove acme me@laptop", "remove one key from both"},
+		},
+		flags: []flagDoc{
+			{"--mine", "print this computer's public key"},
+			{"--json", "list keys as JSON"},
+			{"--agent-only", "add for the agent alone, with its existing permissions"},
+			{"--yes", "add without asking"},
+			fLocal, fBinary,
+		},
+	},
+	{
 		name: "ssh-config", group: "Use",
 		summary: "let ssh, scp and editors reach each box as BOX.keelbox",
 		about: []string{

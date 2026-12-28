@@ -62,6 +62,8 @@ type options struct {
 	hcloudContext                                            string // hetzner: read the token from this hcloud CLI context
 	lanPorts, publicSSH, agentLimits                         string
 	gitName, gitEmail                                        string // the agent's git identity
+	mine, agentOnly                                          bool
+	keyArg                                                   string
 	remoteControl, tailscale, noHostKey, gh, skipSignIn      bool
 	discardWork                                              bool            // keelbox destroy: delete work that exists only on the box
 	set                                                      map[string]bool // flags given on the command line
@@ -73,6 +75,8 @@ type options struct {
 func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("keelbox", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.BoolVar(&o.mine, "mine", false, "")
+	fs.BoolVar(&o.agentOnly, "agent-only", false, "")
 	fs.BoolVar(&o.local, "local", false, "")
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.yes, "yes", false, "")
@@ -343,6 +347,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
 		return stopLoginVM(args[1], stderr)
 	}
+	if cmd == "__keys" && len(args) == 2 && os.Geteuid() == 0 {
+		return keysHereAsRoot(context.Background(), args[1], stdout, stderr)
+	}
+	// A pasted private key starts with dashes. Never pass it to flagError,
+	// even if the shell split the header into several arguments.
+	if cmd == "keys" && privateKey(strings.Join(args[1:], " ")) {
+		fail(stderr, errPrivateKey)
+		return 2
+	}
 	if cmd == "__boxes" {
 		return cmdBoxes(stdout)
 	}
@@ -429,6 +442,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return cmdAgentSkill(sub, stdout, stderr)
+	case "keys":
+		pos, err = keyArgs(&o, pos)
+		if err != nil {
+			fail(stderr, err)
+			return 2
+		}
+		if o.mine && len(pos) == 0 {
+			return printMine("", stdout, stderr)
+		}
 	case "ssh-config":
 		return cmdSSHConfig(o, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
 	case "up":
@@ -510,6 +532,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if isVM := provider == config.ProviderVM; cmd == "resize" && (isVM && o.set["size"] || !isVM && (o.set["cpus"] || o.set["memory"] || o.set["disk"])) {
 		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this computer; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
 		return 2
+	}
+	if cmd == "keys" {
+		return cmdKeys(ctx, cfg, o, terminalPrompt(ctx, stdout, style), stdout, stderr)
 	}
 	if provider == config.ProviderVM {
 		if code, done := vmCommand(ctx, cmd, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr); done {
