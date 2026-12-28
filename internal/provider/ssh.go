@@ -7,6 +7,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -287,15 +288,20 @@ func dpkgArch(uname string) (string, error) {
 	return "", fmt.Errorf("unsupported remote architecture %q", strings.TrimSpace(uname))
 }
 
+// selfExe is this keelbox's own path; tests stand in for it.
+var selfExe = os.Executable
+
 // binaryFor picks the keelbox binary to upload for a remote architecture
 // (docs/adr/0006-laptop-cli-and-box-binary.md): an explicit --binary, this
-// executable when it already matches, a keelbox-linux-<arch> built beside it,
-// or the same version from the release channel, verified and cached.
+// executable when it already matches, a keelbox-linux-<arch> beside it, or
+// the same version from the release channel, verified and cached. A release
+// skips a file beside it unless it can confirm a matching build
+// (docs/adr/0114-the-linux-binary-beside-a-release.md).
 func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 	if s.Binary != "" {
 		return s.Binary, nil
 	}
-	self, err := os.Executable()
+	self, err := selfExe()
 	if err != nil {
 		return "", err
 	}
@@ -303,21 +309,77 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 		return self, nil
 	}
 	sibling := filepath.Join(filepath.Dir(self), release.AssetName(arch))
-	if _, err := os.Stat(sibling); err == nil {
-		return sibling, nil
+	var skipped string
+	var unreadable bool
+	if fi, err := os.Stat(sibling); err == nil {
+		if !release.IsRelease(version.Version) {
+			return sibling, nil
+		}
+		info, err := buildinfo.ReadFile(sibling)
+		if err == nil && sameBuild(info, arch) {
+			return sibling, nil
+		}
+		skipped = fmt.Sprintf("%s (could not confirm a matching build for linux/%s)", sibling, arch)
+		_, unreadable = errors.AsType[*os.PathError](err)
+		unreadable = unreadable || !fi.Mode().IsRegular()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		unreadable = true
+	}
+	if unreadable {
+		skipped = sibling + " (could not read the file)"
 	}
 	f, err := release.NewFetcher()
 	if err != nil {
 		return "", err
 	}
 	bin, err := f.Binary(ctx, version.Version, arch)
+	if err == nil {
+		if skipped != "" && s.Stderr != nil {
+			fmt.Fprintf(s.Stderr, "keelbox: note: skipped %s. Using the official %s release.\n", skipped, version.Version)
+		}
+		return bin, nil
+	}
 	if errors.Is(err, release.ErrDevBuild) {
-		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s; run make build or pass --binary", arch, runtime.GOOS, runtime.GOARCH)
+		return "", fmt.Errorf("the box is linux/%s and this development keelbox is %s/%s. Run make build and copy dist/%s to %s",
+			arch, runtime.GOOS, runtime.GOARCH, release.AssetName(arch), sibling)
 	}
-	if err != nil {
-		return "", fmt.Errorf("fetch keelbox %s for linux/%s: %w", version.Version, arch, err)
+	if skipped != "" {
+		skipped = "Skipped " + skipped + ". "
 	}
-	return bin, nil
+	if errors.Is(err, release.ErrNotListed) {
+		return "", fmt.Errorf("the box needs keelbox %s for linux/%s, and the stable channel does not list that version (it lists no release candidates). %sTo use a local copy, %s",
+			version.Version, arch, skipped, localBinaryFix(version.Version, arch, sibling, unreadable))
+	}
+	if errors.Is(err, release.ErrDownload) && !errors.Is(err, context.Canceled) {
+		err = fmt.Errorf("%w. Check your connection and any proxy settings, then run the command again. Alternatively, %s",
+			err, localBinaryFix(version.Version, arch, sibling, unreadable))
+	}
+	return "", fmt.Errorf("%sCould not fetch keelbox %s for linux/%s: %w", skipped, version.Version, arch, err)
+}
+
+// sameBuild checks Go's build metadata without running the file. A single
+// commit produces several commands and binaries for different platforms.
+func sameBuild(info *buildinfo.BuildInfo, arch string) bool {
+	const module = "github.com/keelbox/keelbox"
+	if info.Main.Path != module || info.Path != module+"/cmd/keelbox" {
+		return false
+	}
+	built := map[string]string{}
+	for _, s := range info.Settings {
+		built[s.Key] = s.Value
+	}
+	return built["GOOS"] == "linux" && built["GOARCH"] == arch &&
+		version.Commit != "" && built["vcs.revision"] == version.Commit && built["vcs.modified"] == "false"
+}
+
+func localBinaryFix(v, arch, beside string, unreadable bool) string {
+	if unreadable {
+		return "check that you have permission to read the file"
+	}
+	tag := "v" + strings.TrimPrefix(v, "v")
+	return fmt.Sprintf("download %s from https://github.com/keelbox/keelbox/releases/tag/%s, "+
+		"check it (https://github.com/keelbox/keelbox/blob/%s/docs/reference/release.md#verifying-a-download-by-hand) and save it as %s",
+		release.AssetName(arch), tag, tag, beside)
 }
 
 // ShipConfig prepares the config for the box: key files inlined, secret
@@ -690,15 +752,14 @@ func (s *SSH) As(user string) *SSH {
 // bytes on macOS and the BSDs, including the terminating NUL; Linux allows 108.
 const sunPathMax = 104
 
-// controlDir makes the directory for ssh's connection-sharing socket, named
-// by ssh's %C: 40 hex characters. macOS's per-user temporary directory
-// (/var/folders/xx/.../T/) is long enough to push that socket path past
-// sunPathMax, and ssh then refuses every connection, so fall back to /tmp,
-// which every Unix has, when base is too long. The directory is mode 0700.
+// controlDir makes a mode 0700 directory for ssh's connection-sharing socket.
+// OpenSSH expands %C to 40 hex characters and first binds the socket at that
+// path plus a dot and 16 random characters. Fall back to /tmp if the temporary
+// path would be too long.
 func controlDir(base string) (string, error) {
-	const prefix, socket = "keelbox-ssh-", 40
+	const prefix, socket, suffix = "keelbox-ssh-", 40, 17
 	// MkdirTemp appends up to 10 random digits; +2 for the two slashes.
-	if len(base)+len(prefix)+10+2+socket >= sunPathMax {
+	if len(base)+len(prefix)+10+2+socket+suffix >= sunPathMax {
 		base = "/tmp"
 	}
 	return os.MkdirTemp(base, prefix)

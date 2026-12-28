@@ -112,3 +112,58 @@ func upPasswordSudo(t *testing.T) {
 		logf(t, "PASS apply removed the bootstrap file and said so; doctor ok again")
 	}
 }
+
+// A registered local doctor re-execs under sudo. Its sign-in refresh must
+// take the same lock as up and leave the record with the invoking account.
+func TestLocalDoctorSignIns(t *testing.T) {
+	if os.Getenv("KEELBOX_E2E_TARGET") != "lxd" {
+		t.Skip("this e2e runs on LXD")
+	}
+	build(t)
+	box := VMPrefix + "doctor-" + time.Now().UTC().Format("150405")
+	launch(t, box, "#cloud-config\nusers: [default, {name: agent, shell: /bin/bash}]\n")
+	defer deleteVM(t, box)
+	for i := 0; ; i++ {
+		if err := exec.Command("lxc", "exec", box, "--", "id", "agent").Run(); err == nil {
+			break
+		}
+		if i == 60 {
+			t.Fatal("cloud-init did not create the agent account")
+		}
+		time.Sleep(time.Second)
+	}
+	lxc(t, "file", "push", keelbox, box+"/usr/local/bin/keelbox", "--mode", "0755")
+	lxc(t, "exec", box, "--", "bash", "-eu", "-c", `
+printf '%s\n' '#!/bin/sh' 'test "$*" = "login status"' >/usr/local/bin/codex
+chmod 755 /usr/local/bin/codex
+sudo -iu ubuntu bash -eu <<'ACCOUNT'
+umask 077
+mkdir -p ~/.config/keelbox/boxes
+cd ~/.config/keelbox/boxes
+cat > lab.yaml <<'CONFIG'
+version: 1
+box: lab
+target: {provider: local}
+users:
+  admin:
+    name: ubuntu
+    ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"]
+agents: [codex]
+CONFIG
+echo '{"via":"local","stage":"ready","left":["codex"]}' > lab.up.json
+doctor() {
+  # The rest of this fresh image has never been configured.
+  keelbox doctor lab >report 2>&1 || test "$?" = 1
+  grep -Eq 'codex +signed in' report || { cat report; exit 1; }
+}
+exec 9<>lab.lock
+flock -n 9
+doctor
+grep -q codex lab.up.json
+flock -u 9
+doctor
+test "$(stat -c '%U %a' lab.up.json)" = "ubuntu 600"
+python3 -c 'import json; st=json.load(open("lab.up.json")); assert st["stage"]=="ready" and not st.get("left")'
+ACCOUNT
+`)
+}

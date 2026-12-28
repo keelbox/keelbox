@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/agentlimits"
 )
 
 // onBoxAs makes this process the agent account on box devbox, with a
@@ -20,10 +22,12 @@ func onBoxAs(t *testing.T, me string) {
 		t.Skip("runs as a non-root account")
 	}
 	oldBox, oldUser, oldSudo := onBox, currentUser, sudoRun
-	oldSnap, oldPrev := snapshotPath, previewsStatusPath
+	oldSnap, oldPrev, oldSlice := snapshotPath, previewsStatusPath, ownSlice
+	ownSlice = func() (agentlimits.Counters, bool) { return agentlimits.Counters{}, false }
 	t.Cleanup(func() {
 		onBox, currentUser, sudoRun = oldBox, oldUser, oldSudo
 		snapshotPath, previewsStatusPath = oldSnap, oldPrev
+		ownSlice = oldSlice
 	})
 	onBox = func() (string, string, bool) { return "devbox", "agent", true }
 	currentUser = func() string { return me }
@@ -36,6 +40,7 @@ func onBoxAs(t *testing.T, me string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	snap := `{"status":1,"written":"` + now + `","box":"devbox","keelbox":"v0.1.0","release":"2026.11.4","agent":"agent",
 "host":{"cpus":1,"memory":976000000,"memory_available":400000000},"disk":[{"mount":"/","percent":41}],
+"agent_usage":{"memory":268435456,"memory_max":805306368},
 "updates":{"security":3,"reboot_required_since":"` + now + `"},
 "doctor":{"time":"` + now + `","ok":40,"warnings":2,"failures":1,"failing":["codex-sandbox"]},
 "agents":[{"cli":"codex","active":"0.166.0"}],
@@ -88,7 +93,7 @@ func TestAgentStatusFromSnapshot(t *testing.T) {
 	if code := Main([]string{"status"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
-	for _, want := range []string{"devbox", "1 CPU", "/ 41% used", "3 security, reboot", "1 failures, 2 warnings", "codex-sandbox",
+	for _, want := range []string{"devbox", "1 CPU", "256 MB of 768 MB memory limit at last watch run", "/ 41% used", "3 security, reboot", "1 failures, 2 warnings", "codex-sandbox",
 		"connected as devbox.tail1.ts.net, certificate in place", "demo https://devbox.tail1.ts.net:8401/ -> 127.0.0.1:5173", "agents     codex-cli 0.166.0\n", "needs root",
 		"projects   3 in ~/projects, 2 with work that is only on this box\n",
 		"           shop: not a git repository\n",
@@ -100,6 +105,19 @@ func TestAgentStatusFromSnapshot(t *testing.T) {
 	}
 	if strings.ContainsRune(out.String(), '\x1b') {
 		t.Errorf("an escape sequence from a project's name reached the terminal:\n%q", out.String())
+	}
+}
+
+func TestAgentStatusReadsLiveCeiling(t *testing.T) {
+	onBoxAs(t, "agent")
+	c := agentlimits.Counters{Memory: 512 << 20, MemoryMax: 2 << 30}
+	ownSlice = func() (agentlimits.Counters, bool) { return c, true }
+	for _, want := range []string{"512 MB of 2.0 GB memory limit", "512 MB used, no memory limit"} {
+		var out, errb bytes.Buffer
+		if code := Main([]string{"status"}, &out, &errb); code != 0 || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "768 MB") {
+			t.Fatalf("status: exit %d: %s\n%s", code, errb.String(), out.String())
+		}
+		c.MemoryMax = -1
 	}
 }
 

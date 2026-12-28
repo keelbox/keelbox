@@ -18,6 +18,8 @@ sign-in
 
 `✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). A line that did not pass says why, and most end with the command that clears it. `drift, apply would change:` means a setting no longer matches the config: run `keelbox apply acme`. Doctor also runs on the box hourly by default, and `keelbox status` shows that result.
 
+After a long stop, `watch/last-run` can warn for two minutes while the first watch run is due. It writes a new heartbeat and status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. After a computer's sleep the check can fail until the next watch run, within about two minutes. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
+
 The box records every apply in its logbook. To read the last five, as the admin:
 
 ```sh
@@ -93,6 +95,10 @@ See [a machine already in use](machine-in-use.md) for what that accepts.
 `acme is an LXC container, and nothing has changed`. Docker and the agents' sandboxes need nesting on, and Tailscale needs `/dev/net/tun`. Only the container's host can change either, so the message prints the commands for it. Run them there, then `keelbox apply acme`.
 
 On LXD or Incus the commands carry the container's name, or `NAME` when keelbox cannot read it; add `--project` or a `remote:` prefix as you would for that container. `Device already exists` means a `tun` device is there but does not work: `lxc config device remove NAME tun`, then add it again.
+
+### A swap file in a container
+
+A container uses its host's swap. An apply by an older keelbox may have left an unused `/swapfile` in it. To remove it, run `swapoff /swapfile; rm /swapfile` as root in the container. `swapoff` fails if the file was never on, which does no harm.
 
 ### A Proxmox container
 

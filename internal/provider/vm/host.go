@@ -90,12 +90,12 @@ func (h Host) Unsupported() string {
 	case h.OS != "darwin" || h.Arch != "arm64":
 		return "use a Mac with Apple silicon or native amd64 or arm64 Linux with KVM"
 	case h.MacOS < 13:
-		return "it needs macOS 13 or later; update macOS in System Settings, General, Software Update"
+		return "the VM needs macOS 13 or later. Update macOS in System Settings, General, Software Update"
 	case !h.Virtualisation:
 		return "macOS reports no hardware virtualisation (sysctl kern.hv_support), as inside another VM"
 	}
 	if h.MemoryGiB < MinMemoryGiB+hostMemoryGiB {
-		return fmt.Sprintf("it needs a host with %d GB of memory or more", MinMemoryGiB+hostMemoryGiB)
+		return fmt.Sprintf("the VM needs a host with %d GB of memory or more", MinMemoryGiB+hostMemoryGiB)
 	}
 	return ""
 }

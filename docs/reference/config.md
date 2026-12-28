@@ -65,7 +65,7 @@ Where the box runs and how keelbox reaches it.
 | `target.gcp.machine_type` | string | none | Required for `gcp`. An x86 machine type of the zone, such as `e2-medium`; the image is Ubuntu 24.04. Editing it does not change an existing VM; `resize` does, and rewrites this value. |
 | `target.gcp.disk_gb` | int | `50` | Boot disk size in GB, 10 to 65536, deleted with the VM. Used only at create: `resize` keeps the disk, and `resume` restores the size it had. |
 | `target.gcp.labels` | map | none | Extra VM labels. Lowercase letters, digits, `_` and `-`, the key starting with a letter. keelbox always adds `keelbox=true` and `keelbox-box=<box>`, which this map cannot name, and deletes only a VM with both. |
-| `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. |
+| `target.vm.cpus` | int | `2` | At least 2. `resize` changes this, the memory and the disk of an existing VM. Editing them here does not. |
 | `target.vm.memory_gib` | int | `4` | At least 4. The host keeps 4 GB. |
 | `target.vm.disk_gib` | int | `64` | At least 20. The most the disk grows to. |
 | `target.vm.autostart` | string | `off` | `login` starts the VM at macOS login or when the Linux systemd user manager starts. `keelbox start` puts a change in force. On Linux it also refreshes the service to use the stable Homebrew link when it points to this installation. |
@@ -81,7 +81,7 @@ With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` def
 | `host.hostname` | string | `box` | Same rule as `box`. Added to `/etc/hosts` when it does not resolve. `keelbox up` writes the machine's own hostname here when it differs from the box name. |
 | `host.timezone` | string | `UTC` | A zone name in `/usr/share/zoneinfo`, such as `Europe/London`. |
 | `host.locale` | string | `C.UTF-8` | A UTF-8 locale such as `en_GB.UTF-8`, generated if needed and set as `LANG`. |
-| `host.swap` | size | `2G` | Such as `512M` or `2G`; `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. |
+| `host.swap` | size | `2G` | Use a size such as `512M` or `2G`. `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. A container uses its host's swap. |
 | `host.packages` | list | none | Extra apt packages. Removing a name leaves the package installed. |
 | `host.unattended_upgrades` | bool | `true` | Unattended security updates, and [updates](release.md#updates-between-applies) from the Tailscale, Docker and GitHub CLI repositories keelbox added. `false` turns them off. |
 | `host.auto_reboot` | string | `nightly` | When the box reboots for an installed update: [values below](#auto_reboot). |
@@ -171,12 +171,16 @@ host:
 | `users.agent.ssh_authorized_key_files` | list | none | As for the admin. |
 | `users.agent.permissions` | string | `auto` | `auto`: `keelbox install`, run by the agent, installs Ubuntu packages through a root service that checks each request. `manual`: the same command records a request for `keelbox approve`. `full`: passwordless sudo, and the security model's limits on the agent do not hold. More in [what the agent may change](../guides/work-on-the-box.md#what-the-agent-may-change). |
 | `users.agent.sudo` | bool | `false` | Alias of `users.agent.permissions: full`. A value that disagrees with `permissions` is an error naming the key to remove. |
-| `users.agent.limits.cpu` | string | none | A share of all CPUs for the agent's processes together, `5%` to `100%`, as `CPUQuota` on the agent's `user-UID.slice` (75% of 4 CPUs is `CPUQuota=300%`). `keelbox up` proposes 75% for CPU and memory on [a machine that runs other services](../guides/machine-in-use.md). |
-| `users.agent.limits.memory` | string | `90%` | A share of RAM, `10%` to `95%`; a size of at least 256M such as `8G`; or `none`. At this ceiling (`MemoryMax`) the kernel stops the agent's largest process and the rest keep running; the same share of swap applies. The remaining RAM keeps SSH, Tailscale and the admin responsive. A ceiling you set also slows the agent's services from 90% of it (`MemoryHigh`); the default does not. `none` lifts the ceiling; `limits: {memory: none}` alone removes every limit. |
+| `users.agent.limits.cpu` | string | none | A share of all CPUs for the agent's processes together, `5%` to `100%`, as `CPUQuota` on the agent's `user-UID.slice` (75% of 4 CPUs is `CPUQuota=300%`). At 100% keelbox omits the quota. `keelbox up` proposes 75% for CPU and memory on [a machine that runs other services](../guides/machine-in-use.md). |
+| `users.agent.limits.memory` | string | `90%` | A share of RAM, `10%` to `95%`; a size of at least 256M such as `8G`; or `none`. At this ceiling (`MemoryMax`) the kernel stops the agent's largest process and the rest keep running; the same share of swap applies. The remaining RAM keeps SSH, Tailscale and the admin responsive. A ceiling you set also slows the agent's services from 90% of it (`MemoryHigh`); the default does not. `none` lifts keelbox's ceiling. `limits: {memory: none}` alone removes all keelbox limits. CPU and memory shares [follow the box's size](../guides/resize-park-resume.md#when-you-resize-the-machine-yourself). A fixed size stays fixed. |
 | `users.agent.limits.cpu_weight` | int | `50` | `CPUWeight` on `user.slice` and the agent's slice, 1 to 10000. System services have 100, so they get two thirds of contended CPU. |
 | `users.agent.limits.io_weight` | int | `50` | As `cpu_weight`, for disk (`IOWeight`). Works only on disks using the `bfq` scheduler; doctor says which do. |
 | `users.agent.git.name` | string | none | The name on the agent's commits: one line, at most 100 characters, no `<` or `>`. With `email`, apply sets `user.name`, `user.email` and, when unset, `init.defaultBranch main` in the agent's global git config. Without both, git on the box refuses to commit and doctor warns. |
 | `users.agent.git.email` | string | none | The email on the agent's commits. Needs `name`. |
+
+In a container keelbox writes the memory share in bytes, using the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`.
+
+On the agent's slice the last drop-in to set each property wins. To override `50-keelbox-limits.conf`, use a file that sorts after it, such as `90-mine.conf`. For `MemoryMax`, `systemctl set-property` writes `50-MemoryMax.conf`, which sorts before it. keelbox leaves your files alone. Doctor warns if one overrides a keelbox setting.
 
 Keys in keelbox's managed block of `authorized_keys` are replaced on each apply. Keys you add outside the block are kept.
 
@@ -307,6 +311,7 @@ Pushover's priority 2, which repeats until acknowledged, is not used.
 | watchdog | `watch-gave-up` | urgent | The watchdog used up its restarts for the hour. |
 | disk | `disk-warn` | warn | A disk reached `host.disk.warn_percent`. |
 | disk | `disk-full` | urgent | A disk reached `host.disk.fail_percent`. |
+| watch | `box-resized` | warn | The box changed size. The message gives both sizes, the ceiling if known and any delay lowering it. |
 | memory | `out-of-memory` | warn | The kernel stopped agent processes for lack of memory. Names them, with what each held, where the kernel log has them. |
 | power | `power-back` | warn | The box is back after [an unclean shutdown](../guides/machine-in-use.md#after-a-power-cut-or-crash), three minutes after boot. |
 | updates | `updates-pending` | warn | Security updates wait, or a reboot is needed. Again weekly while either stays. |

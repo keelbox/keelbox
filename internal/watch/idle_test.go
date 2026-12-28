@@ -218,7 +218,7 @@ func TestWatchOnlyPowersOffAfterQuietSamples(t *testing.T) {
 			}
 			return system.Result{}, nil
 		})
-		if err := Run(t.Context(), b.e, nil, night.Add(time.Duration(i)*2*time.Minute)); err != nil {
+		if err := Run(t.Context(), b.e, nil, night.Add(time.Duration(i)*2*time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
 		if i == 3 {
@@ -254,7 +254,7 @@ func TestIdleShortLoginsBetweenChecks(t *testing.T) {
 			}
 			return system.Result{}, nil
 		})
-		if err := Run(t.Context(), b.e, nil, now); err != nil {
+		if err := Run(t.Context(), b.e, nil, now, nil); err != nil {
 			t.Fatal(err)
 		}
 		st, _ := ReadState(b.Fake)
@@ -312,10 +312,10 @@ func TestVMIdleActivity(t *testing.T) {
 func TestIdleFailedPoweroff(t *testing.T) {
 	b := idleBox(t, "")
 	b.Fail(idleOff)
-	if err := Run(t.Context(), b.e, nil, night); err != nil {
+	if err := Run(t.Context(), b.e, nil, night, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(t.Context(), b.e, nil, night.Add(2*time.Minute)); err == nil || len(records(t, b, logbook.KindPower)) != 0 {
+	if err := Run(t.Context(), b.e, nil, night.Add(2*time.Minute), nil); err == nil || len(records(t, b, logbook.KindPower)) != 0 {
 		t.Fatalf("failed shutdown reported as successful: %v", err)
 	}
 }

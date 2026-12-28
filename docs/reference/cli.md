@@ -263,12 +263,12 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads local files and checks each local VM's SSH port on the host. It shows the last known tailnet address, otherwise the public address or `this computer`.
+`ls` checks each VM's Lima process files locally. If it cannot tell, it checks the host's SSH port. It shows the last known tailnet address, public address or `this computer`.
 
 | Status | Means | Command |
 |---|---|---|
 | `ready` | Set up. | |
-| `ready, sign-ins left` | Set up, with sign-ins skipped. | `keelbox login acme` |
+| `ready, sign-ins left` | Set up, with sign-ins left. Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
 | `not created` | A cloud box whose server `up` has not created. | `keelbox up acme` |
 | `waiting for the server` | A cloud-config was printed; you create the server. | `keelbox up acme` |
 | `not applied` | Configured, or the server exists; the first apply has not run. | `keelbox up acme` |
@@ -276,12 +276,12 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
-| `VM stopped` | The disk is present but the host's SSH port does not answer. | `keelbox start acme` |
+| `VM stopped` | The VM is off and its disk is present. | `keelbox start acme` |
 | `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
-| `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
+| `server destroyed <date>`, `VM destroyed <date>` | `keelbox destroy` deleted it. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
-`Which box?`, `keelbox status` and `keelbox status --all` use the same words.
+`Which box?`, `keelbox status` and `keelbox status --all` use the same words, but call a destroyed VM `server destroyed` too.
 
 ### plan
 
@@ -299,8 +299,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --impact         what apply would change that the machine's owner may care about
   --json           with --impact: the report as JSON
@@ -330,8 +330,8 @@ Examples:
 Flags:
   --local            run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME    connect as NAME instead of target.ssh.user
-  --binary PATH      keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                     the same release, downloaded and verified)
+  --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
+                     keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
   --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
                      docker.io
@@ -341,6 +341,8 @@ Flags:
 <!-- keelbox apply --help: end -->
 
 Each step is checked, changed if needed and checked again. A failed step stops the run, except an agent CLI that fails to install: the run continues and exits 1. Every apply is recorded in the [logbook](box-files.md#logbook).
+
+A failed systemd reload stops apply. If a limit still differs after a successful reload, apply warns and continues. Recording the box's size after apply does not count as a change.
 
 - With provider `ssh` and an `--ssh-user` other than `target.ssh.user`, apply runs twice: as that account, then as the admin. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account).
 - In an LXC container without nesting, or without `/dev/net/tun` while Tailscale is on, apply stops before any change, exit 1, and prints the commands for the container's host: [an LXC container](../guides/troubleshooting.md#an-lxc-container).
@@ -367,13 +369,15 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox doctor --help: end -->
 
-Each finding is `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. Only the box's scheduled doctor records its result and sends notifications. What a finding means: [check the box and fix problems](../guides/troubleshooting.md).
+Findings are `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. For two minutes after boot, an old watch heartbeat from before boot gives a warning. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+
+Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 
 ### status
 
@@ -389,21 +393,21 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            every box in the registry, read at once
   --json           the box's status snapshot, read now, as JSON; with --all, the rows
 ```
 <!-- keelbox status --help: end -->
 
-`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there.
+`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there. The agent sees live memory use and the ceiling without sudo.
 
 `--all` reads the [status snapshot](box-files.md#the-status-snapshot) each box writes every two minutes, over ssh as the admin, with a 12-second limit per box.
 
 | `REACH` | Means |
 |---|---|
 | `ok` | Reached, and the snapshot is under 10 minutes old. |
-| `stale (HH:MM)` | The snapshot is older: the box's watch run has stopped. |
+| `stale (HH:MM)` | Over 10 minutes old. Allow two minutes after boot for a fresh snapshot. |
 | `unreachable` | ssh did not reach the box. The reason is under the table. |
 | `parked`, `server destroyed`, `VM stopped` | As in [ls](#ls). All allow exit 0. A stopped VM has `"reach":"stopped"` in JSON. |
 | `no status` | The box gave no snapshot. The reason is under the table. |
@@ -420,8 +424,8 @@ Examples:
   keelbox create acme
 
 Flags:
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
   --adopt        replace conflicting software on the box
 ```
@@ -453,8 +457,8 @@ Flags:
   --memory GB    a VM's memory
   --disk GB      the most a VM's disk grows to
   --yes          restart the box without asking
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox resize --help: end -->
@@ -559,8 +563,8 @@ Examples:
   keelbox resume acme
 
 Flags:
-  --binary PATH  keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the
-                 same release, downloaded and verified)
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose      print every step and every command run on the box, instead of the progress view
 ```
 <!-- keelbox resume --help: end -->
@@ -587,18 +591,18 @@ Examples:
 
 Flags:
   --yes           delete without typing the box name; work that is only on the box still stops it
-  --discard-work  skip the check: delete the server with whatever work is only on it
+  --discard-work  skip the check and delete the box with whatever work is only on it
 ```
 <!-- keelbox destroy --help: end -->
 
-- destroy deletes only a server that carries keelbox's labels, with the firewall and address it created.
+- destroy checks the VM's marks or the server's labels. It removes any firewall and address it created.
 - A no to either question, or a wrong box name, deletes nothing and exits 1.
-- The config stays, so `keelbox up acme` creates the server again. `keelbox ls` shows `server destroyed`.
+- The config stays. `keelbox up acme` creates a new VM or server.
 - A box with both a server and a parked snapshot loses both.
 - On AWS, while a snapshot of the box is still being made, destroy changes nothing, exit 1.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
-What the check for work reads, and what else to delete: [remove a box](../guides/removing-a-box.md).
+For the work check and the list of access to revoke, see [remove a box](../guides/removing-a-box.md).
 
 ### forget
 
@@ -635,8 +639,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --channel NAME   only the channel called NAME
 ```
 <!-- keelbox notify --help: end -->
@@ -658,8 +662,8 @@ Examples:
 Flags:
   --local            run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME    connect as NAME instead of target.ssh.user
-  --binary PATH      keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                     the same release, downloaded and verified)
+  --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
+                     keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
   --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
                      docker.io
@@ -687,8 +691,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --api            with claude-code or codex: sign in for API billing once it is installed
 ```
@@ -716,8 +720,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --remove-keys    use the older config's SSH keys as they are
 ```
@@ -739,8 +743,8 @@ Flags:
   --yes            reboot without asking
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
 ```
 <!-- keelbox reboot --help: end -->
 
@@ -976,8 +980,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            also the last requests that were installed, refused, failed or denied
 ```
 <!-- keelbox requests --help: end -->
@@ -1000,8 +1004,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --all            approve every request that waits
 ```
 <!-- keelbox approve --help: end -->
@@ -1023,8 +1027,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
 ```
 <!-- keelbox deny --help: end -->
 
@@ -1048,8 +1052,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --show N         print report N in full, with the box facts keelbox added
   --send N         review, redact and edit report N, then open it as a GitHub issue
   --delete N       delete report N from the box
@@ -1071,8 +1075,8 @@ Examples:
 Flags:
   --local                 run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME         connect as NAME instead of target.ssh.user
-  --binary PATH           keelbox binary to upload (default: this one, keelbox-linux-<arch> beside
-                          it, or the same release, downloaded and verified)
+  --binary PATH           keelbox binary to upload (releases try this executable, a matching build
+                          of keelbox-linux-<arch> beside it, the cache, then a verified download)
   --list                  list snapshots
   --remove-unreadable ID  remove a damaged snapshot file an error named
 ```
@@ -1094,8 +1098,8 @@ Examples:
 Flags:
   --local          run on this machine (with sudo), whatever target.provider says
   --ssh-user NAME  connect as NAME instead of target.ssh.user
-  --binary PATH    keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or
-                   the same release, downloaded and verified)
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
   --target PATH    a new or empty directory to restore into
   --overwrite      restore over the original path, replacing files the snapshot has
 ```
@@ -1180,7 +1184,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 |---|---|---|
 | `--local` | all that take a config | Run on this machine, whatever `target.provider` says. |
 | `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Once a box is set up, root and the image's account no longer log in, so leave it out. |
-| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
+| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` of the same build beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
 | `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | One line for every step and every command run on the box. |
 | `--allow-downgrade` | `apply`, `update`, `self-update` | Move the box, or this binary, to an older release. |
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |
@@ -1226,7 +1230,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `vm-memory-gib`, `vm-pool.lock` | VM budget and lock. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
 | `vm-ports.lock` | SSH port allocation. |
-| `vm/limactl`, `vm/lima/` | Lima, disks and admin SSH private key in `_config/`. |
+| `vm/limactl` (Mac), `vm/limactl-linux` (Linux), `vm/lima/` | Lima, `.sha256` stamp, disks and admin SSH private key in `_config/`. |
 | `up-draft.json` | Unfinished setup answers. |
 | `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
 | `boxes/<box>.cloud-config` | Cloud-config from `up`, deleted after its single-use host key is replaced. |

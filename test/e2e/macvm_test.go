@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -262,9 +263,10 @@ func testHostVM(t *testing.T, base string) {
 		vmDir := filepath.Join(dir, ".config/keelbox/vm/lima", vmName(t, h, "kb-one"))
 		pid, _ := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
 		args, err := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(string(pid)), "cmdline"))
-		if err != nil || !bytes.Contains(args, []byte("accel=kvm")) || !bytes.Contains(args, []byte("socket,id=net0")) {
+		if err != nil || !bytes.Contains(args, []byte("accel=kvm")) || !bytes.Contains(args, []byte("stream,id=net0")) {
 			t.Fatal("expected KVM with a private socket network", err)
 		}
+		checkPasstLoopback(t, admin, l.(*net.TCPListener))
 	}
 	probe := fmt.Sprintf("timeout 5 bash -c '</dev/tcp/%s/%d' && echo open || echo closed", gateway, l.Addr().(*net.TCPAddr).Port)
 	want(t, admin(probe), "closed")
@@ -283,7 +285,7 @@ want {again-43}`)
 	// Power: the files stay, and only start brings a stopped VM back.
 	h.run(0, "reboot", "kb-one", "--yes")
 	want(t, agent(0, "cat projects/demo/file"), "kept")
-	// A service that takes longer to stop than the 30 seconds Lima gives.
+	// A service that takes longer to stop than the 30 seconds Lima gives on a Mac.
 	admin(`printf '[Service]\nExecStart=sleep infinity\nExecStop=sh -c "sleep 35; touch /var/lib/kb-e2e-stopped"\n' > /run/systemd/system/kb-e2e.service && systemctl start kb-e2e`)
 	h.interrupted("shutting kb-one down", "stop", "kb-one", "--yes")
 	if out := h.run(0, "stop", "kb-one", "--yes"); strings.Contains(out, "cut off") || strings.Contains(out, "stopped already") {
@@ -303,6 +305,8 @@ want {again-43}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	want(t, h.run(0, "ls"), "VM stopped: keelbox start kb-one")
+	want(t, h.run(1, "status", "kb-one"), "kb-one is stopped; start it: keelbox start kb-one")
 	h.run(0, "start", "kb-one")
 	_ = taken.Close()
 	if now := vmPort(t, h, "kb-one"); now == port {
@@ -399,8 +403,14 @@ want {again-43}`)
 		t.Error("destroying kb-one took kb-two's record")
 	}
 	h.run(0, "destroy", "kb-two", "--yes", "--discard-work")
-	if _, err := os.Stat(filepath.Join(dir, ".config/keelbox/vm/limactl")); err == nil {
-		t.Error("Lima stays after the last VM")
+	binary := "limactl"
+	if runtime.GOOS == "linux" {
+		binary = "limactl-linux"
+	}
+	for _, name := range []string{binary, binary + ".sha256"} {
+		if _, err := os.Stat(filepath.Join(dir, ".config/keelbox/vm", name)); err == nil {
+			t.Errorf("%s stays after the last VM", name)
+		}
 	}
 }
 
@@ -505,4 +515,91 @@ func swapPins(known []byte) []byte {
 		return nil
 	}
 	return []byte(strings.NewReplacer(order[0], order[1], order[1], order[0]).Replace(string(known)))
+}
+
+// Ordinary connects to 127.0.0.1 and 0.0.0.0 stay inside Ubuntu. Send a
+// TCP SYN and a UDP datagram on the guest NIC for each destination. Check
+// the test listeners on the host even if no reply makes it to the guest.
+func checkPasstLoopback(t *testing.T, admin func(string) string, tcp *net.TCPListener) {
+	t.Helper()
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	admin(fmt.Sprintf(`python3 - %d %d <<'PY'
+import json, socket, struct, subprocess, sys, time
+
+tcp, udp = map(int, sys.argv[1:])
+gateway = "192.168.105.2"
+route = json.loads(subprocess.check_output(["ip", "-j", "route", "get", gateway]))[0]
+dev = route["dev"]
+assert route["prefsrc"] == "192.168.105.15" and dev != "lo"
+neighbour = json.loads(subprocess.check_output(["ip", "-j", "neigh", "show", "to", gateway, "dev", dev]))[0]
+mac = bytes.fromhex(neighbour["lladdr"].replace(":", ""))
+
+def checksum(data):
+    total = sum(n for n, in struct.iter_unpack("!H", data))
+    while total >> 16:
+        total = (total & 65535) + (total >> 16)
+    return struct.pack("!H", total ^ 65535)
+
+nic = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+nic.bind((dev, 0x0800))
+
+def send(addr, proto, sport, dport, data):
+    ips = socket.inet_aton(route["prefsrc"]) + socket.inet_aton(addr)
+    if proto == 6:
+        body = struct.pack("!HHIIHHHH", sport, dport, 1, 0, 0x5002, 4096, 0, 0)
+        check = checksum(ips + struct.pack("!HH", 6, len(body)) + body)
+        body = body[:16] + check + body[18:]
+    else:
+        body = struct.pack("!HHHH", sport, dport, 8+len(data), 0) + data
+    header = struct.pack("!HHHHBB", 0x4500, 20+len(body), sport, 0, 64, proto)
+    packet = header + checksum(header + b"\0\0" + ips) + ips + body
+    if nic.sendto(packet, (dev, 0x0800, 0, 0, mac)) != len(packet):
+        raise RuntimeError("short send")
+
+# The same packets must reach a server and a resolver. Otherwise silence
+# on the host's loopback would prove nothing.
+def answered(addr, proto, sport, dport, data=b""):
+    send(addr, proto, sport, dport, data)
+    until = time.monotonic() + 10
+    while (left := until - time.monotonic()) > 0:
+        nic.settimeout(left)
+        try:
+            got = nic.recv(2048)
+        except TimeoutError:
+            break
+        at = (got[0] & 15) * 4
+        if got[9] == proto and got[12:16] == socket.inet_aton(addr) and got[at:at+4] == struct.pack("!HH", dport, sport):
+            if proto == 17 or got[at+13] & 0x12 == 0x12:
+                return
+    raise RuntimeError(f"no answer from {addr} to protocol {proto}")
+
+resolver = next(line.split()[1] for line in open("/run/systemd/resolve/resolv.conf") if line.startswith("nameserver") and ":" not in line)
+answered(resolver, 17, 41000, 53, struct.pack("!6H", 7, 0x0100, 1, 0, 0, 0) + b"\6ubuntu\3com\0" + struct.pack("!HH", 1, 1))
+answered(socket.gethostbyname("archive.ubuntu.com"), 6, 41001, 80)
+
+for i, addr in enumerate([gateway, "127.0.0.1", "0.0.0.0"]):
+    send(addr, 6, 42000+i, tcp, b"")
+    send(addr, 17, 42000+i, udp, b"kbe2")
+PY`, tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port))
+	if err := tcp.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := tcp.Accept(); err == nil {
+		_ = c.Close()
+		t.Error("guest reached host loopback over TCP")
+	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if err := udp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := udp.ReadFromUDP(make([]byte, 16)); err == nil {
+		t.Error("guest reached host loopback over UDP")
+	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
 }

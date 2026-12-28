@@ -50,8 +50,9 @@ func serviceExecutable(exe string) string {
 }
 
 func (r *Record) unitText(exe, path string) string {
-	exe = serviceExecutable(exe)
-	quote := func(s string) string { return strconv.Quote(strings.NewReplacer("%", "%%", "$", "$$").Replace(s)) }
+	// systemd expands % specifiers everywhere, but $ only in arguments.
+	quote := func(s string) string { return strconv.Quote(strings.ReplaceAll(s, "%", "%%")) }
+	exe = quote(serviceExecutable(exe))
 	// A forgotten box has its registered config put aside until the next up.
 	condition := ""
 	if path == filepath.Join(os.Getenv("HOME"), ".config/keelbox/boxes", r.Box+".yaml") {
@@ -65,8 +66,8 @@ Description=Start the keelbox VM ` + r.Instance() + `
 Type=exec
 ExitType=cgroup
 Environment=` + LoginInstanceEnv + "=" + r.Instance() + `
-ExecStart=` + quote(exe) + " start " + quote(path) + `
-ExecStop=` + quote(exe) + " __vm-poweroff " + r.Box + `
+ExecStart=` + exe + " start " + quote(strings.ReplaceAll(path, "$", "$$")) + `
+ExecStop=` + exe + " __vm-poweroff " + r.Box + `
 TimeoutStopSec=6min
 Restart=no
 

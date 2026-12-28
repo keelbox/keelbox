@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -82,17 +83,126 @@ func TestQEMUProbesWithoutDefaultMachine(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in
   "-M none -accel help") echo "tcg kvm" ;;
-  "-M none -netdev help") echo "socket user" ;;
+  "-M none -netdev help") echo "stream user" ;;
   *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !qemuHas(t.Context(), exe, "-accel", "kvm") || !qemuHas(t.Context(), exe, "-netdev", "socket") {
+	if !qemuHas(t.Context(), exe, "-accel", "kvm") || !qemuHas(t.Context(), exe, "-netdev", "stream") {
 		t.Fatal("could not probe QEMU without a default board")
 	}
 	if qemuHas(t.Context(), exe, "-netdev", "kvm") {
 		t.Fatal("accepted an absent backend")
+	}
+}
+
+func TestLinuxToolsTimeout(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if got := linuxTools(ctx, "amd64"); got != ProbeTimeout {
+		t.Errorf("timeout: %q", got)
+	}
+}
+
+func TestPasstPrerequisites(t *testing.T) {
+	for _, tc := range []struct{ arch, ubuntu, fedora string }{
+		{"amd64", "qemu-system-x86 ovmf", "qemu-system-x86 edk2-ovmf"},
+		{"arm64", "qemu-system-arm qemu-efi-aarch64", "qemu-system-aarch64 edk2-aarch64"},
+	} {
+		got := installVMTools(tc.arch)
+		if !strings.Contains(got, "On Ubuntu 26.04, run sudo apt install "+tc.ubuntu+" qemu-utils passt openssh-client") ||
+			!strings.Contains(got, "On Fedora 44, run sudo dnf install "+tc.fedora+" qemu-img passt openssh-clients") {
+			t.Errorf("%s: %s", tc.arch, got)
+		}
+	}
+	exe := filepath.Join(t.TempDir(), "passt")
+	for _, tc := range []struct{ version, want string }{
+		{"unknown version", `printed "passt unknown version"`},
+		{"0.0~git20240220.1e6f92b-1", "too old"},
+		{"2024_11_27.c0fbc7e", "too old"},
+		{"0.0~git20241210.1234567-1", "too old"},
+		{"0^20241210.g4f2c8e7-2.fc41.x86_64", "too old"},
+		{"2024_12_11.09478d5", ""},
+		{"20241211.09478d5", ""},
+		{"0.0~git20250217.a1e48a0-1", ""},
+		{"0.0~git20260120.386b5f5-1ubuntu0.1", ""},
+		{"0^20250121.g4f2c8e7-2.fc41.x86_64", ""},
+		{"0^20260120.g386b5f5-1.fc44", ""},
+		{"2026_12_23.4f22a85", ""},
+		{"2026_13_23.4f22a85", `printed "passt 2026_13_23.4f22a85"`},
+		{"unknown version 2026_12_23.4f22a85", `printed "passt unknown version 2026_12_23.4f22a85"`},
+		{"a\033b\tc\rd" + strings.Repeat("x", 200), `printed "passt abcd` + strings.Repeat("x", 110) + `"`},
+	} {
+		script := `#!/bin/sh
+case "$1" in
+  --version) echo "passt ` + tc.version + `"; echo Copyright ;;
+  --help) echo "--fd --no-map-gw" ;;
+  *) exit 1 ;;
+esac
+`
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		why := passtProblem(t.Context(), exe, "amd64")
+		if tc.want == "" {
+			if why != "" {
+				t.Errorf("rejected passt %q: %s", tc.version, why)
+			}
+			continue
+		}
+		if !strings.Contains(why, tc.want+". keelbox needs a dated passt build from 2024-12-11 or later") ||
+			strings.Contains(why, "too old") != (tc.want == "too old") || strings.Contains(why, "Copyright") {
+			t.Errorf("passt %q: %q", tc.version, why)
+		}
+	}
+}
+
+func TestPasstStartup(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "passt")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$0.args"
+case "$*" in
+  *127.0.0.1/48201:22*) echo "address already in use" >&2; exit 1 ;;
+  *127.0.0.1/48202:22*) exec sleep 1 ;;
+esac
+`
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := func(ctx context.Context, port string) error {
+		return startPasst(ctx, exe, "192.0.2.1", port, os.Stdin)
+	}
+	if err := start(t.Context(), "48200"); err != nil {
+		t.Fatal(err)
+	}
+	args, _ := os.ReadFile(exe + ".args")
+	want := []string{"-1", "-F", "3", "-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
+		"-D", "192.0.2.1", "--search", "none", "-t", "127.0.0.1/48200:22", "-u", "none"}
+	if got := string(args); got != strings.Join(want, "\n")+"\n" {
+		t.Errorf("passt arguments: %s", got)
+	}
+	if err := start(t.Context(), "48201"); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Errorf("lost bind error: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := start(ctx, "48202"); err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Errorf("startup timeout: %v", err)
+	}
+}
+
+func TestQEMUReportsFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux launcher")
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv(qemuHelper, "1")
+	ok, err := QEMUHelper([]string{"-netdev", "unexpected"})
+	msg, _ := os.ReadFile(qemuError)
+	if !ok || err == nil || strings.TrimSpace(string(msg)) != err.Error() {
+		t.Fatalf("launcher reported %q for %v", msg, err)
 	}
 }

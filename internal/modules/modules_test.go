@@ -194,6 +194,55 @@ func TestTailscaleAuthKeyModeChecked(t *testing.T) {
 	}
 }
 
+func TestContainerLeavesSwapAlone(t *testing.T) {
+	for _, name := range []string{"fresh", "leftover"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSim(t)
+			s.lxc = true
+			if name == "leftover" {
+				s.AddFile(swapFile, "previous apply", 0o600)
+			}
+			file, fstab := s.Files[swapFile], s.content("/etc/fstab")
+			e := simEnv(t, s, testConfig(t, ""))
+			if _, err := engine.Apply(context.Background(), e, []engine.Module{Host{}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, cmd := range []string{"fallocate", "mkswap", "swapon"} {
+				if s.Ran(cmd) {
+					t.Errorf("ran %s in a container", cmd)
+				}
+			}
+			if s.Files[swapFile] != file || s.content("/etc/fstab") != fstab {
+				t.Error("changed /swapfile or /etc/fstab in a container")
+			}
+		})
+	}
+}
+
+func TestSwapStepConvergesInAnyContainer(t *testing.T) {
+	s := newSim(t)
+	s.container = "docker"
+	s.swap = []string{swapFile} // active, without a line in /etc/fstab
+	st, err := swapStep(2<<30).Check(context.Background(), simEnv(t, s, testConfig(t, "")))
+	if err != nil || !st.OK {
+		t.Errorf("swap step in a Docker container: %+v, %v", st, err)
+	}
+}
+
+func TestMachineWithoutSwapGetsSwapFile(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	if _, err := engine.Apply(context.Background(), e, []engine.Module{Host{}}); err != nil {
+		t.Fatal(err)
+	}
+	if f := s.Files[swapFile]; f == nil || f.Size != 2<<30 {
+		t.Error("missing 2G swap file")
+	}
+	if !slices.Contains(s.swap, swapFile) || !strings.Contains(s.content("/etc/fstab"), swapFstab) {
+		t.Error("/swapfile must be active and in /etc/fstab")
+	}
+}
+
 func TestExistingSwapIsLeftAlone(t *testing.T) {
 	s := newSim(t)
 	s.swap = []string{"/swap.img"}

@@ -47,10 +47,9 @@ type lxcHost struct {
 }
 
 // lxcContainer reports whether the box is an LXC container, and on which
-// kind of host. systemd-detect-virt prints "lxc" in LXC, LXD, Incus and
-// Proxmox containers, "none" outside a container.
+// kind of host.
 func lxcContainer(ctx context.Context, e *engine.Env) (lxcHost, bool) {
-	out, _ := system.Output(ctx, e.X, system.Cmd{Name: "systemd-detect-virt", Args: []string{"--container"}, Timeout: 10 * time.Second})
+	out, _ := system.Output(ctx, e.X, system.ContainerProbe)
 	if out != "lxc" {
 		return lxcHost{}, false
 	}

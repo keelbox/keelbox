@@ -129,7 +129,7 @@ func TestAgentLimitsConvergeAndGo(t *testing.T) {
 func TestAgentLimitsBeforeTheAccount(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, limitsYAML))
-	st, err := agentSliceStep().Check(context.Background(), e)
+	st, err := agentSliceStep(false).Check(context.Background(), e)
 	if err != nil || st.OK || !strings.Contains(st.Detail, "once the account exists") {
 		t.Errorf("%+v %v", st, err)
 	}
@@ -191,7 +191,7 @@ func TestAgentLimitsDoctor(t *testing.T) {
 	}
 	// The drop-in is there but systemd has not read it.
 	seedSlice(s, u.UID, "max", "max", "0")
-	if f := find("agent-limits"); f.Level != engine.LevelFail || !strings.Contains(f.Detail, "CPU quota 0%, want 300%, no memory ceiling") || !strings.Contains(f.Detail, "systemctl daemon-reload") {
+	if f := find("agent-limits"); f.Level != engine.LevelFail || !strings.Contains(f.Detail, "CPU quota 0%, want 300%, no memory ceiling") || !strings.Contains(f.Detail, "keelbox apply testbox") {
 		t.Errorf("not in force: %+v", f)
 	}
 	if got := AgentUsageSummary(ctx, e); got != "memory 1.0 GB" {
@@ -294,25 +294,31 @@ func TestAgentHasAMemoryCeilingByDefault(t *testing.T) {
 func TestPrimerSaysWhatMemoryTheAgentHas(t *testing.T) {
 	s := newSim(t)
 	// RAM that cannot be read: the share as the config has it.
-	if p := RenderPrimer(simEnv(t, s, testConfig(t, ""))); !strings.Contains(p, "Everything you run shares 90% of memory") {
+	if p := RenderPrimer(simEnv(t, s, testConfig(t, ""))); !strings.Contains(p, "The box config sets a shared ceiling of 90% of the box's memory") {
 		t.Errorf("without /proc/meminfo:\n%s", p[:900])
 	}
 	s.AddFile("/proc/meminfo", "MemTotal:        8000000 kB\nSwapTotal:       4194304 kB\n", 0o444)
 	p := RenderPrimer(simEnv(t, s, testConfig(t, "")))
-	if strings.Contains(p, "slow\ndown first") {
+	if strings.Contains(p, "Your services are set to slow") {
 		t.Errorf("a slow-down with the default ceiling:\n%s", p[:900])
 	}
-	for _, want := range []string{"Everything you run shares 6.9 GB of memory", "At 6.9 GB the kernel stops the\nlargest one; the rest keep running.", "`keelbox status` shows what you use"} {
+	for _, want := range []string{"The box config sets a shared ceiling of 90% of the box's memory (6.9 GB when this was written)",
+		"sub-agents, test runners, builds, dev servers and containers alike", "the rest keep running",
+		"At the ceiling the kernel stops the largest process", "`keelbox status` for current usage and the ceiling"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("primer lacks %q:\n%s", want, p[:900])
 		}
 	}
 	p = RenderPrimer(simEnv(t, s, testConfig(t, "  agent:\n    limits: {memory: 8G}\n")))
-	if !strings.Contains(p, "Everything you run shares 8.0 GB of memory") || !strings.Contains(p, "Past 7.2 GB all of them slow\ndown first.") {
+	if !strings.Contains(p, "The box config sets a shared ceiling of 8.0 GB of memory") || !strings.Contains(p, "before you reach that ceiling") {
+		t.Errorf("above RAM:\n%s", p[:900])
+	}
+	p = RenderPrimer(simEnv(t, s, testConfig(t, "  agent:\n    limits: {memory: 4G}\n")))
+	if !strings.Contains(p, "The box config sets a shared ceiling of 4.0 GB of memory") || !strings.Contains(p, "down from 3.6 GB.") {
 		t.Errorf("a size:\n%s", p[:900])
 	}
 	p = RenderPrimer(simEnv(t, s, testConfig(t, "  agent:\n    limits: {memory: none}\n")))
-	if strings.Contains(p, "Everything you run shares") || !strings.Contains(p, "Nothing holds your processes back short of all the memory") {
+	if strings.Contains(p, "The box config sets a shared ceiling of") || !strings.Contains(p, "The box config sets no memory ceiling") {
 		t.Errorf("no ceiling:\n%s", p[:900])
 	}
 }

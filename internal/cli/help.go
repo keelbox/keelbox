@@ -38,7 +38,7 @@ type cmdDoc struct {
 var (
 	fLocal   = flagDoc{"--local", "run on this machine (with sudo), whatever target.provider says"}
 	fSSHUser = flagDoc{"--ssh-user NAME", "connect as NAME instead of target.ssh.user"}
-	fBinary  = flagDoc{"--binary PATH", "keelbox binary to upload (default: this one, keelbox-linux-<arch> beside it, or the same release, downloaded and verified)"}
+	fBinary  = flagDoc{"--binary PATH", "keelbox binary to upload (releases try this executable, a matching build of keelbox-linux-<arch> beside it, the cache, then a verified download)"}
 	fVerbose = flagDoc{"--verbose", "print every step and every command run on the box, instead of the progress view"}
 	remote   = []flagDoc{fLocal, fSSHUser, fBinary}
 )
@@ -209,7 +209,7 @@ var commands = []cmdDoc{
 		examples: []example{{"keelbox destroy acme", "checks the projects, then asks for the box name"}},
 		flags: []flagDoc{
 			{"--yes", "delete without typing the box name; work that is only on the box still stops it"},
-			{"--discard-work", "skip the check: delete the server with whatever work is only on it"},
+			{"--discard-work", "skip the check and delete the box with whatever work is only on it"},
 		},
 	},
 	{

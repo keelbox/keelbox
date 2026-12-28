@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
@@ -55,6 +56,10 @@ type sim struct {
 	managerXDG bool
 	// sliceHigh is MemoryHigh of the agent's user manager's slices.
 	sliceHigh map[string]string
+	// sliceDropIns is systemd's load order when other files also set limits.
+	sliceDropIns []string
+	// systemdRAM overrides MemTotal for percentages resolved by systemd.
+	systemdRAM int64
 	// tmuxEnv is the agent's running tmux server's global environment;
 	// nil while no server runs.
 	tmuxEnv map[string]string
@@ -105,6 +110,7 @@ type sim struct {
 	// host's settings: no new user namespace may mount /proc, and
 	// /dev/net/tun does not open.
 	lxc, nestingOff, noTun bool
+	container              string // any other kind, such as "docker"
 	// guestName is what LXD's or Incus's guest API reports as the
 	// container's local-hostname; "" when it does not answer.
 	guestName string
@@ -216,6 +222,81 @@ func (s *sim) content(p string) string {
 		return string(f.Data)
 	}
 	return ""
+}
+
+// A running slice keeps its limits until systemd reads the unit again.
+// In particular, changing MemTotal alone does not change memory.max.
+func (s *sim) reloadAgentSlice() {
+	uid := s.Users["agent"].UID
+	dir := agentlimits.Dir(uid)
+	if !s.has(dir + "/cpu.max") {
+		return
+	}
+	var unit strings.Builder
+	for _, p := range s.agentDropIns() {
+		unit.WriteString(s.content(p))
+	}
+	conf := engine.ParseEnvFile(unit.String())
+	quota := "max"
+	if pct, err := strconv.Atoi(strings.TrimSuffix(conf["CPUQuota"], "%")); err == nil {
+		quota = strconv.Itoa(pct * 1000)
+	}
+	s.AddFile(dir+"/cpu.max", quota+" 100000\n", 0o644)
+	s.AddFile(dir+"/cpu.weight", conf["CPUWeight"]+"\n", 0o644)
+	for field, name := range map[string]string{"MemoryMax": "memory.max", "MemorySwapMax": "memory.swap.max"} {
+		value := conf[field]
+		switch {
+		case value == "":
+			value = "max"
+		case strings.HasSuffix(value, "%"):
+			pct, _ := strconv.ParseInt(strings.TrimSuffix(value, "%"), 10, 64)
+			var kb int64
+			_, _ = fmt.Sscanf(s.content("/proc/meminfo"), "MemTotal: %d", &kb)
+			ram := s.systemdRAM
+			if ram == 0 {
+				ram = kb << 10
+			}
+			value = fmt.Sprint((ram * pct / 100) &^ 4095)
+		case strings.HasSuffix(value, "G"):
+			n, _ := strconv.ParseInt(strings.TrimSuffix(value, "G"), 10, 64)
+			value = fmt.Sprint(n << 30)
+		default:
+			n, _ := strconv.ParseInt(value, 10, 64)
+			value = fmt.Sprint(n &^ 4095)
+		}
+		s.AddFile(dir+"/"+name, value+"\n", 0o644)
+	}
+}
+
+func (s *sim) agentDropIns() []string {
+	if s.sliceDropIns != nil {
+		return s.sliceDropIns
+	}
+	return []string{fmt.Sprintf(agentSliceDropIn, s.Users["agent"].UID)}
+}
+
+// PID 1 can still read the controls when root's path check refuses them.
+func (s *sim) showAgentSlice() string {
+	dir := agentlimits.Dir(s.Users["agent"].UID)
+	if !s.has(dir + "/cpu.stat") {
+		return "ActiveState=inactive\n"
+	}
+	value := func(file string) string {
+		switch v := strings.TrimSpace(s.content(dir + "/" + file)); v {
+		case "max":
+			return "infinity"
+		case "":
+			return "[not set]"
+		default:
+			return v
+		}
+	}
+	quota := "infinity"
+	if n, err := strconv.Atoi(strings.Fields(value("cpu.max"))[0]); err == nil {
+		quota = fmt.Sprintf("%dms", n/100)
+	}
+	return fmt.Sprintf("ActiveState=active\nCPUQuotaPerSecUSec=%s\nCPUWeight=%s\nIOWeight=50\nMemoryMax=%s\nMemorySwapMax=%s\nMemoryHigh=%s\nMemoryCurrent=%s\n",
+		quota, value("cpu.weight"), value("memory.max"), value("memory.swap.max"), value("memory.high"), value("memory.current"))
 }
 
 func res(out string) (system.Result, error) { return system.Result{Stdout: out}, nil }
@@ -337,6 +418,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 	case "systemd-detect-virt":
 		if s.lxc {
 			return res("lxc\n")
+		}
+		if s.container != "" {
+			return res(s.container + "\n")
 		}
 		r := system.Result{Stdout: "none\n", ExitCode: 1}
 		return r, &system.ExitError{Cmd: c, Result: r}
@@ -728,6 +812,8 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res("") // lingering runs every user manager
 		}
 		switch arg(0) {
+		case "daemon-reload":
+			s.reloadAgentSlice()
 		case "mask", "unmask":
 			for _, u := range a[1:] {
 				s.units["masked:"+u] = arg(0) == "mask"
@@ -757,6 +843,12 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		case "stop":
 			s.units[unit] = false
 		case "show":
+			if strings.Contains(c.String(), "-p DropInPaths") {
+				return res(strings.Join(s.agentDropIns(), " ") + "\n")
+			}
+			if unit == agentlimits.Slice(s.Users["agent"].UID) {
+				return res(s.showAgentSlice())
+			}
 			return res("0.0.0.0/0 ::/0\n")
 		}
 		return res("")

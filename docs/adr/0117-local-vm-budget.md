@@ -1,6 +1,6 @@
 # 0117: A memory budget for local VMs
 
-Date: 2026-12-27. Status: accepted. Extends ADRs 0112 and 0114.
+Date: 2026-12-27. Status: accepted. Extends ADRs 0112 and 0116.
 
 ## Context
 

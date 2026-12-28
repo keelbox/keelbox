@@ -88,8 +88,11 @@ func TestUpdateRefuses(t *testing.T) {
 		f, _ := channel(t, "v0.2.0", tc.indexSum)
 		exe := filepath.Join(t.TempDir(), "keelbox")
 		os.WriteFile(exe, []byte("old"), 0o755)
-		if _, err := Update(context.Background(), f, exe, tc.current, tc.platform, false); err == nil || !strings.Contains(err.Error(), tc.want) {
+		_, err := Update(context.Background(), f, exe, tc.current, tc.platform, false)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v", name, err)
+		} else if name == "missing platform" && (strings.Contains(err.Error(), "self-update") || !strings.HasSuffix(err.Error(), "https://github.com/keelbox/keelbox/issues/new")) {
+			t.Errorf("self-update should point to the issue tracker: %v", err)
 		}
 		if b, _ := os.ReadFile(exe); string(b) != "old" {
 			t.Errorf("%s: executable changed", name)

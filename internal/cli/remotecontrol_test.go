@@ -118,7 +118,9 @@ case " $* " in
   *" is-active "*) [ -f "$d/unit-up" ]; exit $? ;;
   *" show "*)
     if [ -f "$d/unit-up" ]; then
-      printf 'ActiveState=active\nSubState=running\nNRestarts=0\n'
+      restarts=0
+      if [ -f "$d/restarting" ]; then restarts=$(grep -c '^systemctl .* show ' "$d/box.log"); fi
+      printf 'ActiveState=active\nSubState=running\nNRestarts=%s\n' "$restarts"
     else
       printf 'ActiveState=activating\nSubState=auto-restart\nNRestarts=1\n'
     fi ;;

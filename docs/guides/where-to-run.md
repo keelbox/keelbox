@@ -45,7 +45,7 @@ On Linux with KVM or a Mac with Apple silicon, keelbox can create, stop, start, 
 
 None of these needs a token or a cloud sign-in. The firewall is UFW on the box, with no cloud firewall in front unless you add one.
 
-An LXC container (Proxmox, LXD or Incus) works with nesting on and the TUN device for Tailscale. Apply checks both first and refuses a container without them, so a container plan whose host you cannot change will not work: [an LXC container](troubleshooting.md#an-lxc-container).
+An LXC container (Proxmox, LXD or Incus) works with nesting on and the TUN device for Tailscale. Apply checks both first and refuses a container without them, so a container plan whose host you cannot change will not work: [an LXC container](troubleshooting.md#an-lxc-container). The container uses its host's swap.
 
 keelbox does not create, resize, park or delete these machines. `keelbox forget` stops managing one and leaves it as it was set up.
 

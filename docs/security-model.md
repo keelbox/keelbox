@@ -158,13 +158,21 @@ The clean-shutdown marker and power state are in `/var/lib/keelbox/power/`, whic
 
 Every agent process, rootless Docker included, runs in one systemd slice with a memory ceiling (90% of RAM unless `users.agent.limits.memory` says otherwise), lower CPU and IO weight than system services, and a CPU quota with `users.agent.limits.cpu`, in root-owned drop-ins. At the ceiling the kernel stops one agent process and the watch run raises `out-of-memory`. apply denies the agent cron and at, which would run jobs outside the slice. Checked by doctor (`agent-limits`), tests against a simulated box and the end-to-end test.
 
-The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, but not the ceiling, quota or weights. With `limits: {memory: none}` and no other limit, the agent can use the whole machine. IO weight needs the `bfq` scheduler. The limits do not cover system Docker's containers, other accounts or package installs.
+Doctor checks the running slice's memory, swap and CPU limits. Where readable, it checks the slow-down mark on `app.slice`. A mark on the account slice belongs to the owner. The last drop-in to set each property wins. Doctor names the file and warns if it overrides a keelbox setting. A stale drop-in gives a warning. An unexplained mismatch or missing memory controller fails the check.
+
+In containers keelbox calculates byte limits from the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`. Root reads that fixed file with `cat` because the container's cgroup root is never delegated. Where root's path check refuses the cgroup tree, doctor asks the system manager for the account limits. It warns if they are unreadable. An active slice with `MemoryCurrent=[not set]` lacks memory control. Throttling counts and `out-of-memory` alerts need access to the cgroup counters.
+
+After [a resize](guides/resize-park-resume.md#when-you-resize-the-machine-yourself), the watch run can update only the agent slice, its work-slice marks and the primer for the new size. It waits only for a lower ceiling controlled by keelbox, allowing for rounding and small RAM changes. The watch run waits for 10% free under the new ceiling, discounting reclaimable file cache but counting shmem. It may read cache figures as the agent for this wait. Apply or a reload of a percentage can lower the ceiling sooner and stop work.
+
+The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, but not the ceiling, quota or weights. With `limits: {memory: none}` alone, keelbox removes its limits. Other drop-ins still apply. IO weight needs the `bfq` scheduler. The limits do not cover system Docker's containers, other accounts or package installs.
 
 ### Tampered downloads
 
 Docker, Tailscale and GitHub CLI come from apt repositories whose signing keys are pinned by fingerprint in the release manifest. mise, Caddy and restic are checked against checksums in the manifest, taken from Caddy's Sigstore-signed checksums, restic's GPG-signed `SHA256SUMS` and mise's GPG-signed `SHASUMS256.asc`. Node and pnpm are pinned by version and come through mise, which checks Node's signed `SHASUMS256` and pnpm's GitHub attestations. Claude Code and Codex come from their vendors' installers over HTTPS, checked only against checksums from the same vendor host; keelbox does not pin them.
 
-keelbox's own binaries are used only when `SHA256SUMS` carries the release key's signature, the binary matches it, and the channel index lists the same checksum. They come only from keelbox's GitHub release hosts, whatever the index says. `KEELBOX_INDEX_URL` can name an HTTPS mirror of the index, but not another release host or key. Checked by unit tests and the installer's test. [Installing and updating keelbox](reference/release.md#installing-and-updating-keelbox) lists each check.
+The installer and CLI accept automatic downloads of keelbox only when `SHA256SUMS` carries the release key's signature, the binary matches it, and the channel index lists the same checksum. They come only from keelbox's GitHub release hosts, whatever the index says. `KEELBOX_INDEX_URL` can name an HTTPS mirror of the index, but not another release host or key. Checked by unit tests and the installer's test. [Installing and updating keelbox](reference/release.md#installing-and-updating-keelbox) lists each check.
+
+You choose which local files to trust. A release checks the command, platform and clean Git revision of a Linux binary beside it for compatibility. Those checks do not identify the publisher. A development build or an explicit `--binary` skips them. [Verify a download by hand](reference/release.md#verifying-a-download-by-hand) before using it.
 
 ### Silent downgrades
 
@@ -197,7 +205,7 @@ A CLI's sandbox works inside the agent account, one command at a time. It runs t
 | SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
 | Other outbound traffic | open | as the CLI's network setting decides |
 | Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
-| Memory and CPU | memory capped by the agent's slice, at 90% of RAM unless `users.agent.limits.memory` says otherwise; CPU weighted below system services, and capped with `users.agent.limits.cpu`; `limits: {memory: none}` alone removes every limit | not covered |
+| Memory and CPU | memory capped by the agent's slice, at 90% of RAM unless `users.agent.limits.memory` says otherwise; CPU weighted below system services, and capped with `users.agent.limits.cpu`; `limits: {memory: none}` alone removes all keelbox limits | not covered |
 | The CLI's own file tools, hooks and local MCP servers | under every limit in this table | Claude Code: outside its sandbox. Codex: its file edits are inside; its pages do not say for hooks or MCP servers |
 | A command run outside the sandbox, approved or in a mode that turns it off | under every limit in this table | not covered |
 
@@ -320,10 +328,12 @@ Lima runs in plain mode. It shares no host folders, SSH agent or proxy settings.
 
 Only the pinned admin connection can set idle shutdown through `keelbox pool`. The guest watch checks the instance ID in the root-owned setting against the marker written at boot. It reads logind’s session starts from the system journal and checks current activity again before poweroff. Process names and tmux output come from users. A user can keep a VM awake, and other root jobs can go unnoticed. Unit tests cover the marker and activity checks. The VM test checks idle shutdown and wake on attach.
 
-On macOS Lima disables host loopback access. On Linux keelbox replaces QEMU's default network with a private socket to passt. IPv4 only, no gateway mapping and no UDP forwards. The VM tests check that the guest cannot reach a loopback listener through its gateway, that no host folder or SSH agent is shared and that a guest dev server stays off host loopback.
+On macOS Lima disables host loopback access. On Linux keelbox replaces QEMU's default network with a private socket to passt. IPv4 only, no gateway mapping and no UDP forwards. keelbox requires passt dated 2024-12-11 or later to drop packets addressed directly to loopback or `0.0.0.0`. The guest gets an upstream DNS resolver without the host's search domains.
 
-- **The VM can reach the internet, LAN and tailnet** through the host, with the host's network identity. The [agent's network rule](#the-agents-network-rule) blocks SSH back to the box and cloud metadata. It leaves the LAN reachable.
-- **Services on the host's LAN address** are reachable too, including servers listening on `0.0.0.0`. Bind private services to `127.0.0.1`.
+The VM tests check that the guest cannot reach a loopback listener through its gateway, that no host folder or SSH agent is shared and that a guest dev server stays off host loopback. On Linux the test also sends TCP and UDP from guest root over the VM's network interface to the gateway, `127.0.0.1` and `0.0.0.0` and checks both listeners on the host.
+
+- **The VM can reach the addresses the host reaches** except host loopback. That includes the internet, LAN, tailnet and services on the host's LAN address, even those listening on all interfaces. The [agent's network rule](#the-agents-network-rule) blocks SSH back to the box and cloud metadata. It leaves the LAN reachable.
+- **On Linux this includes Docker, LXD and other VM networks.** Publishing a port on `127.0.0.1` leaves the service reachable at the container's own IPv4 address. passt opens connections as your user, so host firewall rules based on address or user cannot distinguish the guest from your own processes. Stop private services, require a password or run the box on a separate machine.
 - **There is no public SSH to close.** Outside your tailnet only the host's loopback port leads to the VM's sshd. Doctor says "open (to the host it runs on)".
 - **Anyone who can read your files on the host** can read the VM's disk and Lima's admin key under `~/.config/keelbox/vm`. Disk encryption depends on the host.
 

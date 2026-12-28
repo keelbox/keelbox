@@ -61,19 +61,31 @@ func destroySignOut(ctx context.Context, cfg *config.Config, ip string, o option
 	return true
 }
 
-// stillValid lists what outlives the server, with where to revoke each.
+// stillValid runs before the local records go. It names every service: an
+// agent taken out of the config stays on the box with its sign-in, and the
+// owner may have signed in there without keelbox. Where the config and the
+// records do not show a sign-in, the line says "if".
 func stillValid(cfg *config.Config, signedOut bool, stdout io.Writer) {
-	fmt.Fprintf(stdout, "\nStill valid after the server is gone; revoke what %s had:\n", cfg.Box)
-	if cfg.Tailscale() {
-		ts := "asked to sign out; check it shows as expired, and remove the machine"
-		if !signedOut {
-			ts = "remove the machine"
-		}
-		fmt.Fprintf(stdout, "  Tailscale  %s at https://login.tailscale.com/admin/machines\n", ts)
+	st, _ := loadUpState(cfg)
+	_, reached := loadRecord(cfg)
+	fmt.Fprintf(stdout, "\nAfter deleting the %s, check and revoke any remaining access for %s.\n", machineNoun(cfg), cfg.Box)
+	ts := "if the box joined your tailnet, remove the machine"
+	switch {
+	case signedOut:
+		ts = "check that the machine has expired and remove it"
+	case reached:
+		ts = "remove the machine"
 	}
-	fmt.Fprintln(stdout, "  GitHub     the agent's token: https://github.com/settings/personal-access-tokens, or GitHub CLI at https://github.com/settings/applications")
-	fmt.Fprintln(stdout, "  Claude     the box's sign-in, in your Claude account's settings")
-	fmt.Fprintln(stdout, "  OpenAI     the box's Codex sign-in, in your ChatGPT or OpenAI account's settings")
-	fmt.Fprintln(stdout, "  Other      API keys and deploy keys you gave the agent")
+	fmt.Fprintf(stdout, "  Tailscale  %s at https://login.tailscale.com/admin/machines\n", ts)
+	signIn := func(name, label, service string, configured bool, action string) {
+		if !configured || !st.done(stageSignedIn) || contains(st.Left, name) {
+			action = "if you signed in to " + service + " on it, " + action
+		}
+		fmt.Fprintf(stdout, "  %-11s%s\n", label, action)
+	}
+	signIn("gh", "GitHub", "GitHub", cfg.GH(), "revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications")
+	signIn(config.AgentClaudeCode, "Claude", "Claude", cfg.HasAgent(config.AgentClaudeCode), "revoke the box's sign-in in your Claude account settings")
+	signIn(config.AgentCodex, "OpenAI", "Codex", cfg.HasAgent(config.AgentCodex), "revoke the box's sign-in in your ChatGPT or OpenAI account settings")
+	fmt.Fprintln(stdout, "  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent")
 	fmt.Fprintf(stdout, "More: %s/guides/removing-a-box#what-stays-elsewhere\n", docsURL)
 }

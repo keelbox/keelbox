@@ -2,11 +2,15 @@ package modules
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
 	"github.com/keelbox/keelbox/internal/watch"
@@ -116,5 +120,71 @@ func TestConversationsUnit(t *testing.T) {
 	}
 	if got := s.content(unitDir + "user@.service.d/50-keelbox-conversations.conf"); !strings.Contains(got, "[Unit]\nBefore="+ConversationsUnit+"\n") {
 		t.Errorf("user managers not ordered before the unit:\n%s", got)
+	}
+}
+
+func TestDoctorAfterALongStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		start := time.Now()
+		last := start.Add(-48 * time.Hour)
+		s.AddFile("/proc/stat", "btime "+strconv.FormatInt(start.Unix(), 10)+"\n", 0o444)
+		s.AddFile("/proc/sys/kernel/random/boot_id", "new\n", 0o444)
+		put := func(path string, value any) {
+			b, _ := json.Marshal(value)
+			s.AddFile(path, string(b), 0o644)
+		}
+		check := func(m engine.Module, level engine.Level, detail string) {
+			t.Helper()
+			for _, f := range m.Verify(t.Context(), e) {
+				if f.Check == "last-run" {
+					if f.Level != level || f.Detail != detail {
+						t.Errorf("%s at %s: %+v, want %s %q", m.Name(), time.Since(start), f, level, detail)
+					}
+					return
+				}
+			}
+			t.Fatalf("no %s/last-run", m.Name())
+		}
+		put(watch.StatePath, watch.State{})
+		check(Watch{}, engine.LevelWarn, "no watch run yet; it starts within two minutes of apply")
+		put(watch.StatePath, watch.State{Heartbeat: last, BootID: "old"})
+		put(doctorrun.LastPath, doctorrun.Last{Time: last})
+		time.Sleep(119 * time.Second)
+		check(Watch{}, engine.LevelWarn, "the last watch run was before this boot. The first run is due within two minutes of boot")
+		time.Sleep(time.Second)
+		check(Watch{}, engine.LevelFail, "last watch run 48h2m0s ago, over 10m0s: journalctl -u keelbox-watch.service")
+
+		put(watch.StatePath, watch.State{Heartbeat: start, BootID: "new"})
+		time.Sleep(8 * time.Minute)
+		check(Watch{}, engine.LevelOK, "10m0s ago")
+		time.Sleep(time.Second)
+		check(Watch{}, engine.LevelFail, "last watch run 10m1s ago, over 10m0s: journalctl -u keelbox-watch.service")
+		check(Doctor{}, engine.LevelOK, "the last scheduled run was before this boot. Waiting for the first scheduled run since boot")
+		time.Sleep(2*time.Minute - time.Second)
+		check(Doctor{}, engine.LevelWarn, "last scheduled run 48h12m0s ago: journalctl -u keelbox-doctor.service")
+	})
+}
+
+func TestWatchAfterContainerRestart(t *testing.T) {
+	s := newSim(t)
+	s.lxc = true
+	s.AddFile("/proc/stat", "btime 100\n", 0o444)
+	s.AddFile("/proc/sys/kernel/random/boot_id", "host\n", 0o444)
+	st := watch.State{Heartbeat: time.Now().Add(-time.Hour), BootID: "host"}
+	for _, tc := range []struct {
+		elapsed string
+		want    engine.Level
+	}{{"   119\n", engine.LevelWarn}, {"120", engine.LevelFail}, {"?", engine.LevelFail}} {
+		s.OK("ps -p 1 -o etimes=", tc.elapsed)
+		if f := lastWatchRun(t.Context(), s, st); f.Level != tc.want {
+			t.Errorf("PID 1 age %q: %+v", tc.elapsed, f)
+		}
+	}
+	s.lxc = false
+	s.AddFile("/proc/stat", "btime "+strconv.FormatInt(time.Now().Unix(), 10), 0o444)
+	if f := lastWatchRun(t.Context(), s, st); f.Level != engine.LevelFail {
+		t.Errorf("same boot despite a clock change: %+v", f)
 	}
 }

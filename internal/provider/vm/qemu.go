@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,9 +15,52 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 func qemu(arch string) string { return "/usr/bin/qemu-system-" + machine(arch) }
+
+func installVMTools(arch string) string {
+	ubuntu, fedora := "qemu-system-x86 ovmf", "qemu-system-x86 edk2-ovmf"
+	if arch == "arm64" {
+		ubuntu, fedora = "qemu-system-arm qemu-efi-aarch64", "qemu-system-aarch64 edk2-aarch64"
+	}
+	return ". On Ubuntu 26.04, run sudo apt install " + ubuntu + " qemu-utils passt openssh-client" +
+		". On Fedora 44, run sudo dnf install " + fedora + " qemu-img passt openssh-clients"
+}
+
+// --no-map-gw alone leaves direct destinations open. passt rejected
+// loopback in f15be719 and 0.0.0.0 for TCP in 3b59b974, then for UDP
+// in 1db4f773. The first tag with all three was 2024_12_11.09478d5.
+// Accept upstream tags and the package versions from Debian and Fedora.
+var passtVersion = regexp.MustCompile(`^passt (?:(?:0\.0~git)?(\d{8}|\d{4}_\d{2}_\d{2})\.|0\^(\d{8})\.g)[0-9a-f]{7,40}(?:[-+~][0-9a-zA-Z._+~-]+)?$`)
+
+func passtProblem(ctx context.Context, exe, arch string) string {
+	out, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
+	line, _, _ := strings.Cut(string(out), "\n")
+	var date string
+	if m := passtVersion.FindStringSubmatch(line); m != nil {
+		date = strings.ReplaceAll(cmp.Or(m[1], m[2]), "_", "")
+	}
+	const need = "keelbox needs a dated passt build from 2024-12-11 or later"
+	if _, parseErr := time.Parse("20060102", date); err != nil || parseErr != nil {
+		line = strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return -1
+			}
+			return r
+		}, line)
+		return fmt.Sprintf("passt --version printed %.120q. ", line) + need + installVMTools(arch)
+	}
+	if date < "20241211" {
+		return line + " is too old. " + need + installVMTools(arch)
+	}
+	out, err = exec.CommandContext(ctx, exe, "--help").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
+		return "update passt to a version with --fd and --no-map-gw" + installVMTools(arch)
+	}
+	return ""
+}
 
 func linuxProblem(ctx context.Context, arch string) string {
 	if os.Geteuid() == 0 {
@@ -30,13 +74,40 @@ func linuxProblem(ctx context.Context, arch string) string {
 		return "no usable /dev/kvm. Enable hardware virtualisation in the firmware or nested KVM on the outer host"
 	}
 	_ = dev.Close()
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if problem := linuxTools(ctx, arch); problem != "" {
+		return problem
+	}
+	if os.Getenv(LoginInstanceEnv) != "" {
+		// A lingering user manager can start before DHCP. Wait here,
+		// never by restarting a service the owner may have stopped.
+		ready, stop := context.WithTimeout(ctx, time.Minute)
+		defer stop()
+		if waitForNetwork(ready, resolver, defaultRoute, time.Second) {
+			return ""
+		}
+		return "passt needs an IPv4 default route and DNS. Connect to the network"
+	}
+	if resolver() == "" {
+		return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	}
+	return ""
+}
+
+// ProbeTimeout calls for a retry of the command, not a package change.
+const ProbeTimeout = "checking QEMU and passt took too long"
+
+func linuxTools(ctx context.Context, arch string) (problem string) {
+	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	defer func() {
+		if errors.Is(probe.Err(), context.DeadlineExceeded) {
+			problem = ProbeTimeout
+		}
+	}()
 	uname, err := exec.CommandContext(probe, "/usr/bin/uname", "-m").Output()
 	if err != nil || strings.TrimSpace(string(uname)) != machine(arch) {
 		return "use the native Linux build of keelbox on amd64 or arm64"
 	}
-	packages := "qemu-system-x86 ovmf"
 	firmware := []string{
 		"/usr/share/OVMF/OVMF_CODE_4M.fd",
 		"/usr/share/OVMF/OVMF_CODE.fd",
@@ -47,7 +118,6 @@ func linuxProblem(ctx context.Context, arch string) string {
 		"/usr/share/qemu/ovmf-x86_64.bin",
 	}
 	if arch == "arm64" {
-		packages = "qemu-system-arm qemu-efi-aarch64"
 		firmware = []string{
 			"/usr/share/AAVMF/AAVMF_CODE.fd",
 			"/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
@@ -55,7 +125,7 @@ func linuxProblem(ctx context.Context, arch string) string {
 			"/usr/share/qemu/aavmf-aarch64-code.bin",
 		}
 	}
-	install := ". On Ubuntu, run sudo apt install " + packages + " qemu-utils passt openssh-client"
+	install := installVMTools(arch)
 	for _, path := range []string{qemu(arch), "/usr/bin/qemu-img", "/usr/bin/passt", "/usr/bin/ssh", "/usr/bin/ssh-keygen", "/usr/bin/scp"} {
 		if _, err := exec.LookPath(path); err != nil {
 			return "missing " + path + install
@@ -67,27 +137,10 @@ func linuxProblem(ctx context.Context, arch string) string {
 	if !qemuHas(probe, qemu(arch), "-accel", "kvm") {
 		return "QEMU needs KVM support" + install
 	}
-	if !qemuHas(probe, qemu(arch), "-netdev", "socket") {
-		return "QEMU needs the socket network backend" + install
+	if !qemuHas(probe, qemu(arch), "-netdev", "stream") {
+		return "QEMU needs the stream network backend, of 7.2 or later" + install
 	}
-	out, err := exec.CommandContext(probe, "/usr/bin/passt", "--help").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
-		return "update passt to a version with --fd and --no-map-gw" + install
-	}
-	if os.Getenv(LoginInstanceEnv) != "" {
-		// A lingering user manager can start before DHCP. Wait here,
-		// never by restarting a service the owner may have stopped.
-		ready, stop := context.WithTimeout(ctx, time.Minute)
-		defer stop()
-		if waitForNetwork(ready, resolver, defaultRoute, time.Second) {
-			return ""
-		}
-		return "passt needs an IPv4 default route and DNS. Connect to the network and start the VM again"
-	} else if resolver() != "" {
-		return ""
-	}
-
-	return "passt needs IPv4 DNS. Set a non-loopback nameserver in /etc/resolv.conf or configure systemd-resolved with an IPv4 upstream"
+	return passtProblem(probe, "/usr/bin/passt", arch)
 }
 
 // Arm QEMU has no default machine. Select none for both feature
@@ -149,6 +202,10 @@ func resolver() string {
 
 const qemuHelper = "KEELBOX_VM_QEMU"
 
+// Lima runs QEMU in the instance directory and logs its stderr only
+// at debug level. Report launcher failures to Start in that directory.
+const qemuError = "keelbox-qemu.err"
+
 // Lima invokes the current executable in place of QEMU, including for
 // feature probes. Keep this environment private to the Lima child.
 func qemuEnv() ([]string, error) {
@@ -201,7 +258,7 @@ func qemuNetwork(args []string) (int, string, error) {
 // QEMUHelper runs only in the child Lima launched as QEMU. A connected
 // socket ties passt's lifetime to QEMU, including on an interrupted boot.
 // Exec keeps the PID and signal handling Lima expects.
-func QEMUHelper(args []string) (bool, error) {
+func QEMUHelper(args []string) (handled bool, err error) {
 	if runtime.GOOS != "linux" || os.Getenv(qemuHelper) != "1" {
 		return false, nil
 	}
@@ -211,6 +268,14 @@ func QEMUHelper(args []string) (bool, error) {
 	case "--version", "-M none -accel help", "-M none -netdev help", "-machine help", "-cpu help -machine q35", "-cpu help -machine virt":
 		return true, run()
 	}
+	defer func() {
+		if err != nil {
+			if f, openErr := os.OpenFile(qemuError, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); openErr == nil {
+				fmt.Fprintln(f, err)
+				_ = f.Close()
+			}
+		}
+	}()
 	i, port, err := qemuNetwork(args)
 	if err != nil {
 		return true, err
@@ -228,17 +293,39 @@ func QEMUHelper(args []string) (bool, error) {
 	defer network.Close()
 	syscall.CloseOnExec(pair[0])
 	syscall.CloseOnExec(pair[1])
-	cmd := exec.Command("/usr/bin/passt", "-f", "-e", "-1", "-F", "3",
-		"-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
-		"-D", dns, "-t", "127.0.0.1/"+port+":22", "-u", "none")
-	cmd.ExtraFiles = []*os.File{network}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if problem := passtProblem(ctx, "/usr/bin/passt", runtime.GOARCH); problem != "" {
+		return true, errors.New(problem)
+	}
+	if err := startPasst(ctx, "/usr/bin/passt", dns, port, network); err != nil {
 		return true, err
 	}
 	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, guest.Fd(), syscall.F_SETFD, 0); errno != 0 {
 		return true, errno
 	}
-	args[i] = "socket,id=net0,fd=" + strconv.Itoa(pair[0])
+	// Not -netdev socket: QEMU 10.2 watches that one through io_uring, whose
+	// late wakeups make it read an empty socket and abort the VM. Fixed
+	// upstream in 2f19344d0343, after 10.2.1. stream polls for itself.
+	args[i] = "stream,id=net0,server=off,addr.type=fd,addr.str=" + strconv.Itoa(pair[0])
 	return true, run()
+}
+
+// In daemon mode passt's parent exits successfully only after setting up
+// the listeners and forking. Dialling the port could find someone else's
+// listener instead. The child still exits when QEMU closes the socket.
+func startPasst(ctx context.Context, exe, dns, port string, network *os.File) error {
+	cmd := exec.CommandContext(ctx, exe, "-1", "-F", "3",
+		"-4", "--no-map-gw", "-a", "192.168.105.15", "-n", "24", "-g", linuxGateway,
+		"-D", dns, "--search", "none", "-t", "127.0.0.1/"+port+":22", "-u", "none")
+	cmd.ExtraFiles = []*os.File{network}
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("starting passt: %w", ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("starting passt: %w%s", err, lastMessage(string(out)))
+	}
+	return nil
 }

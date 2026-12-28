@@ -13,6 +13,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	snap "github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/watch"
 )
 
 // Primer writes one AGENTS.md describing the box and links it into every
@@ -40,17 +41,21 @@ at a time (stop a dev server before a browser test), and tell the human if
 memory runs out.{{end}}
 {{- end}}
 {{- if .MemoryMax}}
-Everything you run shares {{.MemoryMax}} of memory: sub-agents, test runners,
-builds, dev servers and containers alike. At {{.MemoryMax}} the kernel stops the
-largest one; the rest keep running.{{if .MemoryHigh}} Past {{.MemoryHigh}} all of them slow
-down first.{{end}}
-Run heavy jobs a few at a time, and look before you start more:
-` + "`keelbox status`" + ` shows what you use.
+The box config sets a shared ceiling of {{.MemoryMax}}.
+It covers sub-agents, test runners, builds, dev servers and containers alike.
+{{- if .AboveRAM}}
+The box can run out of memory before you reach that ceiling.
 {{- else}}
-Nothing holds your processes back short of all the memory. When it runs out
-the whole box stalls, SSH included, and the kernel stops the largest process.
-Run heavy jobs a few at a time.
+At the ceiling the kernel stops the largest process and the rest keep running.
+{{- if .MemoryHigh}}
+Your services are set to slow down from {{.MemoryHigh}}.{{end}}
 {{- end}}
+{{- else}}
+The box config sets no memory ceiling. If the box runs out of memory,
+the whole box stalls, SSH included, and the kernel stops the largest process.
+{{- end}}
+Limit concurrent heavy jobs. The box can change size mid-session.
+Check ` + "`keelbox status`" + ` for current usage and the ceiling.
 
 ## Rules
 - **Bind every service to 127.0.0.1**, never 0.0.0.0. In Compose:
@@ -252,34 +257,46 @@ had to work around a problem, say how in the report.
 
 // RenderPrimer renders AGENTS.md for a config.
 func RenderPrimer(e *engine.Env) string {
+	return renderPrimer(e, snap.ReadHost(context.Background(), e.X))
+}
+
+func renderPrimer(e *engine.Env, h *snap.Host) string {
 	c := e.Cfg
 	var size, small string
-	if h := snap.ReadHost(context.Background(), e.X); h != nil && h.CPUs > 0 && h.Memory > 0 {
-		size = fmt.Sprintf("%d CPU(s) and %s memory", h.CPUs, agentlimits.Size(h.Memory))
-		if why := SmallHost(h.CPUs, h.Memory); why != "" {
-			small = strings.SplitN(why, ", ", 2)[1]
+	var ram int64
+	if h != nil {
+		st, _ := watch.ReadState(e.X)
+		ram = st.LimitRAM(h.Memory)
+		if h.CPUs > 0 && ram > 0 {
+			size = fmt.Sprintf("%d CPU(s) and %s memory", h.CPUs, agentlimits.Size(ram))
+			if why := SmallHost(h.CPUs, ram); why != "" {
+				small = strings.SplitN(why, ", ", 2)[1]
+			}
 		}
 	}
-	// The ceiling in the units the agent sees in free and top; a share of
-	// RAM that could not be read stays a share.
 	var memMax, memHigh string
-	if l, on := limitsMemory(c); on {
-		switch ram := readMemInfo(e).RAM; {
-		case l.MemoryBytes > 0:
-			memMax, memHigh = agentlimits.Size(l.MemoryBytes), agentlimits.Size(l.MemoryHighBytes())
-		case ram > 0:
-			memMax, memHigh = agentlimits.Size(ram/100*int64(l.MemoryPercent)), agentlimits.Size(ram/100*int64(l.MemoryHighPercent()))
-		default:
-			memMax, memHigh = fmt.Sprintf("%d%%", l.MemoryPercent), fmt.Sprintf("%d%%", l.MemoryHighPercent())
+	l, on := limitsMemory(c)
+	if on {
+		if l.MemoryBytes > 0 {
+			memMax = agentlimits.Size(l.MemoryBytes) + " of memory"
+		} else {
+			memMax = fmt.Sprintf("%d%% of the box's memory", l.MemoryPercent)
+			if ram > 0 {
+				memMax += " (" + agentlimits.Size(l.MemoryMax(ram)) + " when this was written)"
+			}
 		}
-		if !l.SlowDown {
-			memHigh = ""
+		if l.SlowDown {
+			if n := highBytes(l, ram); n >= 0 {
+				memHigh = agentlimits.Size(n)
+			} else {
+				memHigh = fmt.Sprintf("%d%%", l.MemoryHighPercent())
+			}
 		}
 	}
 	var b bytes.Buffer
 	_ = primerTmpl.Execute(&b, map[string]any{
 		"LocalVM":   inVM(e.X),
-		"MemoryMax": memMax, "MemoryHigh": memHigh,
+		"MemoryMax": memMax, "MemoryHigh": memHigh, "AboveRAM": ram > 0 && l.MemoryBytes >= ram,
 		"Box": c.Box, "OS": e.Facts.OSVersion, "Agent": c.Users.Agent.Name, "Sudo": c.AgentSudo(), "Permissions": c.AgentPermissions(),
 		"Tailscale": c.Tailscale(), "Allow": config.AllowSummary(c.Host.Firewall.Allow), "Node": c.Node(), "NodeVersion": e.M.Node, "PnpmVersion": e.M.Pnpm,
 		"Docker": c.Docker(), "Tmux": c.Tmux(), "Recovery": c.TmuxRecovery(),
@@ -292,11 +309,15 @@ func RenderPrimer(e *engine.Env) string {
 	return b.String()
 }
 
+func primerStep(content string) engine.Step {
+	return engine.FileStep("primer", engine.File{Path: PrimerPath, Content: []byte(content), Mode: 0o644})
+}
+
 func (p Primer) Steps(e *engine.Env) []engine.Step {
 	u := e.AgentUser()
 	return []engine.Step{
 		engine.DirStep("primer-dir", "/etc/keelbox", 0o755, "root", "root"),
-		engine.FileStep("primer", engine.File{Path: PrimerPath, Content: []byte(RenderPrimer(e)), Mode: 0o644}),
+		primerStep(RenderPrimer(e)),
 		engine.DirStep("claude-dir", u.Home+"/.claude", 0, u.Name, u.Name),
 		engine.LineStep("claude-import", u.Home+"/.claude/CLAUDE.md", "@"+PrimerPath, 0o644, u.Name),
 		engine.DirStep("codex-dir", u.Home+"/.codex", 0, u.Name, u.Name),

@@ -116,6 +116,8 @@ After each cut the binary's checksum must match. `KEELBOX_E2E_DURABLE_ROUNDS=N` 
 
 `work_test.go` (`TestWorkOnBox`) runs on its own LXD VM with no agent CLIs and `users.agent.git` set ([ADR 0064](../adr/0064-work-on-the-box.md)): the agent's `user.name`, `user.email` and `init.defaultBranch` after apply, an alias and a default branch of the agent's own kept through the next apply and a changed email put back; then the agent makes a project in each state (not a repository, no remote, commits not pushed, uncommitted changes, clean and pushed), one whose name holds an escape sequence and a symlink to `/etc`. `keelbox status` from the laptop and as the agent, doctor's `projects` warning and `status --json` (what `keelbox destroy` reads) must agree, with no escape sequence and no symlink in any of them and nothing root-owned left in the projects; doctor is ok once everything is pushed; and with the key removed nothing is written and doctor warns that commits will fail. The destroy question itself is tested against the fake Hetzner API in `internal/cli`. Run it with `KEELBOX_E2E_TARGET=lxd KEELBOX_E2E_VM_PREFIX=kb-name- go test -tags e2e -run 'TestWorkOnBox$' -v ./test/e2e/` (about 3 minutes).
 
+`TestLocalDoctorSignIns` runs `doctor` through sudo in a fresh LXD VM with a stand-in for Codex. It checks that a busy registry stays untouched and that a later refresh leaves the record owned by the invoking user with mode 0600.
+
 ### keelbox up
 
 `up_test.go` (`TestUp`) runs `keelbox up` as an agent or CI would, with no terminal and every answer a flag, with its own `HOME`, so the registry, `known_hosts` and the file credential store start empty. On LXD:
@@ -299,7 +301,7 @@ Everything the provider does is also tested without Google Cloud: `internal/prov
 
 `TestLinuxVM` runs the local VM lifecycle below on native Linux with the [VM prerequisites](../guides/mac-vm.md#what-you-need), `expect` and `ss`. Run as a regular user. Allow room for two guests. The test uses a fresh home under the temporary directory. Keep its path short for Unix sockets. `KEELBOX_E2E_DOWNLOADS` works as on macOS. To run a compiled test on a disposable Linux host without Go, set `KEELBOX_E2E_BINARY` to the absolute path of the matching static Linux binary.
 
-The Linux run checks KVM and the socket network in QEMU's arguments, the SSH listener's bind address, and that `forget` followed by `up` preserves the VM and its files. It skips the launchd checks and leaves the user's systemd manager alone.
+The Linux run checks KVM and the stream network in QEMU's arguments, the SSH listener's bind address, and that `forget` followed by `up` preserves the VM and its files. It skips the launchd checks and leaves the user's systemd manager alone.
 
 Test Linux login on a disposable host with a systemd user session. Set `autostart: login`, run `keelbox start BOX` and `keelbox stop BOX`, then start the installed service with `systemctl --user`. Stop the service with a slow shutdown job in the guest. Start the box again and check the job finished. Starting the service while the box already runs outside it should leave the box running.
 
