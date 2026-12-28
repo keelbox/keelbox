@@ -56,9 +56,27 @@ func TestVMIdleNeedsMatchingBootMark(t *testing.T) {
 	}
 }
 
+const (
+	idlePS    = "ps -eo pid=,ppid=,uid=,ruid=,cgroup:48=,comm="
+	paneShell = "4 3 1001 1001 0::/user.slice/user-1001.slice/user@1001.service bash"
+	idleProcs = `1 0 0 0 0::/init.scope systemd
+2 0 0 0 - kthreadd
+11 2 0 0 - kworker/0:0
+12 1 0 0 0::/user.slice/user-1001.slice/user@1001.service (sd-pam)
+3 1 1001 1001 0::/user.slice/user-1001.slice/user@1001.service tmux: server
+5 1 1001 1001 0::/user.slice/user-1001.slice/user@1001.service rootlesskit
+6 5 1001 1001 0::/user.slice/user-1001.slice/user@1001.service exe
+7 5 1001 1001 0::/user.slice/user-1001.slice/user@1001.service slirp4netns
+8 6 1001 1001 0::/user.slice/user-1001.slice/user@1001.service dockerd
+9 8 1001 1001 0::/user.slice/user-1001.slice/user@1001.service containerd
+10 1 0 0 0::/system.slice/other.service worker
+` + paneShell
+)
+
 func idleBox(t *testing.T, extra string) *box {
 	t.Helper()
 	b := newBox(t, extra)
+	b.AddUser(b.e.Cfg.Users.Admin.Name, 1000)
 	b.AddFile(vmMark, "012345abcdef", 0644)
 	b.AddFile(idlePath, "012345abcdef 2 1", 0600)
 	b.AddFile("/proc/sys/kernel/random/boot_id", "boot", 0444)
@@ -74,7 +92,8 @@ func idleBox(t *testing.T, extra string) *box {
 	b.OK("(as agent) tmux list-clients", "")
 	b.OK("(as agent) tmux list-windows", "")
 	b.OK("(as agent) find ", "")
-	b.OK("ps -u", "1 systemd\n2 (sd-pam)\n3 tmux: server\n4 bash\n5 dockerd\n")
+	b.OK(idlePS, idleProcs)
+	b.OK("readlink /proc/6/exe", "/usr/bin/rootlesskit")
 	return b
 }
 
@@ -87,20 +106,15 @@ func TestVMIdleChecks(t *testing.T) {
 	if !quiet() {
 		t.Fatal("an empty detached shell should allow shutdown")
 	}
-	b.OK("ps -u", "4 bash\n7 exe")
-	b.OK("readlink /proc/7/exe", "/usr/bin/rootlesskit")
-	if !quiet() {
-		t.Fatal("RootlessKit re-exec should not prevent shutdown")
-	}
-	b.OK("readlink /proc/7/exe", "/home/agent/exe")
+	b.OK("readlink /proc/6/exe", "/home/agent/exe")
 	if quiet() {
 		t.Fatal("wrong executable")
 	}
-	b.Fail("readlink /proc/7/exe")
+	b.Fail("readlink /proc/6/exe")
 	if quiet() {
 		t.Fatal("unverified executable")
 	}
-	b.OK("ps -u", "4 bash")
+	b.OK(idlePS, paneShell)
 	b.OK("(as agent) tmux list-panes", "4 "+strconv.FormatInt(night.Add(-time.Minute).Unix(), 10))
 	if quiet() {
 		t.Fatal("recent output")
@@ -114,15 +128,15 @@ func TestVMIdleChecks(t *testing.T) {
 		t.Fatal("busy CPU")
 	}
 	usage.CPUPercent = 0
-	b.OK("ps -u", "4 bash\n5 codex\n")
+	b.OK(idlePS, paneShell+"\n5 4 1001 1001 0::/ codex")
 	if quiet() {
 		t.Fatal("agent waiting for a reply")
 	}
-	b.OK("ps -u", "4 bash\n6 bash")
+	b.OK(idlePS, paneShell+"\n6 1 1001 1001 0::/ bash")
 	if quiet() {
 		t.Fatal("background shell")
 	}
-	b.OK("ps -u", "4 bash")
+	b.OK(idlePS, paneShell)
 	b.OK("(as agent) docker --host", "a12345")
 	if quiet() {
 		t.Fatal("container is running")
@@ -147,9 +161,40 @@ func TestVMIdleChecks(t *testing.T) {
 	}
 }
 
+func TestVMIdleProcessOwnership(t *testing.T) {
+	b := idleBox(t, "")
+	check := func(want string) {
+		t.Helper()
+		got := vmProcessActivity(t.Context(), b.e, map[string]bool{"4": true})
+		if !strings.Contains(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	for _, tc := range []struct{ row, want string }{
+		{"11 4 0 0 0::/ sudo", "sudo (PID 11)"},
+		{"12 4 2000 2000 0::/system.slice/job.service worker", "worker (PID 12)"},
+		{"13 4 1001 1001 0::/ gpg-agent", "gpg-agent (PID 13)"},
+		{"14 1 0 1001 0::/ setuid", "setuid (PID 14)"},
+		{"15 1 0 0 0::/user.slice/user-1000.slice/session-3.scope job", "job (PID 15)"},
+		{"16 1 0 0 0::/user.slice/user-1001.slice/user@1001.service job", "job (PID 16)"},
+		{"17 1 1000 0 0::/ worker", "worker (PID 17)"},
+		{"18 1 1000", "unknown process"},
+		{"19 ? 0 0 0::/ worker", "unknown process"},
+	} {
+		b.OK(idlePS, tc.row+"\n"+paneShell)
+		check(tc.want)
+	}
+	b.OK(idlePS, "3 1 1001 1001 0::/ tmux: server")
+	check("shell unavailable")
+	b.OK(idlePS, "4 3 1001 1001 - bash")
+	check("groups unavailable")
+	b.Fail(idlePS)
+	check("process list unavailable")
+}
+
 func TestIdleChecksExistingDockerWhenUnmanaged(t *testing.T) {
 	b := idleBox(t, "runtime: {docker: false}\n")
-	b.OK("ps -u", "4 bash")
+	b.OK(idlePS, paneShell)
 	check := func(want string) {
 		t.Helper()
 		got := vmActivity(t.Context(), b.e, Observed{TmuxUp: true}, &snapshot.AgentUsage{CPUs: 2}, night.Add(-2*time.Minute), night)
@@ -204,8 +249,6 @@ const idleOff = "systemd-run --quiet --no-block --property=After=keelbox-watch.s
 
 func TestWatchOnlyPowersOffAfterQuietSamples(t *testing.T) {
 	b := idleBox(t, "")
-	b.OK("ps -u", "1 systemd\n2 (sd-pam)\n3 tmux: server\n4 bash\n5 dockerd\n6 exe\n")
-	b.OK("readlink /proc/6/exe", "/usr/bin/rootlesskit")
 	b.OK(idleOff, "")
 	// A container seen only by the final check must reset the interval
 	// just as one seen on the first check does.
@@ -282,11 +325,11 @@ func TestVMIdleActivity(t *testing.T) {
 	obs.RC.Active = "inactive"
 	const state = "systemctl show -p ActiveState --value "
 	b.OK(state+backup.Unit, "failed")
-	b.OK("ps -u", "4 bash\n5 gpg-agent")
+	b.OK(idlePS, paneShell+"\n5 1 1001 1001 0::/ gpg-agent")
 	check("")
-	b.OK("ps -u", "4 bash\n5 python3")
+	b.OK(idlePS, paneShell+"\n5 1 1001 1001 0::/ python3")
 	check("python3")
-	b.OK("ps -u", "4 bash")
+	b.OK(idlePS, paneShell)
 	for _, unit := range []string{"keelbox-install.service", "apt-daily.service", "apt-daily-upgrade.service", backup.Unit} {
 		b.OK(state+unit, "activating")
 		check(unit)
@@ -305,7 +348,11 @@ func TestVMIdleActivity(t *testing.T) {
 	check("login")
 	b.OK("journalctl ", "")
 	b.AddFile("/home/agent/.codex/sessions/chat.jsonl", "", 0644)
-	b.Fail("(as agent) find ")
+	b.Fail("(as agent) find /home/agent/.codex/sessions")
+	check("unavailable")
+	b.OK("(as agent) find /home/agent/.codex/sessions", "")
+	b.AddFile("/home/agent/.claude/sessions/4242.json", "", 0644)
+	b.Fail("(as agent) find /home/agent/.claude/sessions")
 	check("unavailable")
 }
 

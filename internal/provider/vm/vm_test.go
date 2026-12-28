@@ -917,6 +917,20 @@ func TestLimaRetryAfterENOEXEC(t *testing.T) {
 	}
 }
 
+func TestLimaHasItsOwnSession(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	path := filepath.Join(t.TempDir(), "limactl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncut -d' ' -f1,6 /proc/$$/stat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := vm.Exec{}.Run(t.Context(), path, t.TempDir(), "list")
+	if f := strings.Fields(string(out)); err != nil || len(f) != 2 || f[0] != f[1] {
+		t.Errorf("process and session %q: %v", out, err)
+	}
+}
+
 func TestLinuxLimaMissingInterpreter(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux executable loader")

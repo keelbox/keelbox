@@ -17,3 +17,9 @@ Idle shutdown is a separate opt-in per VM. Only the pinned admin connection sets
 ## Consequences
 
 A stopped login VM reserves memory because macOS can start it outside keelbox. An unrecognised process may hold a box open. The idle check cannot prove work has finished. Disable it for unattended work. Shutdown ends the VM's processes and releases its reservation unless it starts at login.
+
+## Clarification, 2026-12-28
+
+A login start or a reboot can interrupt SSH just like an idle shutdown. Unless keelbox requested shutdown, wait up to five minutes for SSH to return or for Lima to confirm shutdown. After that, `start` still accepts a listening port without a greeting. Without a budget, attach can wait for a reboot but leaves a stopped VM off. Listing the pool takes no lock and can show a pending start.
+
+The idle check looks at real and effective user IDs and both accounts' systemd slices, including jobs that switched to root. A detached pane shell is quiet only without children. Known session and rootless Docker helpers can remain. A failed conversation search resets the idle interval. Update reboots still use any evidence the search returned and ignore search errors, so an unreadable directory cannot block patching indefinitely.

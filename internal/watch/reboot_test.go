@@ -10,6 +10,7 @@ import (
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // rebootBox is a box an update wants rebooted, with one SSH login that
@@ -20,9 +21,6 @@ func rebootBox(t *testing.T, extra string) *box {
 	b.OK("loginctl list-sessions", "  7 1000 sam - pts/0 active no -\n")
 	b.OK("loginctl show-session 7", "Name=sam\nClass=user\nType=tty\nState=active\nIdleHint=yes\n")
 	b.OK("(as agent) tmux list-windows", "")
-	b.AddFile("/home/agent/.claude/projects/app/1.jsonl", "", 0644)
-	b.AddFile("/home/agent/.codex/sessions/1.jsonl", "", 0644)
-	b.AddFile("/home/agent/.claude/sessions/4242.json", "", 0644)
 	b.OK("(as agent) find ", "")
 	return b
 }
@@ -118,17 +116,14 @@ func TestRebootWaitsForQuiet(t *testing.T) {
 		"conversation": {setup: func(b *box) {
 			b.OK("(as agent) find /home/agent/.claude/projects /home/agent/.codex/sessions -type f -mmin -5", "/home/agent/.claude/projects/app/1.jsonl\n")
 		}, want: "agent conversation was written"},
-		"find failed": {setup: func(b *box) {
-			b.Fail("(as agent) find ")
-		}, want: "unavailable"},
-		"session search failed": {setup: func(b *box) {
-			b.Fail("(as agent) find /home/agent/.claude/sessions")
-		}, want: "unavailable"},
+		"partial search": {setup: func(b *box) {
+			b.On("(as agent) find /home/agent/.claude/projects", system.Result{ExitCode: 1, Stdout: "/home/agent/.codex/sessions/app.jsonl\n"})
+		}, want: "agent conversation was written"},
 		"cpu": {cpu: 40, want: "used 40% of the CPUs"},
 		"claude at work": {setup: func(b *box) {
 			// Started by Remote Control: the process is not called claude.
 			b.OK("ps -u agent", "  4242  4100 /home/agent/.local/share/claude/versions/2.1.329 --session-id x\n")
-			b.OK("(as agent) find /home/agent/.claude/sessions -maxdepth 1 -type f -name *.json -exec", "/home/agent/.claude/sessions/4242.json\n")
+			b.OK("(as agent) find /home/agent/.claude/sessions -maxdepth 1 -type f -name *.json -exec grep -lE", "/home/agent/.claude/sessions/4242.json\n")
 		}, want: "a Claude Code conversation is at work"},
 	}
 	for name, c := range cases {
@@ -146,6 +141,24 @@ func TestRebootWaitsForQuiet(t *testing.T) {
 				t.Errorf("state %+v, want busy %q", st.Reboot, c.want)
 			}
 		})
+	}
+}
+
+func TestRebootIgnoresFailedSearches(t *testing.T) {
+	b := rebootBox(t, "")
+	b.Fail("(as agent) find ")
+	now := night.Add(QuietFor)
+	st := State{Reboot: &RebootState{QuietSince: &night}}
+	if why := rebootDue(t.Context(), b.e, &st, needed(), 0, now.Add(-2*time.Minute), now, time.UTC); why == "" {
+		t.Fatalf("failed search blocked nightly reboot: %+v", st.Reboot)
+	}
+	if why := Busy(t.Context(), b.e, 40, now); !strings.Contains(why, "used 40%") {
+		t.Errorf("missed CPU after failed searches: %q", why)
+	}
+	b.OK("ps -u agent", "4242 4100 claude")
+	b.On("(as agent) find /home/agent/.claude/sessions", system.Result{ExitCode: 1, Stdout: "/home/agent/.claude/sessions/4242.json\n"})
+	if why := Busy(t.Context(), b.e, 0, now); !strings.Contains(why, "at work") {
+		t.Errorf("missed busy session in partial results: %q", why)
 	}
 }
 

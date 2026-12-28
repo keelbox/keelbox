@@ -115,6 +115,48 @@ func TestPoolArguments(t *testing.T) {
 	for _, args := range [][]string{{"idle", "blue", "0"}, {"idle", "blue", "1"}, {"idle", "blue", "1441"}, {"awake", "../blue"}, {"awake", "blue", "2"}, {"idle", "blue", "2;true"}} {
 		wantRun(t, 2, "use keelbox pool idle", append([]string{"pool"}, args...)...)
 	}
+	for _, args := range [][]string{{"idle", "blue"}, {"idle", "blue", "5"}, {"awake", "blue"}} {
+		wantRun(t, 2, "blue is not registered. List boxes with keelbox ls", append([]string{"pool"}, args...)...)
+	}
+}
+
+func TestPoolUnregisteredReservation(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	vmBox(t, "blue")
+	if err := os.Rename(boxConfigPath("blue"), "outside.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, "", "create", "outside.yaml")
+	wantRun(t, 1, "run keelbox stop with the config file of blue", "pool", "4")
+	if got := freeReservation("blue", true); !strings.Contains(got, "config file of blue") || !strings.Contains(got, "keelbox start and keelbox stop") {
+		t.Error(got)
+	}
+	if err := os.Rename("outside.yaml", vmConfig("blue")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "keelbox stop "+shellWords([]string{vmConfig("blue")}), "pool", "4")
+}
+
+func TestPoolListsDuringStart(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "pool", "8")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	r, _ := vmOf(cfg)
+	lima.Hook = func(cmd string) {
+		if cmd == "start" {
+			// Lima can already say Running before start finishes.
+			lima.Instances[r.Instance()].Status = "Running"
+			var out bytes.Buffer
+			if err := showPool(t.Context(), nil, &out); err != nil || !strings.Contains(out.String(), "blue  starting") || !strings.Contains(out.String(), "8 of 8") {
+				t.Fatalf("listing during start: %v, %s", err, out.String())
+			}
+		}
+	}
+	wantRun(t, 0, "", "start", "blue")
 }
 
 func TestPoolAttachReassignsOccupiedPort(t *testing.T) {
@@ -378,30 +420,98 @@ func TestTwoStartsRaceForBudget(t *testing.T) {
 }
 
 func TestPoolWakeDuringIdleShutdown(t *testing.T) {
+	for _, budget := range []string{"off", "8"} {
+		t.Run(budget+"/start/no-greeting", func(t *testing.T) {
+			testPoolWait(t, budget, "start", "no-greeting")
+		})
+		for _, cmd := range []string{"start", "up", "attach"} {
+			for _, guest := range []string{"booting", "stopping", "hung"} {
+				t.Run(budget+"/"+cmd+"/"+guest, func(t *testing.T) {
+					testPoolWait(t, budget, cmd, guest)
+				})
+			}
+		}
+	}
+}
+
+func testPoolWait(t *testing.T, budget, cmd, guest string) {
 	isolate(t)
 	lima, _ := onMac(t)
 	cfg := vmBox(t, "blue")
-	wantRun(t, 0, "", "pool", "8")
+	if cmd == "attach" {
+		stubSSH(t).write("sessions-end", "0", 0600)
+	}
+	wantRun(t, 0, "", "pool", budget)
 	wantRun(t, 0, "", "create", "blue")
 	r, _ := vmOf(cfg)
-	for _, cmd := range []string{"attach", "start"} {
-		lima.PowerOff(r.Instance())
-		lima.Instances[r.Instance()].Status = "Running" // SSH has gone first
-		lima.Calls = nil
-		timer := time.AfterFunc(100*time.Millisecond, func() { lima.PowerOff(r.Instance()) })
-		var out bytes.Buffer
-		if cmd == "attach" {
-			if err := wakeForAttach(t.Context(), cfg, options{}, &out, &out); err != nil {
-				t.Error(err)
-			}
-		} else {
-			vmCommand(t.Context(), cmd, cfg, options{}, nil, &out, &out)
-		}
-		timer.Stop()
-		if !strings.Contains(out.String(), "shut down") || !r.Listening(t.Context()) || len(lima.Calls) != 1 || !strings.HasPrefix(lima.Calls[0], "start ") {
-			t.Fatalf("%s: %s, Lima: %v", cmd, out.String(), lima.Calls)
+	if err := lima.SetSSH(r.Instance(), false); err != nil {
+		t.Fatal(err)
+	}
+	if guest == "no-greeting" {
+		// Start the listener outside synctest so its blocking Accept
+		// does not keep the virtual clock from advancing.
+		lima.Instances[r.Instance()].NoGreeting = true
+		if err := lima.SetSSH(r.Instance(), true); err != nil {
+			t.Fatal(err)
 		}
 	}
+	lima.Calls = nil
+	synctest.Test(t, func(t *testing.T) {
+		defer lima.PowerOff(r.Instance())
+		begin := time.Now()
+		switch guest {
+		case "booting":
+			// Bring up SSH during a poll. The new listener blocks in
+			// Accept, so virtual time cannot advance to another poll.
+			lima.Hook = func(command string) {
+				if command == "list" && time.Since(begin) >= 90*time.Second {
+					lima.Hook = nil
+					if err := lima.SetSSH(r.Instance(), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		case "stopping":
+			time.AfterFunc(4*time.Minute, func() { lima.PowerOff(r.Instance()) })
+		}
+		var out bytes.Buffer
+		var code int
+		switch cmd {
+		case "start":
+			code, _ = vmCommand(t.Context(), cmd, cfg, options{}, nil, &out, &out)
+		case "up":
+			code = (realRunner{}).vmReady(t.Context(), cfg, options{}, false, &out, &out)
+		case "attach":
+			code = cmdAttach(t.Context(), cfg, options{}, &out, &out)
+		}
+		elapsed := time.Since(begin)
+		if !strings.Contains(out.String(), "waiting for SSH, or for the VM to shut down (up to five minutes)") {
+			t.Errorf("no wait notice: %s", out.String())
+		}
+		wake := guest == "stopping" && (cmd != "attach" || budget != "off")
+		started := len(lima.Calls) == 1 && strings.HasPrefix(lima.Calls[0], "start ")
+		if started != wake || !wake && len(lima.Calls) != 0 {
+			t.Errorf("Lima: %v, want start %v", lima.Calls, wake)
+		}
+		switch {
+		case guest == "no-greeting":
+			if code != 0 || !r.Listening(t.Context()) {
+				t.Errorf("start rejected a listening port: %s", out.String())
+			}
+		case guest == "hung":
+			if code != 1 || elapsed != 5*time.Minute || !strings.HasSuffix(strings.TrimSpace(out.String()), "keelbox stop blue, then keelbox start blue") {
+				t.Errorf("hung for %s, exit %d: %s", elapsed, code, out.String())
+			}
+		case guest == "stopping" && !wake:
+			if code != 1 || !strings.Contains(out.String(), "blue is stopped") {
+				t.Errorf("attach without a budget: %s", out.String())
+			}
+		default:
+			if code != 0 || elapsed >= 5*time.Minute || !r.Listening(t.Context()) {
+				t.Errorf("after %s, exit %d: %s", elapsed, code, out.String())
+			}
+		}
+	})
 }
 
 func TestPoolOnlyNeedsReservedSizes(t *testing.T) {

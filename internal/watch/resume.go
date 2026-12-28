@@ -121,16 +121,16 @@ func readClaudeSession(e *engine.Env, pid int) (claudeSession, bool) {
 // claudeAtWork says whether a Claude Code process says it is busy: in a
 // terminal, or started by Remote Control or another program. A note whose
 // process has ended does not count.
-func claudeAtWork(ctx context.Context, e *engine.Env) string {
-	// A grep with no matches exits 1. Only a read error should fail find.
-	const busy = `grep -lE '"status": ?"busy"' "$@" || test "$?" = 1`
-	out, err := findAgentFiles(ctx, e, []string{".claude/sessions"}, "-maxdepth", "1", "-type", "f", "-name", "*.json",
-		"-exec", "sh", "-c", busy, "grep", "{}", "+")
-	if err != nil {
-		return "Claude Code session status unavailable"
+func claudeAtWork(ctx context.Context, e *engine.Env, strict bool) (string, error) {
+	grep := []string{"grep", "-lE", `"status": ?"busy"`, "{}", "+"}
+	if strict {
+		// A grep with no matches exits 1. Only a read error should fail find.
+		grep = []string{"sh", "-c", `grep -lE '"status": ?"busy"' "$@" || test "$?" = 1`, "grep", "{}", "+"}
 	}
+	args := []string{"-maxdepth", "1", "-type", "f", "-name", "*.json", "-exec"}
+	out, err := findAgentFiles(ctx, e, strict, []string{".claude/sessions"}, append(args, grep...)...)
 	if out == "" {
-		return ""
+		return "", err
 	}
 	running := map[string]bool{}
 	for _, p := range agentProcs(ctx, e) {
@@ -138,10 +138,10 @@ func claudeAtWork(ctx context.Context, e *engine.Env) string {
 	}
 	for _, f := range strings.Fields(out) {
 		if running[strings.TrimSuffix(path.Base(f), ".json")] {
-			return "a Claude Code conversation is at work"
+			return "a Claude Code conversation is at work", err
 		}
 	}
-	return ""
+	return "", err
 }
 
 // Flags kept when a conversation is resumed: those that say how the agent

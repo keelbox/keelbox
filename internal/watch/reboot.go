@@ -96,7 +96,9 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 			}
 		}
 	}
-	if why := agentActivity(ctx, e, cpu, now); why != "" {
+	// A failed search is not evidence of work. An unreadable directory
+	// must not defer update reboots indefinitely.
+	if why, _ := agentActivity(ctx, e, cpu, false); why != "" {
 		return why
 	}
 	if e.Cfg.BackupEnabled() {
@@ -107,20 +109,26 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 	return ""
 }
 
-// Either CLI may never have run. Skip missing directories, but propagate
-// errors from looking for conversations in an existing one.
-func findAgentFiles(ctx context.Context, e *engine.Env, paths []string, args ...string) (string, error) {
+// Idle shutdown needs to distinguish a CLI that has never run from a
+// search that failed. For update reboots search all paths as before.
+func findAgentFiles(ctx context.Context, e *engine.Env, strict bool, paths []string, args ...string) (string, error) {
 	agent := e.AgentUser()
+	if agent.Home == "" {
+		return "", errors.New("agent home unavailable")
+	}
 	var dirs []string
 	for _, path := range paths {
 		dir := agent.Home + "/" + path
-		info, err := e.FS(agent.Name).Stat(dir)
-		if err != nil {
-			return "", err
+		if strict {
+			info, err := e.FS(agent.Name).Stat(dir)
+			if err != nil {
+				return "", err
+			}
+			if !info.Exists {
+				continue
+			}
 		}
-		if info.Exists {
-			dirs = append(dirs, dir)
-		}
+		dirs = append(dirs, dir)
 	}
 	if len(dirs) == 0 {
 		return "", nil
@@ -128,22 +136,17 @@ func findAgentFiles(ctx context.Context, e *engine.Env, paths []string, args ...
 	return bounded(ctx, e.X, system.As(agent.Name, "find", append(dirs, args...)...))
 }
 
-func agentActivity(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string {
-	out, err := findAgentFiles(ctx, e, []string{".claude/projects", ".codex/sessions"},
+func agentActivity(ctx context.Context, e *engine.Env, cpu float64, strict bool) (string, error) {
+	out, err := findAgentFiles(ctx, e, strict, []string{".claude/projects", ".codex/sessions"},
 		"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit")
-	if err != nil {
-		return "agent conversation history unavailable"
-	}
 	if out != "" {
-		return "an agent conversation was written in the last " + minutes(recently)
+		return "an agent conversation was written in the last " + minutes(recently), err
 	}
-	if why := claudeAtWork(ctx, e); why != "" {
-		return why
+	why, sessionErr := claudeAtWork(ctx, e, strict)
+	if why == "" && cpu > busyCPU {
+		why = fmt.Sprintf("the agent's processes used %.0f%% of the CPUs", cpu)
 	}
-	if cpu > busyCPU {
-		return fmt.Sprintf("the agent's processes used %.0f%% of the CPUs", cpu)
-	}
-	return ""
+	return why, errors.Join(err, sessionErr)
 }
 
 // loginInUse says whose login is in use: a desktop session at all, or a
@@ -282,7 +285,7 @@ func recordPower(e *engine.Env, now time.Time, step, detail string) {
 	rec := logbook.Record{Time: now, Kind: logbook.KindPower, Result: logbook.ResultOK,
 		Changes: []engine.Change{{Module: "power", Step: step, Detail: detail}}}
 	if err := logbook.Action(e.X, rec); err != nil && e.Log != nil {
-		fmt.Fprintf(e.Log, "keelbox: %s is not in the logbook: %v\n", step, err)
+		fmt.Fprintf(e.Log, "keelbox: the %s is not in the logbook: %v\n", strings.ReplaceAll(step, "-", " "), err)
 	}
 }
 

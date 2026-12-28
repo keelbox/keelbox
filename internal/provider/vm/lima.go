@@ -44,7 +44,9 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A session of its own. Lima's host agent opens /dev/tty and outlives
+	// this command, so it would hold the user's terminal until the VM stops.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 20 * time.Second
 	err := cmd.Run()

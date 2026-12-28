@@ -42,7 +42,7 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits up to five minutes for Ubuntu to shut down and keeps the disk. `keelbox ls`, `status` and `ssh` leave stopped VMs off. So does `attach`, unless you [share memory across boxes](#share-memory-across-boxes).
+`stop` keeps the disk and allows five minutes for shutdown. `keelbox ls`, `status` and `ssh` leave stopped VMs off. So does `attach`, unless you [share memory across boxes](#share-memory-across-boxes).
 
 If the Linux host disk fills, QEMU pauses and SSH hangs. Free some space. QEMU stays paused, so Ubuntu cannot shut down. `keelbox stop devbox` takes over three minutes. Lima then cuts power to the VM, risking loss of writes in progress. Restart with `keelbox start devbox`.
 
@@ -101,12 +101,12 @@ keelbox pool awake devbox
 keelbox pool off
 ```
 
-An 8 GiB budget fits two 4 GiB VMs. With a budget, `attach` wakes a stopped VM. If it is still shutting down, keelbox waits up to five minutes first.
+An 8 GiB budget fits two 4 GiB VMs. With a budget, `attach` wakes stopped VMs. During a reboot or shutdown, `start`, `up` and `attach` wait up to five minutes for SSH or shutdown.
 
 Running VMs, pending starts and VMs set to start at login count, even after `forget`. To release a login reservation, set `target.vm.autostart: "off"`, run `keelbox start devbox`, then `keelbox stop devbox`.
 
-For idle shutdown choose 2 to 1440 minutes while the VM runs. Checks run every two minutes, and activity or a missed check starts the interval again. Mac VMs made before keelbox had idle shutdown cannot use it. Use `stop`, or make a new VM under another name and move your work.
+While the VM runs, choose an idle interval of 2 to 1440 minutes. Activity or a missed two-minute check resets it. On Mac VMs predating idle shutdown, use `stop` or move your work to a new VM.
 
-SSH commands, open agents, a running Remote Control service, containers, backups and package installs keep the VM awake.
+SSH commands, open agents, Remote Control, containers, backups and package installs keep the VM awake. So do jobs in agent or admin sessions, including `sudo` and background jobs in detached tmux panes.
 
-Other root services, cron jobs and timers can go unnoticed. Shutdown ends them. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.
+Other system services, cron jobs and timers can go unnoticed. Shutdown ends them. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.

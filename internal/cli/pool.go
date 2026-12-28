@@ -111,10 +111,10 @@ func poolUsage(ctx context.Context, vms *vm.VMs, exclude string, out io.Writer) 
 		login := r.Autostart() == config.AutostartLogin
 		state := "stopped"
 		switch {
-		case st.Running:
-			state = "running"
 		case r.Starting:
 			state = "starting"
+		case st.Running:
+			state = "running"
 		case login:
 			state = "reserved for login"
 		}
@@ -137,6 +137,12 @@ func freeReservation(box string, login bool) string {
 	ref, path := box, boxConfigPath(box)
 	if !isRegistered(box) {
 		path = vmConfig(box)
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+			if login {
+				return fmt.Sprintf(`To free the login reservation, set target.vm.autostart: "off" in the config file of %s, then run keelbox start and keelbox stop with that file`, box)
+			}
+			return "To free memory, run keelbox stop with the config file of " + box
+		}
 		ref = shellWords([]string{path})
 	}
 	if login {
@@ -209,11 +215,14 @@ func showPool(ctx context.Context, args []string, out io.Writer) error {
 			return poolUsageError(fmt.Sprintf("set a VM budget of %d to %d GiB with keelbox pool GIB", vm.MinMemoryGiB, host.MaxMemoryGiB()))
 		}
 	}
-	l, err := poolLock(ctx, shellWords(append([]string{"keelbox", "pool"}, args...)), len(args) > 0)
-	if err != nil {
-		return err
+	// A listing may see a start in progress. Only budget changes must wait.
+	if len(args) == 1 {
+		l, err := poolLock(ctx, shellWords(append([]string{"keelbox", "pool"}, args...)), true)
+		if err != nil {
+			return err
+		}
+		defer l.Unlock()
 	}
-	defer l.Unlock()
 	if len(args) == 1 && args[0] == "off" {
 		if err := os.Remove(poolPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -267,6 +276,9 @@ func setIdle(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer unlock()
 	cfg, err := loadConfig(boxConfigPath(box))
+	if errors.Is(err, os.ErrNotExist) {
+		return poolUsageError(box + " is not registered. List boxes with keelbox ls")
+	}
 	if err != nil {
 		return poolUsageError(err.Error())
 	}
@@ -318,7 +330,18 @@ func wakeForAttach(ctx context.Context, cfg *config.Config, o options, out, stde
 		return err
 	}
 	limit, err := poolLimit()
-	if err != nil || limit == 0 {
+	if err != nil {
+		return err
+	}
+	if limit == 0 {
+		// A reboot can finish while we wait, but only an opted-in
+		// attach may start a VM. boxShell reports a stopped VM.
+		if openVMs().Stopped(ctx, r) || !r.Stopping && r.SSHReady(ctx) {
+			return nil
+		}
+		v := newVMRun(ctx, cfg, o, nil, out, stderr)
+		defer v.view.close()
+		_, err := v.waitForVM(r, "attach")
 		return err
 	}
 	// Another process can take the loopback port while the VM is off.

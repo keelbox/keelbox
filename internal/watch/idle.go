@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/installs"
@@ -137,8 +138,10 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 	if usage == nil || usage.CPUs < 1 || obs.TmuxUnsure || (e.Cfg.Tmux() && !obs.TmuxUp) {
 		return "activity data unavailable"
 	}
-	if reason := agentActivity(ctx, e, usage.CPUPercent, now); reason != "" {
+	if reason, err := agentActivity(ctx, e, usage.CPUPercent, true); reason != "" {
 		return reason
+	} else if err != nil {
+		return "agent conversation or session history unavailable"
 	}
 	if e.Cfg.RemoteControl() && obs.RC.Active != "inactive" && obs.RC.Active != "failed" {
 		return "Remote Control active or unavailable"
@@ -210,39 +213,8 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 			return "a login is open or its state is unknown"
 		}
 	}
-	procs, err := bounded(ctx, e.X, system.C("ps", "-u", e.Cfg.Users.Admin.Name+","+e.AgentUser().Name, "-o", "pid=,comm="))
-	if err != nil || procs == "" {
-		return "process list unavailable"
-	}
-	for line := range strings.Lines(procs) {
-		pid, name, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			return "unknown process"
-		}
-		name = strings.TrimSpace(name)
-		switch name {
-		case "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "tmux: server", "gpg-agent":
-			continue
-		case "bash", "zsh", "fish", "sh":
-			if panes[pid] {
-				continue
-			}
-		case "exe":
-			// RootlessKit re-execs itself through /proc/self/exe.
-			// The name alone could be any user program.
-			n, err := strconv.Atoi(pid)
-			if err == nil && n > 0 && e.Cfg.Docker() {
-				exe, err := bounded(ctx, e.X, system.C("readlink", fmt.Sprintf("/proc/%d/exe", n)))
-				if err == nil && exe == "/usr/bin/rootlesskit" {
-					continue
-				}
-			}
-		case "rootlesskit", "slirp4netns", "dockerd", "containerd":
-			if e.Cfg.Docker() {
-				continue
-			}
-		}
-		return "user process " + plainName(name) + " (PID " + plainName(pid) + ") is running"
+	if reason := vmProcessActivity(ctx, e, panes); reason != "" {
+		return reason
 	}
 	// An install can outlive the SSH client that requested it.
 	units := []string{installs.Service, "apt-daily.service", "apt-daily-upgrade.service"}
@@ -271,6 +243,83 @@ func vmActivity(ctx context.Context, e *engine.Env, obs Observed, usage *snapsho
 	}
 	if ctx.Err() != nil {
 		return "activity check interrupted"
+	}
+	return ""
+}
+
+// Check both UIDs for setuid programs and the systemd slice for jobs that
+// changed both, such as sudo's children. ps truncates non-final columns:
+// 48 bytes holds the full cgroup v2 prefix even for a ten-digit UID.
+func vmProcessActivity(ctx context.Context, e *engine.Env, panes map[string]bool) string {
+	agent, admin := e.AgentUser().UID, e.AdminUser().UID
+	if agent < 0 || admin < 0 {
+		return "user IDs unavailable"
+	}
+	users := map[string]bool{strconv.Itoa(agent): true, strconv.Itoa(admin): true}
+	slices := map[string]bool{agentlimits.Slice(agent): true, agentlimits.Slice(admin): true}
+	procs, err := bounded(ctx, e.X, system.C("ps", "-eo", "pid=,ppid=,uid=,ruid=,cgroup:48=,comm="))
+	if err != nil || procs == "" {
+		return "process list unavailable"
+	}
+	shells := 0
+	haveGroups := false
+	for line := range strings.Lines(procs) {
+		f := strings.Fields(line)
+		if len(f) < 6 {
+			return "unknown process"
+		}
+		for _, id := range f[:4] {
+			if _, err := strconv.ParseUint(id, 10, 32); err != nil {
+				return "unknown process"
+			}
+		}
+		pid, ppid := f[0], f[1]
+		// procps prints "-" for the root cgroup (kernel threads).
+		// At least the watch service must have a named cgroup.
+		if strings.HasPrefix(f[4], "0::/") {
+			haveGroups = true
+		} else if f[4] != "-" {
+			return "unknown process group"
+		}
+		group, _ := strings.CutPrefix(f[4], "0::/user.slice/")
+		slice, _, _ := strings.Cut(group, "/")
+		if !panes[ppid] && !panes[pid] && !users[f[2]] && !users[f[3]] && !slices[slice] {
+			continue
+		}
+		name := strings.Join(f[5:], " ")
+		// Any child means a pane is doing more than waiting at a prompt.
+		if panes[ppid] {
+			return "pane process " + plainName(name) + " (PID " + pid + ") is running"
+		}
+		switch name {
+		case "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "tmux: server", "gpg-agent":
+			continue
+		case "bash", "zsh", "fish", "sh":
+			if panes[pid] {
+				shells++
+				continue
+			}
+		case "exe":
+			// RootlessKit re-execs itself through /proc/self/exe.
+			// The name alone could be any user program.
+			if e.Cfg.Docker() {
+				exe, err := bounded(ctx, e.X, system.C("readlink", "/proc/"+pid+"/exe"))
+				if err == nil && exe == "/usr/bin/rootlesskit" {
+					continue
+				}
+			}
+		case "rootlesskit", "slirp4netns", "dockerd", "containerd":
+			if e.Cfg.Docker() {
+				continue
+			}
+		}
+		return "user process " + plainName(name) + " (PID " + pid + ") is running"
+	}
+	if !haveGroups {
+		return "process groups unavailable"
+	}
+	if shells != len(panes) {
+		return "tmux pane shell unavailable"
 	}
 	return ""
 }

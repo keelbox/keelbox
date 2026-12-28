@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/manifest"
@@ -380,26 +381,67 @@ func (v *vmRun) showDownloads(step string) {
 	}
 }
 
+// A login start or reboot can look like an idle shutdown. Only Lima can
+// confirm that the guest stopped. Never cut a shutdown short with stop.
+func (v *vmRun) waitForVM(r *vm.Record, cmd string) (vm.State, error) {
+	st, err := v.vms.Inspect(v.ctx, r)
+	if err != nil || !st.Running {
+		return st, err
+	}
+	if r.Stopping {
+		v.view.note("waiting up to five minutes for %s to shut down", r.Box)
+		if err := v.vms.WaitOff(v.ctx, r); err != nil {
+			return st, fmt.Errorf("waiting for %s to shut down: %w. Try again with %s", r.Box, err, v.again(cmd))
+		}
+		st.Running = false
+		return st, nil
+	}
+	if r.SSHReady(v.ctx) {
+		return st, nil
+	}
+	v.view.note("waiting for SSH, or for the VM to shut down (up to five minutes)")
+	ctx, cancel := context.WithTimeout(v.ctx, 5*time.Minute)
+	defer cancel()
+	// A login start or nightly reboot usually finishes within two minutes.
+	slow := time.After(2 * time.Minute)
+	for {
+		select {
+		case <-ctx.Done():
+			if err := v.ctx.Err(); err != nil {
+				return st, err
+			}
+			// As before, start only needs an open port. Give a shutdown
+			// the full interval first, since the forward can outlive sshd.
+			if cmd == "start" && r.Listening(v.ctx) {
+				return st, nil
+			}
+			return st, v.noSSH()
+		case <-slow:
+			v.view.note("SSH still has not answered. Allowing three more minutes for shutdown")
+		case <-time.After(2 * time.Second):
+			next, err := v.vms.Inspect(ctx, r)
+			if ctx.Err() == nil && (err != nil || !next.Running || r.SSHReady(ctx)) {
+				return next, err
+			}
+		}
+	}
+}
+
+func (v *vmRun) noSSH() error {
+	return fmt.Errorf("the VM of %s runs, and its SSH does not answer. Run keelbox stop %s, then keelbox start %s", v.cfg.Box, v.ref, v.ref)
+}
+
 // boot starts the VM unless it runs, pins the host keys that start wrote to
 // its console, and has the host start it by itself as the config says.
 func (v *vmRun) boot(r *vm.Record, cmd string) error {
-	st, err := v.vms.Inspect(v.ctx, r)
+	st, err := v.waitForVM(r, cmd)
 	if err != nil {
 		return err
-	}
-	again := v.again(cmd)
-	// An idle guest shuts down without setting the host's stopping flag.
-	// Never ask Lima to stop it: that can cut off a clean shutdown.
-	if st.Running && !r.Starting && (r.Stopping || !r.SSHReady(v.ctx)) {
-		v.view.note("waiting up to five minutes for %s to shut down", r.Box)
-		if err := v.vms.WaitOff(v.ctx, r); err != nil {
-			return fmt.Errorf("waiting for %s to shut down: %w. Try again with %s", r.Box, err, again)
-		}
-		st.Running = false
 	}
 	startingVM := !st.Running || r.Starting
 	if startingVM {
 		if cmd != "resize" {
+			again := v.again(cmd)
 			if err := vmUnsupported(vmHost(v.ctx), again, ""); err != nil {
 				return err
 			}
@@ -427,7 +469,7 @@ func (v *vmRun) boot(r *vm.Record, cmd string) error {
 		}
 	}
 	if !r.Listening(v.ctx) {
-		return fmt.Errorf("SSH does not answer on %s. Try again with keelbox start %s", v.cfg.Box, v.ref)
+		return v.noSSH()
 	}
 	s := sshTarget(v.cfg, publicAddr(v.cfg, ""), options{}, io.Discard, io.Discard)
 	if known := s.IsKnown(); startingVM || !known {

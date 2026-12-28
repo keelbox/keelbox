@@ -96,9 +96,18 @@ send "\002d"
 expect eof {} timeout { puts "detach timed out"; exit 1 }
 exit [lindex [wait] 3]`}
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
-	out, err := cmd.CombinedOutput()
+	// A file, not a pipe: attach can start the VM, whose processes inherit
+	// what expect leaves open, and Go waits for a pipe until all close it.
+	file, err := os.CreateTemp(h.dir, "attach")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer file.Close()
+	cmd.Stdout, cmd.Stderr = file, file
+	err = cmd.Run()
 	logf(h.t, "keelbox attach %s, on a terminal: %s", box, errString(err))
 	if err != nil {
+		out, _ := os.ReadFile(file.Name())
 		h.t.Errorf("attach: %v\n%s", err, out)
 	}
 }
