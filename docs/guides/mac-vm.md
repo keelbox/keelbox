@@ -25,7 +25,7 @@ You install nothing else. keelbox downloads Lima, which runs the VM, and the Ubu
 
 The other questions, and signing in, are those of [your first box](../getting-started.md#step-4-agents-and-access). Without a terminal, use `--cpus`, `--memory`, `--disk` and `--autostart`.
 
-If setup stops, `keelbox up devbox` carries on with the same VM.
+If setup stops, `keelbox up devbox` carries on with the same VM. Repeating the size and autostart flags gives advice only when they differ from the config.
 
 ## Turn it off and on
 
@@ -34,7 +34,7 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits for Ubuntu to shut down, up to five minutes, and gives the memory back to macOS; the disk stays. `keelbox ls` shows which VMs are stopped. Commands that use the box, such as `attach` and `status`, do not start a stopped one: they say how to.
+`stop` waits up to five minutes for Ubuntu to shut down. The Mac gets the memory back. The disk stays. `keelbox ls`, `attach` and `status` check the VM's own processes, so another program can take its port without making it look ready. If Lima is missing, they fall back to checking the port. They leave a stopped VM off and suggest `keelbox start devbox`.
 
 To have macOS start the VM when you log in, set `target.vm.autostart: login` in the box's config and run `keelbox start devbox`. `"off"`, the default, ends that.
 
@@ -68,4 +68,4 @@ The box reaches the internet and whatever the Mac reaches: your LAN, and your ta
 keelbox destroy devbox
 ```
 
-This deletes the VM and its disk, after the same check for work that is only on the box as on a server. With the last VM, keelbox's Lima and the Ubuntu image go too. `keelbox forget devbox` leaves the VM and its config on the Mac, and prints the command that takes it up again as it was.
+Start the VM first so keelbox can check for work that exists only there. After deleting the VM and its disk, keelbox lists [access to revoke](removing-a-box.md#what-stays-elsewhere). With the last VM, keelbox's Lima and the Ubuntu image go too. `keelbox forget devbox` leaves the VM and its config on the Mac, and prints the command to take it up again.

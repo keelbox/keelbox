@@ -9,6 +9,7 @@ import (
 	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/watch"
 )
 
 // Doctor schedules doctor on the box (docs/adr/0042-scheduled-doctor.md):
@@ -25,10 +26,22 @@ var doctorService = rootService{
 	Description: "keelbox scheduled doctor", Command: doctorrun.Command, DayTwo: true, Timeout: "5min",
 }
 
+const (
+	doctorBootMin     = 5
+	doctorDelayMin    = 5
+	doctorAccuracyMin = 1
+	// The result is written at the end of the run. Allow a minute for it.
+	firstDoctorRun = (doctorBootMin + doctorDelayMin + doctorAccuracyMin + 1) * time.Minute
+)
+
 func doctorTimer(schedule string) rootTimer {
 	return rootTimer{
 		Unit: doctorrun.Timer, Header: " (doctor.schedule).", Description: "keelbox doctor schedule", Service: doctorrun.Service,
-		Calendar: schedule, Key: "doctor.schedule", Timer: []string{"OnBootSec=5min", "RandomizedDelaySec=5min", "AccuracySec=1min"},
+		Calendar: schedule, Key: "doctor.schedule", Timer: []string{
+			fmt.Sprintf("OnBootSec=%dmin", doctorBootMin),
+			fmt.Sprintf("RandomizedDelaySec=%dmin", doctorDelayMin),
+			fmt.Sprintf("AccuracySec=%dmin", doctorAccuracyMin),
+		},
 	}
 }
 
@@ -91,6 +104,10 @@ func (Doctor) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	case !found:
 		out = append(out, ok(mod, "last-run", "no scheduled run yet; the first is five minutes after boot or at the next "+e.Cfg.DoctorSchedule()))
 	case time.Since(l.Time) > doctorStaleAfter:
+		if watch.BeforeFirstRun(ctx, e.X, l.Time, "", firstDoctorRun) {
+			out = append(out, ok(mod, "last-run", "the last scheduled run was before this boot. Waiting for the first scheduled run since boot"))
+			break
+		}
 		out = append(out, warn(mod, "last-run", fmt.Sprintf("last scheduled run %s ago: journalctl -u %s", time.Since(l.Time).Round(time.Minute), doctorrun.Service)))
 	case time.Duration(l.Seconds*float64(time.Second)) > doctorrun.SlowAfter:
 		out = append(out, warn(mod, "last-run", fmt.Sprintf("the last scheduled run took %.0f s, over %s: journalctl -u %s shows which checks were slow", l.Seconds, doctorrun.SlowAfter, doctorrun.Service)))

@@ -499,6 +499,10 @@ func TestDoctorResizeWithStaleWatch(t *testing.T) {
 	if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "memory ceiling 3.6 GB, want 1.8 GB") || !strings.Contains(f.Detail, "keelbox apply testbox") {
 		t.Errorf("doctor after the watch run stopped: %+v", f)
 	}
+	s.AddFile("/proc/stat", fmt.Sprintf("btime %d\n", time.Now().Add(-time.Minute).Unix()), 0o444)
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "watch run") {
+		t.Errorf("resize awaiting the first watch run since boot: %+v", f)
+	}
 }
 
 func TestWatchResizeFailureRetries(t *testing.T) {

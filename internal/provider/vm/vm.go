@@ -434,8 +434,7 @@ func portFree(port int) bool {
 	return l.Close() == nil
 }
 
-// Listening reports whether anything answers on the VM's port. It is how a
-// command that only reads tells a stopped VM, without asking Lima.
+// Listening reports whether anything answers on the VM's port.
 func (r *Record) Listening(ctx context.Context) bool {
 	d := net.Dialer{Timeout: 2 * time.Second}
 	c, err := d.DialContext(ctx, "tcp4", loopback(r.Port))

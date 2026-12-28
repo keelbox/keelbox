@@ -1,11 +1,11 @@
 # Remove a box
 
 ```sh
-keelbox destroy acme    # a cloud server keelbox created: delete it and its disk
+keelbox destroy acme    # delete a cloud server or Mac VM and its disk
 keelbox forget acme     # any other machine: stop managing it from this computer
 ```
 
-`destroy` cannot be undone: the server, its disk and everything on them are gone, and no backup is taken first. `forget` changes only this computer. To stop paying for a server and keep its disk, [park the box](resize-park-resume.md#park) instead.
+`destroy` deletes the server or VM and its disk without taking a backup. You cannot undo it. `forget` changes only this computer. To stop paying for a server and keep its disk, [park the box](resize-park-resume.md#park) instead.
 
 ## Delete a cloud server
 
@@ -21,7 +21,9 @@ destroy first looks for work that exists only on the box:
 
 It checks git in each directory directly under the agent's `~/projects`, nothing else: not other directories, Docker volumes, databases, stashes or ignored files. To keep work, push it as the agent (`keelbox ssh acme`) or copy it off first. If it finds work, or the box does not answer, it asks, with No preselected. Then you type the box name.
 
-`--yes` skips typing the name; the question about work is still asked. `--discard-work` skips the look at the projects. Without a terminal, destroy refuses unless you give both.
+`--yes` skips typing the name. `--discard-work` skips the check. Without a terminal, work found or a failed check stops deletion even with `--yes`. An agent gets the command for the owner to run on their terminal.
+
+For a [Mac VM](mac-vm.md), start it first with `keelbox start acme`. The same check asks `Delete this work with the VM?`.
 
 | Cloud | What destroy deletes |
 |---|---|
@@ -42,7 +44,7 @@ For a cloud box, run `keelbox destroy acme` first if the server is to go. forget
 
 ## What stays elsewhere
 
-Neither command removes these. destroy lists them when it ends, after signing a box it can reach out of Tailscale.
+Before deletion, keelbox asks a reachable box to sign out of Tailscale. Afterwards, `destroy` lists access to revoke from the config and local records. Skipped or unchecked sign-ins may have happened later. Check accounts you added yourself too.
 
 - The machine in the Tailscale admin console, and any auth key made for it.
 - The agent's sign-ins: revoke its GitHub token and its Claude and OpenAI sessions in those accounts.

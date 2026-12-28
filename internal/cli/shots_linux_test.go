@@ -110,7 +110,7 @@ func TestShots(t *testing.T) {
 	save("status-projects", &b)
 	b.Reset()
 	say(&b, st, st.Faint(st.Bullet()), "checking devbox for work that exists only there")
-	b.WriteString(workList(st, "devbox", projects))
+	b.WriteString(workList(st, &config.Config{Box: "devbox"}, "devbox", projects))
 	b.WriteString(strings.Join(prompt.QuestionLines(st, st.Ask(), "Delete this work with the server? "+st.Dim("[y/N]"), st.Cols()), "\n") + "\n")
 	save("destroy-work", &b)
 	// The question at the first connection to a server nobody gave

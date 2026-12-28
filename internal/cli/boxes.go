@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/modules"
@@ -234,7 +235,9 @@ func listRow(name string) boxRow {
 			row.status += "; " + c
 		}
 	}
-	if mine != nil && row.state == "" && !mine.Listening(context.Background()) {
+	// A setup that is not done keeps its own way on: keelbox up starts the
+	// VM itself, and before that there may be no disk yet.
+	if mine != nil && row.state == "" && openVMs().Stopped(context.Background(), mine) {
 		if err := openVMs().CheckDisk(mine); err != nil {
 			row.status, row.state = stateUnreachable+": "+err.Error(), stateUnreachable
 		} else {
@@ -285,17 +288,29 @@ func paintCommands(st ui.Style, text string) string {
 	return commandRe.ReplaceAllStringFunc(text, func(c string) string { return st.Cmd(ui.Unbroken(c)) })
 }
 
-// cmdList prints the registry's boxes.
-func cmdList(st ui.Style, stdout, stderr io.Writer) int {
+// listRows keeps the two-second loopback checks concurrent, in both
+// forms of ls. Each row keeps its place in name order.
+func listRows() []boxRow {
 	boxes := append(registeredBoxes(), pendingBoxes()...)
 	sort.Strings(boxes)
+	rows := make([]boxRow, len(boxes))
+	var wg sync.WaitGroup
+	for i, b := range boxes {
+		wg.Go(func() { rows[i] = listRow(b) })
+	}
+	wg.Wait()
+	return rows
+}
+
+// cmdList prints the registry's boxes.
+func cmdList(st ui.Style, stdout, stderr io.Writer) int {
+	boxes := listRows()
 	if len(boxes) == 0 {
 		fmt.Fprintf(stdout, "No boxes in %s. Set one up: %s\n", tildePath(boxesDir()), st.Cmd("keelbox up"))
 		return 0
 	}
 	var rows [][]string
-	for _, b := range boxes {
-		r := listRow(b)
+	for _, r := range boxes {
 		rows = append(rows, []string{st.Bold(r.name), r.provider, r.address, statusCell(st, r.status)})
 	}
 	fmt.Fprint(stdout, st.Table([]string{"BOX", "PROVIDER", "ADDRESS", "STATUS"}, rows))

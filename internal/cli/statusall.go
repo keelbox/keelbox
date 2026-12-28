@@ -414,7 +414,7 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 		line(n[0] + ": " + n[1])
 	}
 	for _, b := range stale {
-		line(fmt.Sprintf("%s: the snapshot is over 10 minutes old, so its watch run has stopped; keelbox doctor %s says why.", b, b))
+		line(fmt.Sprintf("%s: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the watch run with keelbox doctor %s", b, b))
 	}
 	for _, r := range rows {
 		if r.Status != nil && r.Status.RequestsWaiting > 0 {

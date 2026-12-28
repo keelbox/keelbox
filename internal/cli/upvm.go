@@ -68,20 +68,20 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 }
 
 // ignoredVMFlags points to the commands that change an existing VM.
-func (w *wizard) ignoredVMFlags(box string) {
+func (w *wizard) ignoredVMFlags(box string, current config.VM) {
 	var size []string
 	for _, f := range []struct {
-		name string
-		n    int
-	}{{"cpus", w.o.cpus}, {"memory", w.o.memory}, {"disk", w.o.disk}} {
-		if w.o.set[f.name] {
+		name    string
+		n, have int
+	}{{"cpus", w.o.cpus, current.CPUs}, {"memory", w.o.memory, current.MemoryGiB}, {"disk", w.o.disk, current.DiskGiB}} {
+		if w.o.set[f.name] && f.n != f.have {
 			size = append(size, "--"+f.name, strconv.Itoa(f.n))
 		}
 	}
 	if len(size) > 0 {
 		fmt.Fprintf(w.out, "keelbox up leaves the VM's size unchanged. To resize it, run keelbox resize %s %s\n", box, strings.Join(size, " "))
 	}
-	if w.o.set["autostart"] {
+	if w.o.set["autostart"] && w.o.autostart != current.Autostart {
 		fmt.Fprintf(w.out, "keelbox up ignores --autostart on an existing VM. Set target.vm.autostart to login or off in %s and run keelbox start %s\n", tildePath(boxConfigPath(box)), box)
 	}
 }

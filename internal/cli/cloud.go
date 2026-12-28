@@ -283,7 +283,7 @@ func noServerNoted(cfg *config.Config, ref string) error {
 		return perr
 	}
 	if m, ok := loadDestroyedMark(cfg.Box); ok {
-		return fmt.Errorf("%s has no server (keelbox destroy deleted it on %s); %s", cfg.Box, day(m.At), provider.NoServerFix(ref))
+		return fmt.Errorf("%s has no %s (keelbox destroy deleted it on %s); %s", cfg.Box, machineNoun(cfg), day(m.At), provider.NoServerFix(ref))
 	}
 	return nil
 }
@@ -493,10 +493,10 @@ func cloudDestroy(ctx context.Context, cl cloud, cfg *config.Config, o options, 
 			return 1
 		}
 	}
+	stillValid(cfg, signedOut, stdout)
 	forgetBox(cfg, srv.ip)
 	forgetUpState(cfg.Box)
 	forgetParkMark(cfg.Box)
-	stillValid(cfg, signedOut, stdout)
 	noteDestroyed(cfg, o, stdout, stderr)
 	return 0
 }

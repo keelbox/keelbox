@@ -130,7 +130,7 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 		return err
 	}
 	if r != nil {
-		if !r.Listening(ctx) {
+		if openVMs().Stopped(ctx, r) {
 			if err := openVMs().CheckDisk(r); err != nil {
 				return err
 			}
@@ -599,11 +599,11 @@ func (v *vmRun) destroy() int {
 	v.view.say("deleted the VM of %s and its disk", v.cfg.Box)
 	v.view.finished("Deleted the VM and its disk", "")
 	provider.ForgetHost(knownHosts(v.cfg), r.Alias())
-	forgetBox(v.cfg, "")
-	forgetUpState(v.cfg.Box)
 	if r.Created {
 		stillValid(v.cfg, signedOut, v.stdout)
 	}
+	forgetBox(v.cfg, "")
+	forgetUpState(v.cfg.Box)
 	noteDestroyed(v.cfg, v.o, v.stdout, v.stderr)
 	return 0
 }

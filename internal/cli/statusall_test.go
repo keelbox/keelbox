@@ -59,6 +59,7 @@ func TestStatusAllTable(t *testing.T) {
 		"\nlab: unreachable: ssh timed out (is it off or asleep?); keelbox ssh lab\n",
 		"\nold: no status snapshot yet; to write one: keelbox apply old\n",
 		"stale (", "5 boxes: 2 ok, 1 stale, 1 unreachable, 1 no status.",
+		"idle: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the watch run with keelbox doctor idle\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("table lacks %q:\n%s", want, got)

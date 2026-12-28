@@ -504,8 +504,7 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 	var owners map[string]string
 	pending := false
 	if doctor != nil && doctor.Size != nil && cpus > 0 && mem.RAM > 0 {
-		_, stale := lastWatchRun(doctor.Heartbeat)
-		pending = !stale && !doctor.Size.Matches(cpus, mem.RAM)
+		pending = !doctor.Size.Matches(cpus, mem.RAM) && lastWatchRun(ctx, e.X, *doctor).Level != engine.LevelFail
 	}
 	var resizing []string
 	add := func(prop, detail string, old, inForce bool) {
