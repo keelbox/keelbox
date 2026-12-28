@@ -257,6 +257,9 @@ func TestBox(t *testing.T) {
 	}
 	dayTwoChecks(t, host, box, cfg)
 	watchdogChecks(t, host, cfg)
+	if _, ok := tg.(*lxdTarget); ok {
+		liveResizeChecks(t, host, box, cfg)
+	}
 	securityChecks(t, host, cfg)
 	unattendedChecks(t, host)
 	checks(t, host, "")

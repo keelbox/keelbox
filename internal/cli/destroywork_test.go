@@ -104,7 +104,7 @@ func TestDestroyRefusesWithoutATerminal(t *testing.T) {
 		api, _ := destroyBox(t, workOnBox, nil, false)
 		code, out := destroy(t, o, "y\nacme\n")
 		if code != 1 || deleted(api) || !strings.Contains(out, "shop          not a git repository") ||
-			!strings.Contains(out, "keelbox: not deleted: acme holds work that exists nowhere else. Push it or copy it off first, or delete it with the server: keelbox destroy acme --yes --discard-work") ||
+			!strings.HasSuffix(out, "keelbox: not deleted: acme holds work that exists nowhere else. Push it or copy it off first. To delete it with the server, run keelbox destroy acme --yes --discard-work\n") ||
 			strings.Contains(out, "[y/N]") {
 			t.Errorf("%+v: exit %d, deleted %v\n%s", o, code, deleted(api), out)
 		}
@@ -138,7 +138,7 @@ func TestDestroyWhenTheBoxDoesNotAnswer(t *testing.T) {
 	api, _ = destroyBox(t, nil, down, false)
 	code, out = destroy(t, options{yes: true}, "y\n")
 	if code != 1 || deleted(api) || !strings.Contains(out, "keelbox: not deleted: could not check acme for work that exists only there") ||
-		!strings.Contains(out, "or delete it without the check: keelbox destroy acme --yes --discard-work") {
+		!strings.HasSuffix(out, "Make sure the server is running and try again. To delete it without the check, run keelbox destroy acme --yes --discard-work\n") {
 		t.Errorf("no terminal: exit %d\n%s", code, out)
 	}
 }
@@ -176,7 +176,7 @@ func TestDestroyWithNothingOnlyOnTheBox(t *testing.T) {
 func TestDestroyWorkListFits80Columns(t *testing.T) {
 	long := &snapshot.Projects{Dir: "~/projects", Total: 2, List: []snapshot.Project{
 		{Name: strings.Repeat("n", 40), Repo: true, Uncommitted: 120, Unpushed: 45}, {Name: "shop"}}}
-	out := workList(ui.Style{Colour: true, Live: true, UTF8: true, Width: 80}, "acme", long)
+	out := workList(ui.Style{Colour: true, Live: true, UTF8: true, Width: 80}, &config.Config{Box: "acme"}, "acme", long)
 	for _, l := range strings.Split(out, "\n") {
 		if w := ui.Width(l); w > 80 {
 			t.Errorf("%d columns: %q", w, l)
@@ -234,10 +234,17 @@ func TestDestroySignsOutAndListsWhatStaysValid(t *testing.T) {
 		if code != 0 || !deleted(api) || calls != 1 {
 			t.Fatalf("fails=%v: exit %d, %d sign-outs\n%s", fails, code, calls, out)
 		}
+		ts := "check that the machine has expired and remove it"
+		if fails {
+			ts = "if the box joined your tailnet, remove the machine"
+		}
 		for _, want := range []string{
-			"Still valid after the server is gone; revoke what acme had:",
-			"https://login.tailscale.com/admin/machines",
-			"https://github.com/settings/personal-access-tokens",
+			"After deleting the server, check and revoke any remaining access for acme.\n",
+			"  Tailscale  " + ts + " at https://login.tailscale.com/admin/machines\n",
+			"  GitHub     if you signed in to GitHub on it, revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n",
+			"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n",
+			"  OpenAI     if you signed in to Codex on it, revoke the box's sign-in in your ChatGPT or OpenAI account settings\n",
+			"  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent\n",
 			"/guides/removing-a-box#what-stays-elsewhere",
 		} {
 			if !strings.Contains(out, want) {
@@ -247,6 +254,74 @@ func TestDestroySignsOutAndListsWhatStaysValid(t *testing.T) {
 		said := map[bool]string{false: "asked acme to sign out of Tailscale", true: "could not sign acme out of Tailscale (ssh: connect: timed out); remove it in the Tailscale admin console"}[fails]
 		if !strings.Contains(out, said) {
 			t.Errorf("fails=%v: no %q in\n%s", fails, said, out)
+		}
+	}
+}
+
+func TestDestroyWithSignInsLeft(t *testing.T) {
+	destroyBox(t, cleanBox, nil, false)
+	if err := saveUpState("acme", upState{Via: viaHetzner, Stage: stageReady, Left: []string{"gh", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := destroy(t, options{yes: true}, "")
+	if code != 0 || !strings.Contains(out, "  Claude     revoke the box's sign-in in your Claude account settings\n") ||
+		!strings.Contains(out, "  GitHub     if you signed in to GitHub on it, revoke the agent's token at ") ||
+		!strings.Contains(out, "  OpenAI     if you signed in to Codex on it, revoke the box's sign-in in your ChatGPT or OpenAI account settings\n") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestDestroyRemembersAccessAfterConfigEdit(t *testing.T) {
+	isolate(t)
+	cfg := hetznerCfg(t, "")
+	off := false
+	cfg.Access.Tailscale.Enabled, cfg.Agents = &off, nil
+	if err := saveRecord(cfg, boxRecord{TailnetHost: "acme.example.ts.net"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveUpState("acme", upState{Via: viaHetzner, Stage: stageReady, Left: []string{"claude-code"}}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	stillValid(cfg, false, &out)
+	want := "  Tailscale  remove the machine at https://login.tailscale.com/admin/machines\n" +
+		"  GitHub     revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n" +
+		"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n"
+	// Taken out of the config, Codex and its sign-in are still on the box.
+	want += "  OpenAI     if you signed in to Codex on it, revoke the box's sign-in in your ChatGPT or OpenAI account settings\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("after editing the config:\n%s", out.String())
+	}
+}
+
+func TestDestroyWorkAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		provider        string
+		work            *snapshot.Projects
+		agent, terminal bool
+		want            string
+	}{
+		{"hetzner", nil, true, false, "Make sure the server is running and try again. Ask the owner to confirm on their terminal with keelbox destroy acme\n"},
+		{"vm", nil, true, false, "Make sure the VM is running and try again. Ask the owner to confirm on their terminal with keelbox destroy acme\n"},
+		{"vm", nil, false, false, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy acme --yes --discard-work\n"},
+		{"vm", nil, false, true, "Deleting the VM deletes whatever is on it.\nDelete it without knowing? [y/N] Nothing changed.\n"},
+		{"vm", workOnBox, false, true, "Deleting the VM deletes it. To keep it, commit and push as the agent (keelbox ssh acme), or copy it off, before you delete.\nDelete this work with the VM? [y/N] Nothing changed.\n"},
+		{"vm", workOnBox, false, false, "Push it or copy it off first. To delete it with the VM, run keelbox destroy acme --yes --discard-work\n"},
+		{"vm", workOnBox, true, false, "Push it or copy it off first. Ask the owner to confirm on their terminal with keelbox destroy acme\n"},
+	} {
+		var err error
+		if tc.work == nil {
+			err = errors.New("no answer")
+		}
+		destroyBox(t, tc.work, err, tc.terminal)
+		t.Setenv("KEELBOX_AGENT", map[bool]string{true: "1"}[tc.agent])
+		cfg := &config.Config{Box: "acme"}
+		cfg.Target.Provider = tc.provider
+		var out bytes.Buffer
+		p := prompt.New(strings.NewReader("\n"), &out, tc.terminal)
+		code := destroyWorkCheck(t.Context(), cfg, "", options{}, p, &out, &out)
+		if code != 1 || !strings.HasSuffix(out.String(), tc.want) || tc.agent && strings.Contains(out.String(), "--discard-work") {
+			t.Errorf("want ending %q, got exit %d\n%s", tc.want, code, out.String())
 		}
 	}
 }

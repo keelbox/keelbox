@@ -78,7 +78,7 @@ func TestPowerBackReportedOnceAfterSettling(t *testing.T) {
 
 	run := func(at time.Time) snapshot.Status {
 		t.Helper()
-		if err := Run(context.Background(), b.e, nil, at); err != nil {
+		if err := Run(context.Background(), b.e, nil, at, nil); err != nil {
 			t.Fatal(err)
 		}
 		s, _, err := snapshot.Read(x)

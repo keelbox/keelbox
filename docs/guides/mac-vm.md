@@ -40,7 +40,7 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls` shows stopped VMs. Commands such as `attach` and `status` leave them off.
+`stop` waits up to five minutes for Ubuntu to shut down. The disk stays. `keelbox ls`, `attach` and `status` leave a stopped VM off and suggest `keelbox start devbox`.
 
 Set `target.vm.autostart: login` in the config and run `keelbox start devbox` for automatic starts. The default is `"off"`. Automatic starts leave your last box selection unchanged. macOS uses a login item.
 
@@ -80,4 +80,4 @@ The guest reaches the internet, your LAN, tailnet and services on the host's LAN
 keelbox destroy devbox
 ```
 
-This deletes the VM and disk after checking for work only on the box. Removing the last VM removes keelbox's Lima and image too. `keelbox forget devbox` keeps the VM and config. Run `keelbox up devbox` to take them up again.
+Start the VM first so keelbox can check for work that exists only there. After deleting the VM and its disk, keelbox lists [access to revoke](removing-a-box.md#what-stays-elsewhere). Removing the last VM removes keelbox's Lima and image too. `keelbox forget devbox` keeps the VM and config. Run `keelbox up devbox` to take them up again.

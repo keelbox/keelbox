@@ -302,6 +302,8 @@ want {again-43}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	want(t, h.run(0, "ls"), "VM stopped: keelbox start kb-one")
+	want(t, h.run(1, "status", "kb-one"), "kb-one is stopped; start it: keelbox start kb-one")
 	h.run(0, "start", "kb-one")
 	_ = taken.Close()
 	if now := vmPort(t, h, "kb-one"); now == port {

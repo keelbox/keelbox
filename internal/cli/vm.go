@@ -127,11 +127,17 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 		return err
 	}
 	if r != nil {
-		if !r.Listening(ctx) {
+		if openVMs().Stopped(ctx, r) {
 			if err := openVMs().CheckDisk(r); err != nil {
 				return err
 			}
 			return vmStopped{cfg.Box, ref}
+		}
+		if !r.Listening(ctx) {
+			if ctx.Err() != nil {
+				return ctx.Err() // Ctrl-C says nothing about the VM
+			}
+			return fmt.Errorf("the VM of %s runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop %s, then keelbox start %s", cfg.Box, ref, ref)
 		}
 		if !sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard).IsKnown() {
 			return fmt.Errorf("the SSH host key of %s is not pinned on this computer any more; to read it from the VM's console again: keelbox start %s", cfg.Box, ref)
@@ -651,11 +657,11 @@ func (v *vmRun) destroy() int {
 	v.view.say("deleted the VM of %s and its disk", v.cfg.Box)
 	v.view.finished("Deleted the VM and its disk", "")
 	provider.ForgetHost(knownHosts(v.cfg), r.Alias())
-	forgetBox(v.cfg, "")
-	forgetUpState(v.cfg.Box)
 	if r.Created {
 		stillValid(v.cfg, signedOut, v.stdout)
 	}
+	forgetBox(v.cfg, "")
+	forgetUpState(v.cfg.Box)
 	noteDestroyed(v.cfg, v.o, v.stdout, v.stderr)
 	return 0
 }

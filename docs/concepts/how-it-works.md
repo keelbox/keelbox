@@ -43,7 +43,7 @@ No keelbox process stays running. systemd starts short keelbox commands as root:
 
 | When | What |
 |---|---|
-| Every two minutes | The watch run writes the status snapshot and restarts the agent's tmux server if it is down; every 15 minutes it saves the tmux sessions. |
+| Every two minutes | The watch run writes the status snapshot and restarts the agent's tmux server if it is down; every 15 minutes it saves the tmux sessions. It [updates the agent's limits and primer after a resize](../guides/resize-park-resume.md#when-you-resize-the-machine-yourself). |
 | Hourly, or on `doctor.schedule` | Doctor runs. A check that starts or stops failing raises an event. |
 | When the agent asks for a package | With `users.agent.permissions: auto`, apt installs it. |
 | On `backup.schedule` | The backup runs. |

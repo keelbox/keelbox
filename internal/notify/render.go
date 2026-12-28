@@ -79,6 +79,11 @@ func Render(e events.Event) Message {
 		text = "stopped on an error" + why + in
 	case "watch-recovered":
 		text = "recovered " + f["unit"] + detail(": ")
+	case "box-resized":
+		text = f["detail"]
+		if text == "" {
+			text = "The box changed size."
+		}
 	case "watch-gave-up":
 		text = "gave up restarting " + f["unit"] + detail(": ") + fix
 	case "doctor-failed":

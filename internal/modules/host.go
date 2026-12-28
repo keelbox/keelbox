@@ -124,7 +124,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 		lingerStep(agent.Name),
 	)
 	steps = append(steps, agentSchedulerSteps(agent.Name)...)
-	steps = append(steps, agentLimitsSteps(c)...)
+	steps = append(steps, agentLimitsSteps(e)...)
 	if c.AgentSudo() {
 		steps = append(steps, engine.FileStep("agent-sudoers", engine.File{
 			Path: agentSudoers, Mode: 0o440,
@@ -329,7 +329,7 @@ func swapStep(size int64) engine.Step {
 	return engine.Step{
 		Name: "swap",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			if system.Succeeds(ctx, e.X, containerProbe) {
+			if system.Succeeds(ctx, e.X, system.ContainerProbe) {
 				return engine.Converged(), nil
 			}
 			active, fstab := state(ctx, e)

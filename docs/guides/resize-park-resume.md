@@ -14,6 +14,16 @@ keelbox shuts the server down, changes its size, starts it, applies the config a
 
 The menu lists the sizes the cloud can deliver in the server's location now, with a disk at least as large as the box's. The disk keeps its size, so you can change back to any size listed. On AWS the instance is replaced and its disk grows with the plan, so the box cannot be made smaller again. Resize there first saves the disk as a snapshot, with the same limit as [park](#park).
 
+## When you resize the machine yourself
+
+If you change the CPU count or RAM outside keelbox, the watch run updates the agent's limits and primer after two matching readings two minutes apart. RAM must change by at least 5% and 64 MiB. Smaller fluctuations count as a match. Your config stays as written.
+
+In a container keelbox writes the ceiling in bytes, using the smaller of `MemTotal` and the container's memory limit. Elsewhere systemd resolves the percentage. Your [slice drop-ins](../reference/config.md#users) stay in place. The last file to set each property wins.
+
+Finish heavy jobs before shrinking. The watch run waits until the agent's work leaves 10% free under the lower ceiling. It reports the delay once. If your drop-in sets the ceiling, the watch run skips this wait. A percentage there follows the new size at the next systemd reload, which can stop work. `keelbox apply acme` can lower the ceiling immediately and stop work. A systemd reload can do the same for a percentage. Check `keelbox status acme`.
+
+The watch run retries a failed reload. If the reload succeeds but a limit stays wrong, it updates the primer and records the size. Run `keelbox doctor acme` to check the live limits.
+
 ## Park
 
 A switched-off server is still billed: [where a box can run](where-to-run.md#a-new-cloud-server) says for what on each cloud. Park shuts the server down, saves its disk as a snapshot, waits until the cloud reports the snapshot complete, and only then deletes the server. If the shutdown or snapshot fails, it starts the server again and deletes nothing. The snapshot is billed, and the public address is released.

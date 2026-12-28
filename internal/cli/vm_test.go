@@ -353,6 +353,50 @@ func TestVMSetUpResumes(t *testing.T) {
 	}
 }
 
+func TestVMDestroyAccess(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	s := config.StarterFor("devbox", config.ProviderVM)
+	s.Keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}
+	s.Agents, s.NoGH, s.NoTailscale = []string{config.AgentCodex}, true, true
+	register(t, s)
+	wantRun(t, 0, "", "create", "devbox")
+	if err := saveUpState("devbox", upState{Via: viaVM, Stage: stageReady}); err != nil {
+		t.Fatal(err)
+	}
+	onTerminal(t, true)
+	out := wantRun(t, 0, "After deleting the VM, check and revoke any remaining access for devbox.\n"+
+		"  Tailscale  if the box joined your tailnet, remove the machine at https://login.tailscale.com/admin/machines\n"+
+		"  GitHub     if you signed in to GitHub on it, revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n"+
+		"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n"+
+		"  OpenAI     revoke the box's sign-in in your ChatGPT or OpenAI account settings\n"+
+		"  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent\n",
+		"destroy", "devbox", "--yes", "--discard-work")
+	if strings.Contains(out, "server") ||
+		!strings.HasSuffix(out, "keelbox: devbox's config is kept: keelbox up devbox creates the VM again, keelbox forget devbox removes the box from keelbox.\n") {
+		t.Errorf("Codex-only VM:\n%s", out)
+	}
+	if _, ok := loadUpState(&config.Config{Box: "devbox"}); ok {
+		t.Error("destroy left the sign-in record")
+	}
+	m, _ := loadDestroyedMark("devbox")
+	wantRun(t, 0, "VM destroyed "+day(m.At)+": keelbox up devbox or keelbox forget devbox", "ls")
+	wantRun(t, 1, "devbox has no VM (keelbox destroy deleted it on "+day(m.At)+"); create it: keelbox up devbox, or remove the box from keelbox: keelbox forget devbox", "destroy", "devbox")
+}
+
+func TestVMDestroyCannotSaveMark(t *testing.T) {
+	isolate(t)
+	cfg := vmBox(t, "devbox")
+	if err := os.Mkdir(destroyedMarkPath("devbox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	noteDestroyed(cfg, options{}, io.Discard, &out)
+	if !strings.Contains(out.String(), "warning: could not note here that the VM is destroyed: ") {
+		t.Errorf("warning: %s", out.String())
+	}
+}
+
 // Each VM is known by its own keys, whichever port it has.
 func TestVMPinsFollowTheVM(t *testing.T) {
 	isolate(t)
@@ -415,6 +459,68 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 	}
 }
 
+type slowLima struct{ t *testing.T }
+
+func (l slowLima) Run(ctx context.Context, _, _ string, args ...string) ([]byte, error) {
+	l.t.Errorf("read-only command ran limactl %v", args)
+	select {
+	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestVMStoppedWithPortInUse(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	one, two := vmBox(t, "one"), vmBox(t, "two")
+	for _, name := range []string{"one", "two"} {
+		wantRun(t, 0, "", "create", name)
+		if err := saveUpState(name, upState{Via: viaVM, Stage: stageReady}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantRun(t, 0, "", "stop", "one", "--yes")
+	r, _ := vmOf(one)
+	unlock, err := lockBox("one", "keelbox start one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	v := openVMs()
+	v.Run = slowLima{t}
+	wantRun(t, 0, "VM stopped: keelbox start one", "ls")
+	taken, err := net.Listen("tcp4", loopback(r).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	out := wantRun(t, 0, "VM stopped: keelbox start one", "ls")
+	if !strings.Contains(out, "ready") || strings.Contains(out, "keelbox start two") {
+		t.Errorf("ls:\n%s", out)
+	}
+	wantRun(t, 0, `"status": "VM stopped: keelbox start one"`, "ls", "--json")
+	wantRun(t, 1, "one is stopped; start it: keelbox start one", "doctor", "one")
+	if err := vmDown(t.Context(), two, "two"); err != nil {
+		t.Errorf("running VM: %v", err)
+	}
+	if row := fetchStatusAllRow(t.Context(), "one"); row.Reach != reachStopped {
+		t.Errorf("status --all: %+v", row)
+	}
+
+	// No Lima: neither download it nor assume a listening VM is off.
+	downloads := lima.Downloads
+	if err := os.Remove(filepath.Join(v.Dir, "limactl")); err != nil {
+		t.Fatal(err)
+	}
+	if out := wantRun(t, 0, "ready", "ls"); strings.Count(out, "ready") != 2 || lima.Downloads != downloads {
+		t.Errorf("ls without Lima: %d downloads\n%s", lima.Downloads-downloads, out)
+	}
+	if err := vmDown(t.Context(), two, "two"); err != nil {
+		t.Errorf("without Lima: %v", err)
+	}
+}
+
 // On another computer the box is reached over the tailnet, and its VM is
 // left to the host that holds it.
 func TestVMFromAnotherComputer(t *testing.T) {
@@ -442,6 +548,7 @@ func TestVMStandaloneConfig(t *testing.T) {
 	wantRun(t, 1, "keelbox create 'my box.yaml'", "start", path)
 	wantRun(t, 0, "creating the VM", "create", path)
 	wantRun(t, 0, "", "stop", path, "--yes")
+	wantRun(t, 1, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy 'my box.yaml' --yes --discard-work\n", "destroy", path, "--yes")
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
 	wantRun(t, 0, "keelbox attach 'my box.yaml'", "start", path)
 	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
@@ -503,9 +610,21 @@ func TestUpVM(t *testing.T) {
 	if code != 0 || strings.Join(r.calls, " ") != "start devbox" || strings.Contains(warnings, "keelbox apply devbox") {
 		t.Errorf("exit %d, calls %v\n%s", code, r.calls, out)
 	}
-	for _, want := range []string{"keelbox resize devbox --cpus 2 --memory 8 --disk 80", "target.vm.autostart", "keelbox start devbox"} {
+	for _, want := range []string{
+		"keelbox up leaves the VM's size unchanged. To resize it, run keelbox resize devbox --cpus 2 --memory 8 --disk 80",
+		"keelbox up ignores --autostart on an existing VM. Set target.vm.autostart to login or off in ~/.config/keelbox/boxes/devbox.yaml and run keelbox start devbox",
+	} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	for _, memory := range []string{"12", "16"} {
+		code, out := upWith(t, &fakeRunner{signed: true}, nil, "up", "devbox", "--cpus", "6", "--memory", memory, "--disk", "64", "--autostart", "login")
+		want := "keelbox up leaves the VM's size unchanged. To resize it, run keelbox resize devbox --memory 16\n"
+		if code != 0 || strings.Contains(out, "ignores --autostart") ||
+			strings.Contains(out, "leaves the VM's size unchanged") != (memory == "16") ||
+			memory == "16" && !strings.Contains(out, want) {
+			t.Errorf("memory %s: exit %d\n%s", memory, code, out)
 		}
 	}
 }
@@ -772,5 +891,54 @@ func TestVMInterruptedBeforePin(t *testing.T) {
 	}
 	if saved, err := vmOf(cfg); err != nil || saved == nil || saved.Starting {
 		t.Fatalf("start still pending: %+v, %v", saved, err)
+	}
+}
+
+// While keelbox up works on a VM, or after it stopped part way, the way on
+// is keelbox up: nothing may point to start, or call the disk missing.
+func TestVMListedDuringSetup(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	wantRun(t, 0, "", "stop", "devbox", "--yes")
+	if err := saveUpState("devbox", upState{Via: viaVM, Stage: stageApplied}); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, stateNeedsSignIn+": keelbox up devbox", "ls")
+
+	r, err := vmOf(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(openVMs().Dir, "lima", r.Instance())); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveUpState("devbox", upState{Via: viaVM, Stage: stageConfigured}); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, stateNotCreated+": keelbox up devbox", "ls")
+}
+
+func TestVMRunningWithoutSSH(t *testing.T) {
+	isolate(t)
+	onMac(t)
+	cfg := vmBox(t, "devbox")
+	wantRun(t, 0, "", "create", "devbox")
+	r, err := vmOf(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(openVMs().Dir, "lima", r.Instance())
+	wantRun(t, 0, "", "stop", "devbox", "--yes")
+	// Its process lives and nothing listens on its port, as while it boots.
+	if err := os.WriteFile(filepath.Join(dir, "vz.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "the VM of devbox runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop devbox, then keelbox start devbox", "doctor", "devbox")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := vmDown(cancelled, cfg, "devbox"); !errors.Is(err, context.Canceled) {
+		t.Errorf("after Ctrl-C: %v", err)
 	}
 }

@@ -200,7 +200,7 @@ var commands = []cmdDoc{
 		examples: []example{{"keelbox destroy acme", "checks the projects, then asks for the box name"}},
 		flags: []flagDoc{
 			{"--yes", "delete without typing the box name; work that is only on the box still stops it"},
-			{"--discard-work", "skip the check: delete the server with whatever work is only on it"},
+			{"--discard-work", "skip the check and delete the box with whatever work is only on it"},
 		},
 	},
 	{

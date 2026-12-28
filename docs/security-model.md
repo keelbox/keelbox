@@ -158,7 +158,13 @@ The clean-shutdown marker and power state are in `/var/lib/keelbox/power/`, whic
 
 Every agent process, rootless Docker included, runs in one systemd slice with a memory ceiling (90% of RAM unless `users.agent.limits.memory` says otherwise), lower CPU and IO weight than system services, and a CPU quota with `users.agent.limits.cpu`, in root-owned drop-ins. At the ceiling the kernel stops one agent process and the watch run raises `out-of-memory`. apply denies the agent cron and at, which would run jobs outside the slice. Checked by doctor (`agent-limits`), tests against a simulated box and the end-to-end test.
 
-The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, but not the ceiling, quota or weights. With `limits: {memory: none}` and no other limit, the agent can use the whole machine. IO weight needs the `bfq` scheduler. The limits do not cover system Docker's containers, other accounts or package installs.
+Doctor checks the running slice's memory, swap and CPU limits. Where readable, it checks the slow-down mark on `app.slice`. A mark on the account slice belongs to the owner. The last drop-in to set each property wins. Doctor names the file and warns if it overrides a keelbox setting. A stale drop-in gives a warning. An unexplained mismatch or missing memory controller fails the check.
+
+In containers keelbox calculates byte limits from the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`. Root reads that fixed file with `cat` because the container's cgroup root is never delegated. Where root's path check refuses the cgroup tree, doctor asks the system manager for the account limits. It warns if they are unreadable. An active slice with `MemoryCurrent=[not set]` lacks memory control. Throttling counts and `out-of-memory` alerts need access to the cgroup counters.
+
+After [a resize](guides/resize-park-resume.md#when-you-resize-the-machine-yourself), the watch run can update only the agent slice, its work-slice marks and the primer for the new size. It waits only for a lower ceiling controlled by keelbox, allowing for rounding and small RAM changes. The watch run waits for 10% free under the new ceiling, discounting reclaimable file cache but counting shmem. It may read cache figures as the agent for this wait. Apply or a reload of a percentage can lower the ceiling sooner and stop work.
+
+The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, but not the ceiling, quota or weights. With `limits: {memory: none}` alone, keelbox removes its limits. Other drop-ins still apply. IO weight needs the `bfq` scheduler. The limits do not cover system Docker's containers, other accounts or package installs.
 
 ### Tampered downloads
 
@@ -199,7 +205,7 @@ A CLI's sandbox works inside the agent account, one command at a time. It runs t
 | SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
 | Other outbound traffic | open | as the CLI's network setting decides |
 | Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
-| Memory and CPU | memory capped by the agent's slice, at 90% of RAM unless `users.agent.limits.memory` says otherwise; CPU weighted below system services, and capped with `users.agent.limits.cpu`; `limits: {memory: none}` alone removes every limit | not covered |
+| Memory and CPU | memory capped by the agent's slice, at 90% of RAM unless `users.agent.limits.memory` says otherwise; CPU weighted below system services, and capped with `users.agent.limits.cpu`; `limits: {memory: none}` alone removes all keelbox limits | not covered |
 | The CLI's own file tools, hooks and local MCP servers | under every limit in this table | Claude Code: outside its sandbox. Codex: its file edits are inside; its pages do not say for hooks or MCP servers |
 | A command run outside the sandbox, approved or in a mode that turns it off | under every limit in this table | not covered |
 

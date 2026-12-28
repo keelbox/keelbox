@@ -84,7 +84,7 @@ func dayTwo(ctx context.Context, cmd string, e *engine.Env, stdout, stderr io.Wr
 	switch cmd {
 	case watch.Command:
 		e.Log = stdout
-		err = watch.Run(ctx, e, senders(e), time.Now().UTC())
+		err = watch.Run(ctx, e, senders(e), time.Now().UTC(), modules.Resize)
 	case modules.EventsCommand:
 		var r events.AgentRead
 		var d events.Delivery

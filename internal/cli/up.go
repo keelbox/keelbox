@@ -2009,7 +2009,7 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 	setInterruptNote(stepNote)
 	if !w.fresh {
 		w.logf("continuing %s (%s)", box, st.what(box))
-		w.ignoredFlags(box)
+		w.ignoredFlags(box, cfg)
 	}
 	save := func(stage string) error {
 		st.Stage, w.progressed = stage, true
@@ -2233,10 +2233,10 @@ func (st upState) boxName(cfg *config.Config) string {
 
 // ignoredFlags warns that choices given for a box already configured do
 // not change it.
-func (w *wizard) ignoredFlags(box string) {
+func (w *wizard) ignoredFlags(box string, cfg *config.Config) {
 	flags := []string{"provider", "size", "location", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"}
 	if w.via == viaVM {
-		w.ignoredVMFlags(firstNonEmpty(w.box, box))
+		w.ignoredVMFlags(box, cfg.Target.VM)
 	} else {
 		flags = append(flags, "cpus", "memory", "disk", "autostart")
 	}

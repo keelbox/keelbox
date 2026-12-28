@@ -261,12 +261,12 @@ Flags:
 ```
 <!-- keelbox ls --help: end -->
 
-`ls` reads local files and checks each local VM's SSH port on the host. It shows the last known tailnet address, otherwise the public address or `this computer`.
+`ls` checks each VM's Lima process files locally. If it cannot tell, it checks the host's SSH port. It shows the last known tailnet address, public address or `this computer`.
 
 | Status | Means | Command |
 |---|---|---|
 | `ready` | Set up. | |
-| `ready, sign-ins left` | Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
+| `ready, sign-ins left` | Set up, with sign-ins left. Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
 | `not created` | A cloud box whose server `up` has not created. | `keelbox up acme` |
 | `waiting for the server` | A cloud-config was printed; you create the server. | `keelbox up acme` |
 | `not applied` | Configured, or the server exists; the first apply has not run. | `keelbox up acme` |
@@ -274,12 +274,12 @@ Flags:
 | `needs sign-in` | Applied; the sign-ins are left. | `keelbox up acme` |
 | `signed in, apply pending` | Signed in; the closing apply is left. | `keelbox up acme` |
 | `parked since <date>` | No server; its disk is a snapshot. | `keelbox resume acme` |
-| `VM stopped` | The disk is present but the host's SSH port does not answer. | `keelbox start acme` |
+| `VM stopped` | The VM is off and its disk is present. | `keelbox start acme` |
 | `unreachable` | The VM's disk is missing. | Restore it at the path shown. |
-| `server destroyed <date>` | `keelbox destroy` deleted the server. | `keelbox up acme` or `keelbox forget acme` |
+| `server destroyed <date>`, `VM destroyed <date>` | `keelbox destroy` deleted it. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
-`Which box?`, `keelbox status` and `keelbox status --all` use the same words.
+`Which box?`, `keelbox status` and `keelbox status --all` use the same words, but call a destroyed VM `server destroyed` too.
 
 ### plan
 
@@ -340,6 +340,8 @@ Flags:
 
 Each step is checked, changed if needed and checked again. A failed step stops the run, except an agent CLI that fails to install: the run continues and exits 1. Every apply is recorded in the [logbook](box-files.md#logbook).
 
+A failed systemd reload stops apply. If a limit still differs after a successful reload, apply warns and continues. Recording the box's size after apply does not count as a change.
+
 - With provider `ssh` and an `--ssh-user` other than `target.ssh.user`, apply runs twice: as that account, then as the admin. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account).
 - In an LXC container without nesting, or without `/dev/net/tun` while Tailscale is on, apply stops before any change, exit 1, and prints the commands for the container's host: [an LXC container](../guides/troubleshooting.md#an-lxc-container).
 - An apply on a box never set up stops before any change, exit 1, when [it cannot reach github.com](../guides/troubleshooting.md#the-box-cannot-reach-github).
@@ -371,7 +373,9 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Each finding is `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. Only the box's scheduled doctor records its result and sends notifications. What a finding means: [check the box and fix problems](../guides/troubleshooting.md).
+Findings are `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. For two minutes after boot, an old watch heartbeat from before boot gives a warning. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+
+Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 
 ### status
 
@@ -394,14 +398,14 @@ Flags:
 ```
 <!-- keelbox status --help: end -->
 
-`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there.
+`status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there. The agent sees live memory use and the ceiling without sudo.
 
 `--all` reads the [status snapshot](box-files.md#the-status-snapshot) each box writes every two minutes, over ssh as the admin, with a 12-second limit per box.
 
 | `REACH` | Means |
 |---|---|
 | `ok` | Reached, and the snapshot is under 10 minutes old. |
-| `stale (HH:MM)` | The snapshot is older: the box's watch run has stopped. |
+| `stale (HH:MM)` | Over 10 minutes old. Allow two minutes after boot for a fresh snapshot. |
 | `unreachable` | ssh did not reach the box. The reason is under the table. |
 | `parked`, `server destroyed`, `VM stopped` | As in [ls](#ls). All allow exit 0. A stopped VM has `"reach":"stopped"` in JSON. |
 | `no status` | The box gave no snapshot. The reason is under the table. |
@@ -563,18 +567,18 @@ Examples:
 
 Flags:
   --yes           delete without typing the box name; work that is only on the box still stops it
-  --discard-work  skip the check: delete the server with whatever work is only on it
+  --discard-work  skip the check and delete the box with whatever work is only on it
 ```
 <!-- keelbox destroy --help: end -->
 
-- destroy deletes only a server that carries keelbox's labels, with the firewall and address it created.
+- destroy checks the VM's marks or the server's labels. It removes any firewall and address it created.
 - A no to either question, or a wrong box name, deletes nothing and exits 1.
-- The config stays, so `keelbox up acme` creates the server again. `keelbox ls` shows `server destroyed`.
+- The config stays. `keelbox up acme` creates a new VM or server.
 - A box with both a server and a parked snapshot loses both.
 - On AWS, while a snapshot of the box is still being made, destroy changes nothing, exit 1.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
-What the check for work reads, and what else to delete: [remove a box](../guides/removing-a-box.md).
+For the work check and the list of access to revoke, see [remove a box](../guides/removing-a-box.md).
 
 ### forget
 
