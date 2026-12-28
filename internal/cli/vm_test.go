@@ -788,4 +788,9 @@ func TestVMRunningWithoutSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRun(t, 1, "the VM of devbox runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop devbox, then keelbox start devbox", "doctor", "devbox")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := vmDown(cancelled, cfg, "devbox"); !errors.Is(err, context.Canceled) {
+		t.Errorf("after Ctrl-C: %v", err)
+	}
 }

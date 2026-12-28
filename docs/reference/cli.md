@@ -278,7 +278,7 @@ Flags:
 | `server destroyed <date>`, `VM destroyed <date>` | `keelbox destroy` deleted it. | `keelbox up acme` or `keelbox forget acme` |
 | `config error` | The config does not load. | `keelbox plan acme` |
 
-`Which box?`, `keelbox status` and `keelbox status --all` use the same words.
+`Which box?`, `keelbox status` and `keelbox status --all` use the same words, but call a destroyed VM `server destroyed` too.
 
 ### plan
 

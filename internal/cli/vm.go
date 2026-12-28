@@ -137,6 +137,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 			return vmStopped{cfg.Box, ref}
 		}
 		if !r.Listening(ctx) {
+			if ctx.Err() != nil {
+				return ctx.Err() // Ctrl-C says nothing about the VM
+			}
 			return fmt.Errorf("the VM of %s runs, and its SSH does not answer. If it has just started, try again in a minute. Otherwise turn it off and on: keelbox stop %s, then keelbox start %s", cfg.Box, ref, ref)
 		}
 		if !sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard).IsKnown() {
