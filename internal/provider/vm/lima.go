@@ -172,9 +172,14 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 		return State{}, err
 	}
 	// After an interrupted start, Lima can report Broken between writing
-	// the host agent PID and bringing up its socket. Recheck the marks on
+	// the host agent PID and bringing up its socket, and at a shutdown
+	// between the VM's exit and the host agent's. Recheck the marks on
 	// each attempt. Never force a shutdown on the strength of that status.
-	for deadline := time.Now().Add(10 * time.Second); r.Starting && in.Status == "Broken" && time.Now().Before(deadline); {
+	settle := 3 * time.Second
+	if r.Starting {
+		settle = 10 * time.Second
+	}
+	for deadline := time.Now().Add(settle); in.Status == "Broken" && time.Now().Before(deadline); {
 		select {
 		case <-ctx.Done():
 			return State{}, ctx.Err()

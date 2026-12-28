@@ -565,7 +565,7 @@ func (r *Record) Listening(ctx context.Context) bool {
 // SSHReady checks for the SSH greeting. The forward can still accept TCP
 // connections after the guest has stopped sshd.
 func (r *Record) SSHReady(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // a busy guest can be slow to greet
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", loopback(r.Port))
 	if err != nil {

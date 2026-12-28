@@ -421,11 +421,8 @@ func TestTwoStartsRaceForBudget(t *testing.T) {
 
 func TestPoolWakeDuringIdleShutdown(t *testing.T) {
 	for _, budget := range []string{"off", "8"} {
-		t.Run(budget+"/start/no-greeting", func(t *testing.T) {
-			testPoolWait(t, budget, "start", "no-greeting")
-		})
 		for _, cmd := range []string{"start", "up", "attach"} {
-			for _, guest := range []string{"booting", "stopping", "hung"} {
+			for _, guest := range []string{"booting", "stopping", "hung", "no-greeting", "interrupted"} {
 				t.Run(budget+"/"+cmd+"/"+guest, func(t *testing.T) {
 					testPoolWait(t, budget, cmd, guest)
 				})
@@ -459,6 +456,8 @@ func testPoolWait(t *testing.T, budget, cmd, guest string) {
 	synctest.Test(t, func(t *testing.T) {
 		defer lima.PowerOff(r.Instance())
 		begin := time.Now()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		switch guest {
 		case "booting":
 			// Bring up SSH during a poll. The new listener blocks in
@@ -472,17 +471,26 @@ func testPoolWait(t *testing.T, budget, cmd, guest string) {
 				}
 			}
 		case "stopping":
-			time.AfterFunc(4*time.Minute, func() { lima.PowerOff(r.Instance()) })
+			// Lima says Broken from the VM's exit to its host agent's.
+			lima.Hook = func(command string) {
+				if command == "list" && time.Since(begin) >= 4*time.Minute {
+					lima.Hook = nil
+					lima.BrokenOnce = true
+					time.AfterFunc(time.Second/4, func() { lima.PowerOff(r.Instance()) })
+				}
+			}
+		case "interrupted":
+			time.AfterFunc(time.Minute, cancel)
 		}
 		var out bytes.Buffer
 		var code int
 		switch cmd {
 		case "start":
-			code, _ = vmCommand(t.Context(), cmd, cfg, options{}, nil, &out, &out)
+			code, _ = vmCommand(ctx, cmd, cfg, options{}, nil, &out, &out)
 		case "up":
-			code = (realRunner{}).vmReady(t.Context(), cfg, options{}, false, &out, &out)
+			code = (realRunner{}).vmReady(ctx, cfg, options{}, false, &out, &out)
 		case "attach":
-			code = cmdAttach(t.Context(), cfg, options{}, &out, &out)
+			code = cmdAttach(ctx, cfg, options{}, &out, &out)
 		}
 		elapsed := time.Since(begin)
 		if !strings.Contains(out.String(), "waiting for SSH, or for the VM to shut down (up to five minutes)") {
@@ -496,7 +504,11 @@ func testPoolWait(t *testing.T, budget, cmd, guest string) {
 		switch {
 		case guest == "no-greeting":
 			if code != 0 || !r.Listening(t.Context()) {
-				t.Errorf("start rejected a listening port: %s", out.String())
+				t.Errorf("%s rejected a listening port: %s", cmd, out.String())
+			}
+		case guest == "interrupted":
+			if code != 1 || elapsed != time.Minute || !strings.Contains(out.String(), "stopped waiting for blue. Carry on with keelbox "+cmd+" blue") {
+				t.Errorf("interrupted after %s, exit %d: %s", elapsed, code, out.String())
 			}
 		case guest == "hung":
 			if code != 1 || elapsed != 5*time.Minute || !strings.HasSuffix(strings.TrimSpace(out.String()), "keelbox stop blue, then keelbox start blue") {

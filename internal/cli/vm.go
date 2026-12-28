@@ -407,12 +407,12 @@ func (v *vmRun) waitForVM(r *vm.Record, cmd string) (vm.State, error) {
 	for {
 		select {
 		case <-ctx.Done():
-			if err := v.ctx.Err(); err != nil {
-				return st, err
+			if v.ctx.Err() != nil {
+				return st, fmt.Errorf("stopped waiting for %s. Carry on with %s", r.Box, v.again(cmd))
 			}
-			// As before, start only needs an open port. Give a shutdown
+			// With an open port ssh's own timeout decides. Give a shutdown
 			// the full interval first, since the forward can outlive sshd.
-			if cmd == "start" && r.Listening(v.ctx) {
+			if r.Listening(v.ctx) {
 				return st, nil
 			}
 			return st, v.noSSH()

@@ -152,9 +152,10 @@ systemctl start keelbox-watch.service`)
 	// A quiet job behind a detached prompt.
 	agent(0, "tmux new-window -d -n kb-job && tmux send-keys -t kb-job 'sleep 600 &' Enter && sleep 2")
 	h.run(0, "pool", "idle", "kb-one", "62")
-	// Checked once this login has closed, which would count too.
-	admin("systemd-run --quiet --on-active=15s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
-	time.Sleep(35 * time.Second)
+	// Checked once this login has closed, which would count too. keelbox
+	// keeps its SSH connection for a minute.
+	admin("systemd-run --quiet --on-active=75s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
+	time.Sleep(90 * time.Second)
 	want(t, h.run(0, "pool", "idle", "kb-one"), "pane process sleep")
 	agent(0, "tmux kill-window -t kb-job; pkill -x sleep || true")
 
