@@ -132,8 +132,9 @@ func vmDown(ctx context.Context, cfg *config.Config, ref string) error {
 		return err
 	}
 	if r != nil {
-		if openVMs().Stopped(ctx, r) {
-			if err := openVMs().CheckDisk(r); err != nil {
+		vms := openVMs().WithRef(cfg.Box, ref)
+		if vms.Stopped(ctx, r) {
+			if err := vms.CheckDisk(r); err != nil {
 				return err
 			}
 			return vmStopped{cfg.Box, ref}
@@ -230,8 +231,9 @@ type vmRun struct {
 
 func newVMRun(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) *vmRun {
 	view := newStepView(stdout, o, func(f string, a ...any) { say(stdout, o.style, o.style.Pointer(), fmt.Sprintf(f, a...)) })
-	return &vmRun{ctx: ctx, cfg: cfg, o: o, p: p, vms: openVMs(), view: view,
-		stdout: view.writer(stdout), stderr: view.writer(stderr), ref: boxRef(cfg, o.configFile)}
+	ref := boxRef(cfg, o.configFile)
+	return &vmRun{ctx: ctx, cfg: cfg, o: o, p: p, vms: openVMs().WithRef(cfg.Box, ref), view: view,
+		stdout: view.writer(stdout), stderr: view.writer(stderr), ref: ref}
 }
 
 func (v *vmRun) fail(err error) int {
@@ -326,7 +328,7 @@ func (v *vmRun) ready(cmd string, create bool) error {
 
 func (v *vmRun) make(retry string) (*vm.Record, error) {
 	size, host := vmSize(v.cfg.Target.VM), vmHost(v.ctx)
-	if err := vmUnsupported(host, retry, v.cfg.Box); err != nil {
+	if err := vmUnsupported(host, retry, ""); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(host.Fits(size), host.Room()); err != nil {
@@ -358,6 +360,14 @@ func (v *vmRun) make(retry string) (*vm.Record, error) {
 func (v *vmRun) showDownloads(step string) {
 	what := ""
 	v.vms.Progress = func(w string, done, total int64) {
+		if total == 0 {
+			if w != what {
+				what = w
+				v.view.begin("Waiting for "+w, "")
+				v.view.say("waiting for %s", w)
+			}
+			return
+		}
 		if w != what {
 			what = w
 			v.view.begin("Downloading "+w, "")
@@ -394,7 +404,7 @@ func (v *vmRun) boot(r *vm.Record, cmd string) error {
 				return err
 			}
 			v.showDownloads("Starting the VM")
-			_ = v.vms.EnsureLima(v.ctx) // offline, the installed Lima will do
+			v.vms.UpgradeLima(v.ctx) // offline, the installed Lima will do
 			l, err := poolLock(v.ctx, again, false)
 			if err != nil {
 				return err
@@ -646,7 +656,7 @@ func (v *vmRun) resize() int {
 			return code
 		}
 		v.showDownloads("Resizing the VM")
-		_ = v.vms.EnsureLima(v.ctx)
+		v.vms.UpgradeLima(v.ctx)
 	}
 	l, err := poolLock(v.ctx, cmd, false)
 	if err != nil {

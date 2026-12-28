@@ -323,7 +323,7 @@ func wakeForAttach(ctx context.Context, cfg *config.Config, o options, out, stde
 	}
 	// Another process can take the loopback port while the VM is off.
 	// Lima knows whether to wake it. Start will pick a free port.
-	st, err := openVMs().Inspect(ctx, r)
+	st, err := openVMs().WithRef(cfg.Box, boxRef(cfg, o.configFile)).Inspect(ctx, r)
 	if err != nil || st.Running && !r.Starting && !r.Stopping && r.SSHReady(ctx) {
 		return err
 	}

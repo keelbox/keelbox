@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -20,6 +21,7 @@ import (
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/provider/vm/vmtest"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 var guest = vm.Guest{Admin: "admin", Keys: []string{"ssh-ed25519 AAAA one's $(key)"}, Size: vm.Size{CPUs: 2, MemoryGiB: 4, DiskGiB: 64}}
@@ -105,10 +107,11 @@ func TestLifecycle(t *testing.T) {
 	if again, err := v.Load("devbox"); again != nil || err != nil || len(l.Instances) != 0 || r.Autostart() != config.AutostartOff {
 		t.Errorf("after delete: %+v, %v, %v", again, err, l.Instances)
 	}
-	for _, dir := range []string{v.Dir, v.Cache} {
-		if left, _ := os.ReadDir(dir); len(left) != 0 {
-			t.Errorf("left in %s: %v", dir, left)
-		}
+	if left, err := os.ReadDir(v.Dir); err != nil || len(left) != 1 || left[0].Name() != "lima.lock" {
+		t.Errorf("after last VM: %v, %v", left, err)
+	}
+	if left, _ := os.ReadDir(v.Cache); len(left) != 0 {
+		t.Errorf("left in %s: %v", v.Cache, left)
 	}
 	want := []string{"create", "start", "stop", "edit", "autostart enable --condition=login --keep-alive=false", "autostart disable", "delete"}
 	for i, c := range l.Calls {
@@ -356,7 +359,7 @@ func TestBrokenVM(t *testing.T) {
 		t.Error("started")
 	} else {
 		before, after, ok := strings.Cut(err.Error(), "power cut and can lose what was being written")
-		if !ok || !strings.Contains(before, "keelbox ssh devbox --admin -- sudo systemctl poweroff, then keelbox start devbox") ||
+		if !ok || !strings.Contains(before, "keelbox ssh devbox --admin -- sudo systemctl poweroff. Wait until LIMA_HOME=") || !strings.Contains(before, " list "+r.Instance()+" shows it stopped, then run keelbox start devbox") ||
 			!strings.Contains(after, "stop --force "+r.Instance()+" && keelbox start devbox") {
 			t.Errorf("shutdown advice: %v", err)
 		}
@@ -375,6 +378,9 @@ func TestMissingDisk(t *testing.T) {
 	disk := filepath.Join(v.Dir, "lima", r.Instance(), "disk")
 	if err := os.Rename(disk, disk+".moved"); err != nil {
 		t.Fatal(err)
+	}
+	if err := v.WithRef("other", "'my box.yaml'").CheckDisk(r); err == nil || !strings.Contains(err.Error(), "keelbox destroy devbox --discard-work") {
+		t.Errorf("used another box's config: %v", err)
 	}
 	l.Calls = nil
 	if err := v.Start(ctx, r); err == nil || !strings.Contains(err.Error(), disk) || len(l.Calls) != 0 {
@@ -638,18 +644,18 @@ func TestLimactlThatHangs(t *testing.T) {
 
 func TestDownloads(t *testing.T) {
 	ctx := context.Background()
-	t.Run("one at a time", func(t *testing.T) {
+	t.Run("one image at a time", func(t *testing.T) {
 		v, l := vmtest.New(t)
 		var second error
-		v.Progress = func(string, int64, int64) {
-			if second == nil {
+		v.Progress = func(what string, _, _ int64) {
+			if second == nil && strings.HasPrefix(what, "Ubuntu") {
 				other := *v
 				other.Progress = nil
 				_, second = other.Create(ctx, "other", guest)
 			}
 		}
 		create(t, v, "devbox")
-		if second == nil || !strings.Contains(second.Error(), "another keelbox is downloading Lima") || l.Downloads != 2 {
+		if second == nil || !strings.Contains(second.Error(), "another keelbox is downloading Ubuntu") || l.Downloads != 2 {
 			t.Errorf("the second one: %v; %d downloads", second, l.Downloads)
 		}
 	})
@@ -783,6 +789,49 @@ func TestLinuxLimaReplacement(t *testing.T) {
 	}
 }
 
+func TestConcurrentLimaInstall(t *testing.T) {
+	for _, command := range []string{"create", "inspect"} {
+		t.Run(command, func(t *testing.T) {
+			v, l := vmtest.New(t)
+			v.OS, v.Arch = "linux", "amd64"
+			r := create(t, v, "blue")
+			if err := os.Remove(filepath.Join(v.Dir, "limactl-linux")); err != nil {
+				t.Fatal(err)
+			}
+			other := *v
+			if command == "inspect" {
+				// Inspection accepts an intact installation even if it
+				// came from a different release.
+				pins := *v.Pins
+				pins.Lima.SHA256 = map[string]string{"linux-amd64": strings.Repeat("0", 64)}
+				other.Pins = &pins
+			}
+			synctest.Test(t, func(t *testing.T) {
+				done := make(chan error, 1)
+				v.Progress = func(string, int64, int64) {
+					v.Progress = nil
+					go func() {
+						var err error
+						if command == "create" {
+							_, err = other.Create(t.Context(), "green", guest)
+						} else {
+							_, err = other.Inspect(t.Context(), r)
+						}
+						done <- err
+					}()
+					synctest.Wait() // the second command is waiting for Lima
+				}
+				if _, err := v.Inspect(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil || l.Downloads != 3 || len(v.Missing()) != 0 {
+					t.Errorf("second command: %v, downloads %d, missing %v", err, l.Downloads, v.Missing())
+				}
+			})
+		})
+	}
+}
+
 func TestOlderLimaOffline(t *testing.T) {
 	v, l := vmtest.New(t)
 	r := used(t, v, "blue")
@@ -796,9 +845,15 @@ func TestOlderLimaOffline(t *testing.T) {
 		t.Fatalf("inspect fetched Lima: %v, downloads %d", err, l.Downloads)
 	}
 	// The new archive fails verification. The installed one still works.
-	if err := v.EnsureLima(t.Context()); err == nil {
-		t.Fatal("took an archive with the wrong checksum")
+	v.Progress = func(string, int64, int64) {
+		v.Progress = nil
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := v.Inspect(ctx, r); err != nil {
+			t.Errorf("inspect during upgrade: %v", err)
+		}
 	}
+	v.UpgradeLima(t.Context())
 	if err := v.Start(t.Context(), r); err != nil || l.Downloads != 3 {
 		t.Fatalf("start: %v, downloads %d", err, l.Downloads)
 	}
@@ -808,6 +863,57 @@ func TestOlderLimaOffline(t *testing.T) {
 	l.Fail["list"] = syscall.ENOEXEC
 	if _, err := v.Inspect(t.Context(), r); err == nil || !strings.Contains(err.Error(), "SHA-256") || l.Downloads != 4 {
 		t.Fatalf("did not try to replace unusable legacy Lima: %v, downloads %d", err, l.Downloads)
+	}
+}
+
+// Another keelbox that fetches Lima, however slowly, does not keep a VM off
+// that can start on the Lima here. One without any Lima waits, and says so.
+func TestLimaLockHeld(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := used(t, v, "blue")
+	old := v.Pins.Lima.SHA256["darwin-arm64"]
+	v.Pins.Lima.SHA256["darwin-arm64"] = strings.Repeat("0", 64)
+	lock, err := runlock.Own(filepath.Join(v.Dir, "lima.lock"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloads := l.Downloads
+	v.UpgradeLima(t.Context())
+	if err := v.Start(t.Context(), r); err != nil || l.Downloads != downloads {
+		t.Fatalf("start: %v, %d downloads", err, l.Downloads-downloads)
+	}
+	v.Pins.Lima.SHA256["darwin-arm64"] = old
+	if err := os.Remove(filepath.Join(v.Dir, "limactl")); err != nil {
+		t.Fatal(err)
+	}
+	var waited string
+	v.Progress = func(what string, _, total int64) {
+		if total == 0 {
+			waited = what
+			lock.Unlock()
+		}
+	}
+	if _, err := v.Inspect(t.Context(), r); err != nil || waited != "another keelbox to install Lima" || l.Downloads != downloads+1 {
+		t.Fatalf("inspect: %v, waited for %q, %d downloads", err, waited, l.Downloads-downloads)
+	}
+}
+
+func TestLimaRetryAfterENOEXEC(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := used(t, v, "blue")
+	starts := 0
+	l.Hook = func(cmd string) {
+		if cmd == "start" {
+			starts++
+			if starts == 1 {
+				l.Fail[cmd] = syscall.ENOEXEC
+			} else {
+				delete(l.Fail, cmd)
+			}
+		}
+	}
+	if err := v.Start(t.Context(), r); err != nil || starts != 2 || l.Downloads != 3 || !r.Listening(t.Context()) {
+		t.Fatalf("start: %v, %d attempts, %d downloads", err, starts, l.Downloads)
 	}
 }
 
@@ -1003,18 +1109,20 @@ func TestPasstErrorReachesStart(t *testing.T) {
 	v.OS, v.Arch = "linux", "amd64"
 	r := create(t, v, "blue")
 	file := filepath.Join(l.Instances[r.Instance()].Dir, "keelbox-qemu.err")
-	l.Hook = func(cmd string) {
-		if cmd == "start" {
-			if err := os.WriteFile(file, []byte("starting passt: address already in use\n"), 0o600); err != nil {
-				t.Fatal(err)
+	l.Fail["start"] = errors.New("host agent exited")
+	for _, msg := range []string{"starting passt: address already in use", vm.ProbeTimeout} {
+		l.Hook = func(cmd string) {
+			if cmd == "start" {
+				if err := os.WriteFile(file, []byte(msg+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
-	}
-	l.Fail["start"] = errors.New("host agent exited")
-	if err := v.Start(t.Context(), r); err == nil || !strings.Contains(err.Error(), "address already in use") {
-		t.Fatalf("start: %v", err)
-	}
-	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("left startup error behind")
+		if err := v.Start(t.Context(), r); err == nil || !strings.Contains(err.Error(), msg) || !strings.HasSuffix(err.Error(), "to try again: keelbox up blue") {
+			t.Fatalf("start: %v", err)
+		}
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("left startup error behind")
+		}
 	}
 }

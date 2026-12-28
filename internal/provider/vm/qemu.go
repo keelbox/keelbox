@@ -37,6 +37,9 @@ var passtVersion = regexp.MustCompile(`^passt (?:(?:0\.0~git)?(\d{8}|\d{4}_\d{2}
 
 func passtProblem(ctx context.Context, exe, arch string) string {
 	out, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
+	if ctx.Err() != nil {
+		return ProbeTimeout
+	}
 	line, _, _ := strings.Cut(string(out), "\n")
 	var date string
 	if m := passtVersion.FindStringSubmatch(line); m != nil {
@@ -50,12 +53,15 @@ func passtProblem(ctx context.Context, exe, arch string) string {
 			}
 			return r
 		}, line)
-		return fmt.Sprintf("passt --version printed %.120q. ", line) + need + installVMTools(arch)
+		return fmt.Sprintf("passt --version printed %.120q. ", line) + need + ". Ubuntu 24.04's package is too old" + installVMTools(arch)
 	}
 	if date < "20241211" {
 		return line + " is too old. " + need + installVMTools(arch)
 	}
 	out, err = exec.CommandContext(ctx, exe, "--help").CombinedOutput()
+	if ctx.Err() != nil {
+		return ProbeTimeout
+	}
 	if err != nil || !strings.Contains(string(out), "--no-map-gw") || !strings.Contains(string(out), "--fd") {
 		return "update passt to a version with --fd and --no-map-gw" + installVMTools(arch)
 	}
@@ -96,8 +102,10 @@ func linuxProblem(ctx context.Context, arch string) string {
 // ProbeTimeout calls for a retry of the command, not a package change.
 const ProbeTimeout = "checking QEMU and passt took too long"
 
+const probeLimit = 20 * time.Second
+
 func linuxTools(ctx context.Context, arch string) (problem string) {
-	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+	probe, cancel := context.WithTimeout(ctx, probeLimit)
 	defer cancel()
 	defer func() {
 		if errors.Is(probe.Err(), context.DeadlineExceeded) {
@@ -293,11 +301,14 @@ func QEMUHelper(args []string) (handled bool, err error) {
 	defer network.Close()
 	syscall.CloseOnExec(pair[0])
 	syscall.CloseOnExec(pair[1])
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if problem := passtProblem(ctx, "/usr/bin/passt", runtime.GOARCH); problem != "" {
+	probe, cancelProbe := context.WithTimeout(context.Background(), probeLimit)
+	problem := passtProblem(probe, "/usr/bin/passt", runtime.GOARCH)
+	cancelProbe()
+	if problem != "" {
 		return true, errors.New(problem)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if err := startPasst(ctx, "/usr/bin/passt", dns, port, network); err != nil {
 		return true, err
 	}

@@ -104,6 +104,24 @@ func TestLinuxToolsTimeout(t *testing.T) {
 	if got := linuxTools(ctx, "amd64"); got != ProbeTimeout {
 		t.Errorf("timeout: %q", got)
 	}
+	if got := passtProblem(ctx, "/usr/bin/passt", "amd64"); got != ProbeTimeout {
+		t.Errorf("launcher timeout: %q", got)
+	}
+	exe := filepath.Join(t.TempDir(), "passt")
+	script := `#!/bin/sh
+case "$1" in
+  --version) echo "passt 2024_12_11.09478d5" ;;
+  --help) exec sleep 5 ;;
+esac
+`
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	help, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	if got := passtProblem(help, exe, "amd64"); got != ProbeTimeout {
+		t.Errorf("passt --help timeout: %q", got)
+	}
 }
 
 func TestPasstPrerequisites(t *testing.T) {
@@ -153,7 +171,7 @@ esac
 			continue
 		}
 		if !strings.Contains(why, tc.want+". keelbox needs a dated passt build from 2024-12-11 or later") ||
-			strings.Contains(why, "too old") != (tc.want == "too old") || strings.Contains(why, "Copyright") {
+			strings.Contains(why, "Ubuntu 24.04's package is too old") != strings.HasPrefix(tc.want, "printed") || strings.Contains(why, "Copyright") {
 			t.Errorf("passt %q: %q", tc.version, why)
 		}
 	}

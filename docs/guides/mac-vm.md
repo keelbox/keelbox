@@ -5,23 +5,23 @@ keelbox up devbox --provider vm
 keelbox attach devbox
 ```
 
-keelbox runs Ubuntu 24.04 on this computer in a VM. There is no cloud account or bill.
+keelbox runs Ubuntu 24.04 locally without a cloud account or bill.
 
 ## What you need
 
 Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk file grows to your chosen limit.
 
-On a Mac you need Apple silicon and macOS 13 or later. There is nothing else to install.
+Macs need Apple silicon and macOS 13 or later. Nothing else to install.
 
 On Linux use the native amd64 or arm64 build, glibc 2.34 or later and a regular account with read and write access to `/dev/kvm`. You need QEMU 7.2 or later, its image tools, UEFI firmware, OpenSSH, passt and an upstream IPv4 nameserver.
 
-keelbox requires passt dated 2024-12-11 or later. Ubuntu 24.04's package is older and lets guests reach host loopback. On Ubuntu 26.04 install the packages for your CPU.
+Use Ubuntu 26.04 or another system with passt dated 2024-12-11 or later. Ubuntu 24.04's older package lets guests reach host loopback.
 
 ```sh
-# amd64
+# Ubuntu 26.04, amd64
 sudo apt install qemu-system-x86 ovmf qemu-utils passt openssh-client
 
-# arm64
+# Ubuntu 26.04, arm64
 sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils passt openssh-client
 ```
 
@@ -44,7 +44,7 @@ keelbox start devbox
 
 `stop` waits up to five minutes for Ubuntu to shut down and keeps the disk. `keelbox ls`, `status` and `ssh` leave stopped VMs off. So does `attach`, unless you [share memory across boxes](#share-memory-across-boxes).
 
-If the Linux host runs out of disk space, QEMU pauses the VM and SSH hangs. Free some space, then run `keelbox stop devbox` and `keelbox start devbox`.
+If the Linux host disk fills, QEMU pauses and SSH hangs. Free some space. QEMU stays paused, so Ubuntu cannot shut down. `keelbox stop devbox` takes over three minutes. Lima then cuts power to the VM, risking loss of writes in progress. Restart with `keelbox start devbox`.
 
 For automatic starts set `target.vm.autostart: login` (default `"off"`) and run `keelbox start devbox`. Your last box selection stays unchanged. macOS uses a login item.
 
@@ -109,4 +109,4 @@ For idle shutdown choose 2 to 1440 minutes while the VM runs. Checks run every t
 
 SSH commands, open agents, a running Remote Control service, containers, backups and package installs keep the VM awake.
 
-Other root services, cron jobs and timers can go unnoticed, and shutdown ends running processes. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.
+Other root services, cron jobs and timers can go unnoticed. Shutdown ends them. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.

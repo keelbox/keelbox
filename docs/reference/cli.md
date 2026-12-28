@@ -1230,6 +1230,7 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `vm-memory-gib`, `vm-pool.lock` | VM budget and lock. |
 | `vm/<box>.json`, `vm/<box>.yaml` | VM record and forgotten config for `up`. |
 | `vm-ports.lock` | SSH port allocation. |
+| `vm/lima.lock` | Lima installation lock, kept after `destroy`. |
 | `vm/limactl` (Mac), `vm/limactl-linux` (Linux), `vm/lima/` | Lima, `.sha256` stamp, disks and admin SSH private key in `_config/`. |
 | `up-draft.json` | Unfinished setup answers. |
 | `boxes/<box>.up.json` | Progress, pending sign-ins and answers until creation. |
