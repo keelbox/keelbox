@@ -152,11 +152,17 @@ systemctl start keelbox-watch.service`)
 	// A quiet job behind a detached prompt.
 	agent(0, "tmux new-window -d -n kb-job && tmux send-keys -t kb-job 'sleep 600 &' Enter && sleep 2")
 	h.run(0, "pool", "idle", "kb-one", "62")
-	// Checked once this login has closed, which would count too. keelbox
-	// keeps its SSH connection for a minute.
-	admin("systemd-run --quiet --on-active=75s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
-	time.Sleep(90 * time.Second)
-	want(t, h.run(0, "pool", "idle", "kb-one"), "pane process sleep")
+	// An open login would answer first. keelbox keeps its connection for a
+	// minute, and Lima's closes five minutes after the VM starts.
+	var idle string
+	for range 6 {
+		admin("systemd-run --quiet --on-active=75s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
+		time.Sleep(90 * time.Second)
+		if idle = h.run(0, "pool", "idle", "kb-one"); !strings.Contains(idle, "a login is open") {
+			break
+		}
+	}
+	want(t, idle, "pane process sleep")
 	agent(0, "tmux kill-window -t kb-job; pkill -x sleep || true")
 
 	h.run(0, "pool", "4")
