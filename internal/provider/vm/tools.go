@@ -97,9 +97,9 @@ func (v *VMs) ensureLima(ctx context.Context) error {
 	return v.fetchLima(ctx, v.limaCurrent)
 }
 
-// upgradeLima fetches the pinned Lima if it can. Without a network, or while
+// UpgradeLima fetches the pinned Lima if it can. Without a network, or while
 // another keelbox fetches it, the one that is here will do.
-func (v *VMs) upgradeLima(ctx context.Context) {
+func (v *VMs) UpgradeLima(ctx context.Context) {
 	if v.limaCurrent() {
 		return
 	}
@@ -225,6 +225,9 @@ func extract(tgz, name, dest string, digest io.Writer) error {
 	}
 }
 
+// ErrDownloading means another command is fetching the same file.
+var ErrDownloading = errors.New("another keelbox is downloading")
+
 // stall is how long a download may go without a byte.
 const stall = time.Minute
 
@@ -244,7 +247,10 @@ func (v *VMs) download(ctx context.Context, what, url, sum, dest string) error {
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another keelbox is downloading %s; try again when it is done", what)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("%w %s", ErrDownloading, what)
+		}
+		return err
 	}
 	if err := v.fetch(ctx, what, url, f); err != nil {
 		return fmt.Errorf("download %s from %s: %w. Run the same command again to carry on from there", what, url, err)

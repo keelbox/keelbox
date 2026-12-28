@@ -42,7 +42,9 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/run/keelbox.lock` | 0600 root | Held exclusively by `apply`. Unattended runs hold it shared and skip while an apply holds it. |
 | `/run/keelbox-daytwo.lock` | 0600 root | Held by one unattended run at a time. |
 | `/run/keelbox-installs.lock` | 0600 root | Held by the install service, `keelbox approve` and `keelbox deny`, the only writers of `requests.json`. |
-| `/var/lib/keelbox/watch/state.json` | 0644 root, dir 0755 | The watch run's heartbeat, boot ID, watchdog restarts and give-ups, disk alerts sent, last session save and pending update count. A heartbeat over 10 minutes old fails doctor. For two minutes after boot, a heartbeat from an earlier boot only warns. Apply and the watch run record the size used for limits here. The watch run also records any pending resize. |
+| `/run/keelbox-vm` | root | The local VM's instance ID, written at boot. |
+| `/var/lib/keelbox/watch/vm-idle` | 0600 root | Optional idle shutdown interval and instance ID. |
+| `/var/lib/keelbox/watch/state.json` | 0644 root, dir 0755 | Watch heartbeat, boot ID, watchdog restarts and give-ups, disk alerts sent, last session save, pending update count, size used for limits and any pending resize. With idle shutdown, the VM instance ID, interval, check times and last reason for staying awake, which can include a process name and PID. A heartbeat over 10 minutes old fails doctor. For two minutes after boot, a heartbeat from an earlier boot only warns. |
 | `/var/lib/keelbox/watch/resume.json` | 0600 root | Written before keelbox reboots the box and at every orderly shutdown: each tmux pane that ran Claude Code or Codex and the command that reopens its conversation. Removed once replayed after boot, or 20 minutes after the boot if a pane did not come back. |
 | `/var/lib/keelbox/power/state.json` | 0644 root, dir 0755 | The current boot and the last unclean shutdown found, and when it was reported. |
 | `/var/lib/keelbox/power/clean-shutdown` | 0644 root | Touched at every orderly shutdown and removed at boot. A boot without it followed a power loss, crash or hard reset. |
@@ -115,7 +117,7 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 
 | Path | Module | Notes |
 |---|---|---|
-| `/etc/ssh/sshd_config.d/50-keelbox-vm.conf` | none | Only on a local VM, written at each start and not by apply: `UnusedConnectionTimeout`, so that the connection Lima starts the VM over does not count as a login for good. By this file keelbox also knows that there is no public SSH to close. |
+| `/etc/ssh/sshd_config.d/50-keelbox-vm.conf` | none | Only on a local VM, written at each start and not by apply: `UnusedConnectionTimeout`, so that the connection Lima starts the VM over does not count as a login for good. It can hold back idle shutdown for the first five minutes. By this file keelbox also knows that there is no public SSH to close. |
 | `/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf` | host | Only while public SSH is closed: `DenyUsers *` on non-tailnet, non-loopback addresses. |
 | `/etc/ssh/sshd_config.d/01-keelbox.conf` | host | Key-only SSH, no root login, no X11 forwarding, no agent forwarding for the agent. Numbered `01-` because sshd keeps the first value it reads. Validated with `sshd -t` and rolled back on failure; sshd is reloaded, not restarted. |
 | `/etc/cloud/cloud.cfg.d/99-keelbox.cfg` | host | Only where cloud-init identifies AWS: `ssh_deletekeys: false`, `preserve_hostname: true`, `users: []`, so a disk booted on a new instance (after `resize` or `resume`) keeps its host keys, hostname and accounts. Also written for `provider: ssh` machines on AWS. See [AWS](clouds.md#aws-lightsail). |

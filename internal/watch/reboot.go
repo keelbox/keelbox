@@ -96,19 +96,10 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 			}
 		}
 	}
-	if agent.Home != "" {
-		// Claude Code and Codex write each conversation as they go.
-		out, _ := bounded(ctx, e.X, system.As(agent.Name, "find", agent.Home+"/.claude/projects", agent.Home+"/.codex/sessions",
-			"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit"))
-		if strings.TrimSpace(out) != "" {
-			return "an agent conversation was written in the last " + minutes(recently)
-		}
-	}
-	if why := claudeAtWork(ctx, e); why != "" {
+	// A failed search is not evidence of work. An unreadable directory
+	// must not defer update reboots indefinitely.
+	if why, _ := agentActivity(ctx, e, cpu, false); why != "" {
 		return why
-	}
-	if cpu > busyCPU {
-		return fmt.Sprintf("the agent's processes used %.0f%% of the CPUs", cpu)
 	}
 	if e.Cfg.BackupEnabled() {
 		if out, _ := bounded(ctx, e.X, system.C("systemctl", "is-active", backup.Unit)); strings.HasPrefix(strings.TrimSpace(out), "activ") {
@@ -116,6 +107,46 @@ func Busy(ctx context.Context, e *engine.Env, cpu float64, now time.Time) string
 		}
 	}
 	return ""
+}
+
+// Idle shutdown needs to distinguish a CLI that has never run from a
+// search that failed. For update reboots search all paths as before.
+func findAgentFiles(ctx context.Context, e *engine.Env, strict bool, paths []string, args ...string) (string, error) {
+	agent := e.AgentUser()
+	if agent.Home == "" {
+		return "", errors.New("agent home unavailable")
+	}
+	var dirs []string
+	for _, path := range paths {
+		dir := agent.Home + "/" + path
+		if strict {
+			info, err := e.FS(agent.Name).Stat(dir)
+			if err != nil {
+				return "", err
+			}
+			if !info.Exists {
+				continue
+			}
+		}
+		dirs = append(dirs, dir)
+	}
+	if len(dirs) == 0 {
+		return "", nil
+	}
+	return bounded(ctx, e.X, system.As(agent.Name, "find", append(dirs, args...)...))
+}
+
+func agentActivity(ctx context.Context, e *engine.Env, cpu float64, strict bool) (string, error) {
+	out, err := findAgentFiles(ctx, e, strict, []string{".claude/projects", ".codex/sessions"},
+		"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit")
+	if out != "" {
+		return "an agent conversation was written in the last " + minutes(recently), err
+	}
+	why, sessionErr := claudeAtWork(ctx, e, strict)
+	if why == "" && cpu > busyCPU {
+		why = fmt.Sprintf("the agent's processes used %.0f%% of the CPUs", cpu)
+	}
+	return why, errors.Join(err, sessionErr)
 }
 
 // loginInUse says whose login is in use: a desktop session at all, or a
@@ -246,12 +277,16 @@ func Restart(ctx context.Context, e *engine.Env, why string, now time.Time) erro
 	if _, err := e.X.Run(ctx, system.C("systemd-run", "--quiet", "--on-active="+strconv.Itoa(int(RebootDelay.Seconds())), "--timer-property=AccuracySec=1s", "systemctl", "reboot")); err != nil {
 		return fmt.Errorf("scheduling the reboot: %w", err)
 	}
-	rec := logbook.Record{Time: now, Kind: logbook.KindPower, Result: logbook.ResultOK,
-		Changes: []engine.Change{{Module: "power", Step: "reboot", Detail: "rebooted: " + why}}}
-	if err := logbook.Action(e.X, rec); err != nil && e.Log != nil {
-		fmt.Fprintf(e.Log, "keelbox: the reboot is not in the logbook: %v\n", err)
-	}
+	recordPower(e, now, "reboot", "rebooted: "+why)
 	return nil
+}
+
+func recordPower(e *engine.Env, now time.Time, step, detail string) {
+	rec := logbook.Record{Time: now, Kind: logbook.KindPower, Result: logbook.ResultOK,
+		Changes: []engine.Change{{Module: "power", Step: step, Detail: detail}}}
+	if err := logbook.Action(e.X, rec); err != nil && e.Log != nil {
+		fmt.Fprintf(e.Log, "keelbox: the %s is not in the logbook: %v\n", strings.ReplaceAll(step, "-", " "), err)
+	}
 }
 
 // errNoServer is a save skipped because the agent has no tmux server.

@@ -41,6 +41,7 @@ type Instance struct {
 	Port               int
 	Param              map[string]string
 	Template           string
+	NoGreeting         bool
 	listener           net.Listener
 }
 
@@ -146,10 +147,7 @@ func (l *Lima) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (in *Instance) off() {
-	if in.listener != nil {
-		_ = in.listener.Close()
-		in.listener = nil
-	}
+	in.closeSSH()
 	in.Status = "Stopped"
 	for _, file := range []string{"ha.pid", "vz.pid"} {
 		_ = os.Remove(filepath.Join(in.Dir, file))
@@ -181,6 +179,25 @@ func (l *Lima) PowerOff(name string) {
 	l.Instances[name].off()
 }
 
+// SetSSH simulates the guest losing or regaining SSH while Lima runs.
+func (l *Lima) SetSSH(name string, up bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	in := l.Instances[name]
+	if up {
+		return in.on(l.Mute)
+	}
+	in.closeSSH()
+	return nil
+}
+
+func (in *Instance) closeSSH() {
+	if in.listener != nil {
+		_ = in.listener.Close()
+		in.listener = nil
+	}
+}
+
 func (in *Instance) on(mute bool) error {
 	if err := in.ensureDisk(); err != nil {
 		return err
@@ -189,11 +206,15 @@ func (in *Instance) on(mute bool) error {
 	if err != nil {
 		return err
 	}
+	noGreeting := in.NoGreeting
 	go func() {
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
+			}
+			if !noGreeting {
+				_, _ = io.WriteString(c, "SSH-2.0-vmtest\r\n")
 			}
 			_ = c.Close()
 		}
@@ -216,7 +237,7 @@ var editRe = regexp.MustCompile(`\.([a-zA-Z.]+) = "?([0-9]+)`)
 // Run implements vm.Runner.
 func (l *Lima) Run(ctx context.Context, _, home string, args ...string) ([]byte, error) {
 	name := args[len(args)-1]
-	if args[0] != "list" && l.Hook != nil {
+	if l.Hook != nil {
 		l.Hook(args[0])
 	}
 	if err := ctx.Err(); err != nil {

@@ -131,7 +131,7 @@ func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
 		t.Fatalf("manual start: %v", err)
 	}
 	cfg.Target.VM.Autostart = config.AutostartLogin
-	if err := v.ready(true, "keelbox create blue"); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
+	if err := v.ready("create", true); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
 		t.Fatalf("relative path: %v, downloads: %d", err, lima.Downloads)
 	}
 	for _, path := range []string{"", "~/project/known_hosts", filepath.Join(t.TempDir(), "known_hosts")} {
@@ -595,12 +595,14 @@ func TestVMStandaloneConfig(t *testing.T) {
 	vmHost = unsupported
 	wantRun(t, 1, "Software Update, then run: keelbox start 'my box.yaml'\n", "start", path)
 	vmHost = host
-	lima.BrokenOnce = true
+	broken, _ := vmOf(cfg)
+	lima.Instances[broken.Instance()].Status = "Broken"
 	out := wantRun(t, 1, "the VM of devbox is Broken", "start", path)
 	if !strings.Contains(out, "keelbox ssh 'my box.yaml' --admin -- sudo systemctl poweroff") ||
 		!strings.Contains(out, " list kb-") || strings.Count(out, "keelbox start 'my box.yaml'") != 2 {
 		t.Errorf("shutdown advice: %s", out)
 	}
+	lima.PowerOff(broken.Instance())
 	lima.Fail["start"] = errors.New("failed boot")
 	wantRun(t, 1, "to try again: keelbox start 'my box.yaml'\n", "start", path)
 	delete(lima.Fail, "start")

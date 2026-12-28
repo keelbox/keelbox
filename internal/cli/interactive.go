@@ -36,11 +36,15 @@ type shell struct {
 	configFile string
 }
 
+func missingAgentKey(cfg *config.Config) bool {
+	agent := cfg.Users.Agent
+	return cfg.Target.Provider != config.ProviderLocal && len(agent.SSHAuthorizedKeys)+len(agent.SSHAuthorizedKeyFiles) == 0
+}
+
 // boxShell reaches the box as user. ssh logs in as user directly: agent
 // sessions should look exactly like the user's own SSH from a phone.
 func boxShell(ctx context.Context, cfg *config.Config, o options, user string, stdout, stderr io.Writer) (*shell, error) {
-	agent := cfg.Users.Agent
-	if cfg.Target.Provider != config.ProviderLocal && user == agent.Name && len(agent.SSHAuthorizedKeys)+len(agent.SSHAuthorizedKeyFiles) == 0 {
+	if user == cfg.Users.Agent.Name && missingAgentKey(cfg) {
 		return nil, errNoAgentKey
 	}
 	switch cfg.Target.Provider {
@@ -952,6 +956,14 @@ func cmdAttach(ctx context.Context, cfg *config.Config, o options, stdout, stder
 	if !sessionNameRe.MatchString(name) {
 		failf(stderr, "session name %q: use letters, digits, '.', '_' and '-' (tmux treats ':' as a separator)\n", name)
 		return 2
+	}
+	if missingAgentKey(cfg) {
+		fail(stderr, errNoAgentKey)
+		return 1
+	}
+	if err := wakeForAttach(ctx, cfg, o, stdout, stderr); err != nil {
+		fail(stderr, err)
+		return 1
 	}
 	sh, err := boxShell(ctx, cfg, o, cfg.Users.Agent.Name, stdout, stderr)
 	if err != nil {

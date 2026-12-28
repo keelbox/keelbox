@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -853,6 +854,7 @@ func TestOlderLimaOffline(t *testing.T) {
 			t.Errorf("inspect during upgrade: %v", err)
 		}
 	}
+	v.UpgradeLima(t.Context())
 	if err := v.Start(t.Context(), r); err != nil || l.Downloads != 3 {
 		t.Fatalf("start: %v, downloads %d", err, l.Downloads)
 	}
@@ -877,6 +879,7 @@ func TestLimaLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	downloads := l.Downloads
+	v.UpgradeLima(t.Context())
 	if err := v.Start(t.Context(), r); err != nil || l.Downloads != downloads {
 		t.Fatalf("start: %v, %d downloads", err, l.Downloads-downloads)
 	}
@@ -912,6 +915,42 @@ func TestLimaRetryAfterENOEXEC(t *testing.T) {
 	}
 	if err := v.Start(t.Context(), r); err != nil || starts != 2 || l.Downloads != 3 || !r.Listening(t.Context()) {
 		t.Fatalf("start: %v, %d attempts, %d downloads", err, starts, l.Downloads)
+	}
+}
+
+// A busy guest's sshd can take seconds to greet.
+func TestSSHReadyWaitsForASlowGreeting(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		time.Sleep(3 * time.Second)
+		_, _ = io.WriteString(c, "SSH-2.0-slow\r\n")
+	}()
+	r := &vm.Record{Port: l.Addr().(*net.TCPAddr).Port}
+	if !r.SSHReady(t.Context()) {
+		t.Error("gave up on a slow greeting")
+	}
+}
+
+func TestLimaHasItsOwnSession(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	path := filepath.Join(t.TempDir(), "limactl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncut -d' ' -f1,6 /proc/$$/stat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := vm.Exec{}.Run(t.Context(), path, t.TempDir(), "list")
+	if f := strings.Fields(string(out)); err != nil || len(f) != 2 || f[0] != f[1] {
+		t.Errorf("process and session %q: %v", out, err)
 	}
 }
 

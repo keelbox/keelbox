@@ -124,6 +124,67 @@ func run(t *testing.T, bin string, args ...string) (string, error) {
 	return kb(t, args...)
 }
 
+// vmPoolChecks exercises the guest watch with a rootless container, then
+// lets the same guest go idle and wakes it on attach.
+func vmPoolChecks(t *testing.T, h vmHome, agent func(int, string) string, admin func(string) string) {
+	t.Helper()
+	want(t, h.run(0, "pool", "idle", "kb-one"), "Idle shutdown is off")
+	h.run(0, "pool", "idle", "kb-one", "60")
+	defer h.run(0, "pool", "awake", "kb-one")
+	agent(0, "docker run -d --rm --name kb-pool-check busybox sleep 600")
+	admin("systemctl start keelbox-watch.service")
+	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
+
+	// Turning off Docker management leaves the existing daemon and
+	// container running. Reset the idle policy to require a fresh sample.
+	h.run(0, "pool", "idle", "kb-one", "61")
+	admin(`set -eu
+cfg=/etc/keelbox/keelbox.yaml
+saved=$(mktemp /etc/keelbox/pool-check.XXXXXX)
+cp -p "$cfg" "$saved"
+trap 'mv -f "$saved" "$cfg"' EXIT
+sed -i 's/^\([[:space:]]*docker:\) true$/\1 false/' "$cfg"
+grep -q '^[[:space:]]*docker: false$' "$cfg"
+systemctl start keelbox-watch.service`)
+	want(t, h.run(0, "pool", "idle", "kb-one"), "a container is running")
+	agent(0, "docker stop -t 1 kb-pool-check")
+
+	// A quiet job behind a detached prompt.
+	agent(0, "tmux new-window -d -n kb-job && tmux send-keys -t kb-job 'sleep 1200 &' Enter && sleep 2")
+	h.run(0, "pool", "idle", "kb-one", "62")
+	// An open login would answer first. keelbox keeps its connection for a
+	// minute, and Lima's closes five minutes after the VM starts.
+	var idle string
+	for range 6 {
+		admin("systemd-run --quiet --on-active=75s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
+		time.Sleep(90 * time.Second)
+		if idle = h.run(0, "pool", "idle", "kb-one"); !strings.Contains(idle, "a login is open") {
+			break
+		}
+	}
+	want(t, idle, "pane process sleep")
+	agent(0, "tmux kill-window -t kb-job; pkill -x sleep || true")
+
+	h.run(0, "pool", "4")
+	defer h.run(0, "pool", "off")
+	h.run(0, "pool", "idle", "kb-one", "2")
+	// Start the first check just after this login closes. Poll only on
+	// the host: reading the idle status over SSH would reset the timer.
+	admin("systemd-run --quiet --on-active=15s --timer-property=AccuracySec=1s systemctl start keelbox-watch.service")
+	for deadline := time.Now().Add(10 * time.Minute); ; time.Sleep(5 * time.Second) {
+		if out, err := h.command("pool").Output(); err == nil && strings.Contains(string(out), "kb-one  stopped") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("kb-one stayed on: %s", h.run(0, "pool", "idle", "kb-one"))
+		}
+	}
+	h.attached("kb-one", `
+set timeout 180
+want {\$ }`)
+	admin("grep -q idle-shutdown /var/lib/keelbox/logbook.jsonl")
+}
+
 // vmSSHChecks checks the admin's authorised keys and Lima's idle
 // connection after the guest has rebooted and been stopped and started.
 func vmSSHChecks(t *testing.T, admin func(string) string, gateway string) {

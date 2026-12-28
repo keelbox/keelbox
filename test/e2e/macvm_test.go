@@ -90,13 +90,24 @@ func (h vmHome) attached(box, commands string) {
 set timeout 30
 proc want {pattern} { expect -re $pattern {} timeout { puts "\nno $pattern"; exit 1 } eof { puts "\nended before $pattern"; exit 1 } }
 spawn ` + keelbox + " attach " + box + commands + `
+# A restored pane can repaint before tmux accepts the prefix key.
+after 300
 send "\002d"
-expect eof
+expect eof {} timeout { puts "detach timed out"; exit 1 }
 exit [lindex [wait] 3]`}
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
-	out, err := cmd.CombinedOutput()
+	// A file, not a pipe: attach can start the VM, whose processes inherit
+	// what expect leaves open, and Go waits for a pipe until all close it.
+	file, err := os.CreateTemp(h.dir, "attach")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer file.Close()
+	cmd.Stdout, cmd.Stderr = file, file
+	err = cmd.Run()
 	logf(h.t, "keelbox attach %s, on a terminal: %s", box, errString(err))
 	if err != nil {
+		out, _ := os.ReadFile(file.Name())
 		h.t.Errorf("attach: %v\n%s", err, out)
 	}
 }
@@ -235,6 +246,7 @@ func testHostVM(t *testing.T, base string) {
 		return h.run(0, "ssh", "kb-one", "--admin", "--", "sudo", "sh", "-c", script)
 	}
 	agent(1, "sudo -n true")
+	vmPoolChecks(t, h, agent, admin)
 	agent(0, "mkdir -p projects/demo && cd projects/demo && git init -q && echo kept > file && docker run --rm hello-world")
 
 	// Nothing of the host is inside, and nothing inside is on the host but

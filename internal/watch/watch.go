@@ -39,6 +39,7 @@ const (
 
 // State is what the watch run keeps between runs (0644 root).
 type State struct {
+	Idle *idleSample `json:"vm_idle,omitempty"`
 	// Heartbeat is when the last run started.
 	Heartbeat time.Time `json:"heartbeat"`
 	// BootID is the boot the last run saw, so a run can tell the box
@@ -126,6 +127,20 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 			s.Power.Unclean = true
 		}
 	}
+	policy := idlePolicy(e.X)
+	stop := false
+	if policy == "" || reboot != "" {
+		st.Idle = nil
+	} else {
+		// A detached tmux pane's last output starts a new quiet interval.
+		// The five-minute lookback for nightly reboots does not apply here.
+		since := now
+		boot := bootID(e.X)
+		if st.Idle != nil && st.Idle.Boot == boot && st.Idle.Policy == policy {
+			since = st.Idle.Last
+		}
+		stop = st.idleDue(policy, boot, now, vmActivity(ctx, e, obs, s.AgentUsage, since, now))
+	}
 	if err := writeState(e.X, st); err != nil {
 		return err
 	}
@@ -135,6 +150,20 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 	_, err := events.Dispatch(ctx, e.X, senders, now)
 	if reboot != "" {
 		return Restart(ctx, e, reboot, now)
+	}
+	if stop && err == nil && idlePolicy(e.X) == policy {
+		// Activity during dispatch must start a fresh interval even if
+		// it ends before the next watch run.
+		if busy := vmActivity(ctx, e, obs, s.AgentUsage, now, now); busy != "" {
+			st.idleDue(policy, st.Idle.Boot, now, busy)
+			return writeState(e.X, st)
+		}
+		// Queue poweroff after this oneshot so shutdown cannot kill the
+		// watch while it is still writing the logbook.
+		_, err = e.X.Run(ctx, system.C("systemd-run", "--quiet", "--no-block", "--property=After="+Service, "systemctl", "poweroff"))
+		if err == nil {
+			recordPower(e, now, "idle-shutdown", "requested shutdown after "+minutes(now.Sub(st.Idle.Since))+" idle")
+		}
 	}
 	return err
 }

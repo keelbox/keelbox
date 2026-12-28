@@ -62,7 +62,10 @@ Check ` + "`keelbox status`" + ` for current usage and the ceiling.
   ` + "`ports: [\"127.0.0.1:3000:3000\"]`" + `.{{if .LocalVM}} The host reaches this VM over a local
   SSH port{{if .Tailscale}}, even after the box joins the tailnet{{end}}.
 - To forward a service, have the human run ` + "`keelbox ssh-config`" + ` on the host, then
-  ` + "`ssh -L 3000:127.0.0.1:3000 {{.Box}}.keelbox`" + `.{{else}} The firewall admits only SSH{{if .Tailscale}} (until the
+  ` + "`ssh -L 3000:127.0.0.1:3000 {{.Box}}.keelbox`" + `.
+- The owner can set this VM to shut down when idle. Timers and cron jobs
+  do not keep it awake. Before unattended work, ask the owner to run
+  ` + "`keelbox pool awake {{.Box}}`" + `.{{else}} The firewall admits only SSH{{if .Tailscale}} (until the
   box is reached over the tailnet, then SSH only there) and the tailnet{{end}}{{if .Allow}}, and
   from the LAN only the ports the human opened ({{.Allow}}){{end}}, but a loopback bind does not depend on the firewall being right.
 - Reach services from a laptop over SSH forwarding

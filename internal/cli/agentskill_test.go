@@ -46,8 +46,11 @@ func TestAgentSkillInstallAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Permissions.Allow[0] != "Bash(ls:*)" || got.Permissions.Ask[0] != "Bash(rm:*)" || !contains(got.Permissions.Ask, "Bash(keelbox destroy:*)") ||
-		!contains(got.Permissions.Deny, "Bash(keelbox approve:*)") {
+		!contains(got.Permissions.Ask, "Bash(keelbox pool:*)") || !contains(got.Permissions.Deny, "Bash(keelbox approve:*)") {
 		t.Errorf("%+v", got.Permissions)
+	}
+	if !strings.Contains(codexRules(), `["keelbox", "pool"], decision = "prompt"`) || !strings.Contains(string(agentSkillText), "`pool`") {
+		t.Error("pool missing from Codex prompts or skill")
 	}
 	// Twice is the same.
 	cmdAgentSkill("install", &out, &out)

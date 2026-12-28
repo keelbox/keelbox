@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -180,6 +181,11 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 		if err := v.remove(ctx, r); err != nil {
 			return nil, err
 		}
+		// Its failed start no longer reserves memory, even if creating
+		// the replacement fails before Lima writes a new instance.
+		if err := v.RecordStopped(r); err != nil {
+			return nil, err
+		}
 	} else {
 		id := make([]byte, 6)
 		if _, err := rand.Read(id); err != nil {
@@ -251,7 +257,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 		return v.started(r)
 	}
 	if st.Running {
-		if err := v.waitOff(ctx, r); err != nil {
+		if err := v.WaitOff(ctx, r); err != nil {
 			return v.notOff(ctx, r, err)
 		}
 	}
@@ -260,7 +266,6 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return err
 		}
 	}
-	v.upgradeLima(ctx)
 	if !portFree(r.Port) {
 		if err := v.reservePort(r); err != nil {
 			return err
@@ -344,8 +349,11 @@ const stopLimit = 5 * time.Minute
 // or 30 seconds on a Mac, and calls that a stop too.
 func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
-	if err != nil || !st.Running {
+	if err != nil {
 		return err
+	}
+	if !st.Running {
+		return v.RecordStopped(r)
 	}
 	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
@@ -356,12 +364,21 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 		_, err = v.lima(ctx, stopLimit, "stop", r.Instance())
 	}
 	if err == nil {
-		err = v.waitOff(ctx, r)
+		err = v.WaitOff(ctx, r)
 	}
 	if err != nil {
 		return v.notOff(ctx, r, err)
 	}
-	r.Stopping = false
+	return v.RecordStopped(r)
+}
+
+// RecordStopped clears pending transitions only after Lima confirmed the
+// VM is stopped. Its next start will wait for fresh host keys as usual.
+func (v *VMs) RecordStopped(r *Record) error {
+	if !r.Starting && !r.Stopping {
+		return nil
+	}
+	r.Starting, r.Stopping = false, false
 	return v.save(r)
 }
 
@@ -373,7 +390,8 @@ func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
 	return fmt.Errorf("the VM of %s did not shut down: %w. %s shows whether it is off by now. %s", r.Box, err, v.listCommand(r), v.forceStop(r))
 }
 
-func (v *VMs) waitOff(ctx context.Context, r *Record) error {
+// WaitOff waits for Lima to confirm shutdown without sending a stop.
+func (v *VMs) WaitOff(ctx context.Context, r *Record) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, stopLimit, fmt.Errorf("it still runs after %s", stopLimit))
 	defer cancel()
 	for {
@@ -542,4 +560,21 @@ func (r *Record) Listening(ctx context.Context) bool {
 		return false
 	}
 	return c.Close() == nil
+}
+
+// SSHReady checks for the SSH greeting. The forward can still accept TCP
+// connections after the guest has stopped sshd.
+func (r *Record) SSHReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // a busy guest can be slow to greet
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", loopback(r.Port))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = c.Close() }()
+	deadline, _ := ctx.Deadline()
+	_ = c.SetReadDeadline(deadline)
+	var prefix [4]byte
+	_, err = io.ReadFull(c, prefix[:])
+	return err == nil && string(prefix[:]) == "SSH-"
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/manifest"
@@ -19,7 +20,7 @@ import (
 
 // A box in a VM on this computer (docs/adr/0112-ubuntu-vm-on-a-mac.md): how it is
 // reached, and the commands about the VM itself. Everything else about the
-// box runs over SSH, as on a server. Only create, start and up boot a VM.
+// box runs over SSH, as on a server. A memory budget also enables wake on attach.
 
 // openVMs are the VMs on this computer; tests replace it.
 var openVMs = func() *vm.VMs {
@@ -170,14 +171,14 @@ func noVMHere(cfg *config.Config, ref string) error {
 }
 
 // vmCommand runs the commands about a box's VM. Any other command goes on
-// (done is false) once the VM is up: none of them boots it.
+// (done is false) once the VM is up. Attach checks for a stopped VM itself.
 func vmCommand(ctx context.Context, cmd string, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) (code int, done bool) {
 	ref := boxRef(cfg, o.configFile)
 	run := map[string]func(*vmRun) int{
 		"create": (*vmRun).create, "start": (*vmRun).start, "stop": (*vmRun).stop, "resize": (*vmRun).resize, "destroy": (*vmRun).destroy,
 	}[cmd]
 	if run == nil {
-		if cmd == "ssh" {
+		if cmd == "ssh" || cmd == "attach" {
 			// boxShell checks vmDown after validating the command. For
 			// ssh BOX -- CMD, runOnBox reports a failed login as 255.
 			return 0, false
@@ -258,7 +259,7 @@ func (v *vmRun) create() int {
 		err = fmt.Errorf("%s has a VM on this computer already; start it: keelbox start %s; bring it to its config: keelbox apply %s", v.cfg.Box, v.ref, v.ref)
 	}
 	if err == nil {
-		err = v.ready(true, "keelbox create "+v.ref)
+		err = v.ready("create", true)
 	}
 	if err != nil {
 		return v.fail(err)
@@ -282,9 +283,20 @@ func (v *vmRun) checkLoginPins() error {
 	return nil
 }
 
+// again is the command that carries on after cmd failed to have the VM up.
+func (v *vmRun) again(cmd string) string {
+	switch cmd {
+	case "attach":
+		return attachAgain(v.ref, v.o.session)
+	case "resize": // the VM has its new size by the time it starts
+		cmd = "start"
+	}
+	return "keelbox " + cmd + " " + v.ref
+}
+
 // ready has the box's VM up. With create it makes one, unless this computer
 // holds one for the box already.
-func (v *vmRun) ready(create bool, retry string) error {
+func (v *vmRun) ready(cmd string, create bool) error {
 	r, err := vmOf(v.cfg)
 	switch {
 	case err != nil:
@@ -296,7 +308,10 @@ func (v *vmRun) ready(create bool, retry string) error {
 		return err
 	}
 	if r == nil {
-		if r, err = v.make(retry); err != nil {
+		if r, err = v.make(v.again(cmd)); err != nil {
+			if errors.Is(err, vm.ErrDownloading) {
+				return fmt.Errorf("%w. When it finishes, run %s", err, v.again(cmd))
+			}
 			return err
 		}
 	}
@@ -309,7 +324,7 @@ func (v *vmRun) ready(create bool, retry string) error {
 		}
 	}
 	forgetDestroyedMark(v.cfg.Box)
-	return v.boot(r, retry)
+	return v.boot(r, cmd)
 }
 
 func (v *vmRun) make(retry string) (*vm.Record, error) {
@@ -322,6 +337,9 @@ func (v *vmRun) make(retry string) (*vm.Record, error) {
 	}
 	c, err := v.cfg.Resolve() // reads the key files
 	if err != nil {
+		return nil, err
+	}
+	if err := v.fitsPool(size.MemoryGiB); err != nil {
 		return nil, err
 	}
 	const making = "Creating the VM"
@@ -363,28 +381,98 @@ func (v *vmRun) showDownloads(step string) {
 	}
 }
 
+// A login start or reboot can look like an idle shutdown. Only Lima can
+// confirm that the guest stopped. Never cut a shutdown short with stop.
+func (v *vmRun) waitForVM(r *vm.Record, cmd string) (vm.State, error) {
+	st, err := v.vms.Inspect(v.ctx, r)
+	if err != nil || !st.Running {
+		return st, err
+	}
+	if r.Stopping {
+		v.view.note("waiting up to five minutes for %s to shut down", r.Box)
+		if err := v.vms.WaitOff(v.ctx, r); err != nil {
+			return st, fmt.Errorf("waiting for %s to shut down: %w. Try again with %s", r.Box, err, v.again(cmd))
+		}
+		st.Running = false
+		return st, nil
+	}
+	// attach has just checked, and a second check would be ten more silent
+	// seconds.
+	if cmd != "attach" && r.SSHReady(v.ctx) {
+		return st, nil
+	}
+	v.view.note("waiting for SSH, or for the VM to shut down (up to five minutes)")
+	ctx, cancel := context.WithTimeout(v.ctx, 5*time.Minute)
+	defer cancel()
+	// A login start or nightly reboot usually finishes within two minutes.
+	slow := time.After(2 * time.Minute)
+	for {
+		select {
+		case <-ctx.Done():
+			if v.ctx.Err() != nil {
+				return st, fmt.Errorf("stopped waiting for %s. Carry on with %s", r.Box, v.again(cmd))
+			}
+			// With an open port ssh's own timeout decides. Give a shutdown
+			// the full interval first, since the forward can outlive sshd.
+			if r.Listening(v.ctx) {
+				v.view.note("the SSH port of %s is open but silent. If connecting fails, run keelbox stop %s, then keelbox start %s", r.Box, v.ref, v.ref)
+				return st, nil
+			}
+			return st, v.noSSH()
+		case <-slow:
+			v.view.note("SSH still has not answered. Allowing three more minutes for shutdown")
+		case <-time.After(2 * time.Second):
+			next, err := v.vms.Inspect(ctx, r)
+			if ctx.Err() == nil && (err != nil || !next.Running || r.SSHReady(ctx)) {
+				return next, err
+			}
+		}
+	}
+}
+
+func (v *vmRun) noSSH() error {
+	return fmt.Errorf("the VM of %s runs, and its SSH does not answer. Run keelbox stop %s, then keelbox start %s", v.cfg.Box, v.ref, v.ref)
+}
+
 // boot starts the VM unless it runs, pins the host keys that start wrote to
 // its console, and has the host start it by itself as the config says.
-func (v *vmRun) boot(r *vm.Record, retry string) error {
-	st, err := v.vms.Inspect(v.ctx, r)
+func (v *vmRun) boot(r *vm.Record, cmd string) error {
+	st, err := v.waitForVM(r, cmd)
 	if err != nil {
 		return err
 	}
-	startingVM := !st.Running || r.Stopping || r.Starting
+	startingVM := !st.Running || r.Starting
 	if startingVM {
-		if err := vmUnsupported(vmHost(v.ctx), retry, ""); err != nil {
+		if cmd != "resize" {
+			again := v.again(cmd)
+			if err := vmUnsupported(vmHost(v.ctx), again, ""); err != nil {
+				return err
+			}
+			v.showDownloads("Starting the VM")
+			v.vms.UpgradeLima(v.ctx) // offline, the installed Lima will do
+			l, err := poolLock(v.ctx, again, false)
+			if err != nil {
+				return err
+			}
+			defer l.Unlock()
+			// pool off may have disabled wake while we waited.
+			if cmd == "attach" {
+				if limit, err := poolLimit(); err != nil || limit == 0 {
+					return err
+				}
+			}
+		}
+		if err := v.fitsPool(st.Size.MemoryGiB); err != nil {
 			return err
 		}
-		const starting = "Starting the VM"
-		v.view.begin(starting, "")
-		v.showDownloads(starting) // a new release may pin a newer Lima
+		v.view.begin("Starting the VM", "")
 		v.view.say("starting the VM")
-	}
-	if err := v.vms.Start(v.ctx, r); err != nil {
-		return err
+		if err := v.vms.Start(v.ctx, r); err != nil {
+			return err
+		}
 	}
 	if !r.Listening(v.ctx) {
-		return fmt.Errorf("the VM of %s runs, and its SSH does not answer; turn it off and on: keelbox stop %s, then keelbox start %s", v.cfg.Box, v.ref, v.ref)
+		return v.noSSH()
 	}
 	s := sshTarget(v.cfg, publicAddr(v.cfg, ""), options{}, io.Discard, io.Discard)
 	if known := s.IsKnown(); startingVM || !known {
@@ -433,7 +521,7 @@ func (v *vmRun) autostart(r *vm.Record) {
 }
 
 func (v *vmRun) start() int {
-	if err := v.ready(false, "keelbox start "+v.ref); err != nil {
+	if err := v.ready("start", false); err != nil {
 		return v.fail(err)
 	}
 	fmt.Fprintf(v.stdout, "%s runs: keelbox attach %s\n", v.cfg.Box, v.ref)
@@ -442,15 +530,22 @@ func (v *vmRun) start() int {
 
 func (v *vmRun) stop() int {
 	box := v.cfg.Box
-	r, err := v.here()
+	// Even a failed first boot can have a pending reservation.
+	r, err := v.vms.Load(box)
 	if err != nil {
 		return v.fail(err)
+	}
+	if r == nil || !r.Created && !r.Starting {
+		return v.fail(noVMHere(v.cfg, v.ref))
 	}
 	st, err := v.vms.Inspect(v.ctx, r)
 	if err != nil {
 		return v.fail(err)
 	}
 	if !st.Running {
+		if err := v.vms.RecordStopped(r); err != nil {
+			return v.fail(err)
+		}
 		fmt.Fprintf(v.stdout, "%s is stopped already.\n", box)
 		return 0
 	}
@@ -599,12 +694,26 @@ func (v *vmRun) resize() int {
 	if err != nil {
 		return v.fail(err)
 	}
+	cmd := fmt.Sprintf("keelbox resize %s --cpus %d --memory %d --disk %d", v.ref, to.CPUs, to.MemoryGiB, to.DiskGiB)
 	if st.Running {
 		note := fmt.Sprintf("From %s to %s. %s restarts: running sessions, agents, dev servers and containers stop. A disk that has grown does not shrink again.", st.Size, to, box)
-		cmd := fmt.Sprintf("keelbox resize %s --cpus %d --memory %d --disk %d", v.ref, to.CPUs, to.MemoryGiB, to.DiskGiB)
 		if code := v.confirm(cmd, note, "Resize "+box+" now?"); code != 0 {
 			return code
 		}
+		v.showDownloads("Resizing the VM")
+		v.vms.UpgradeLima(v.ctx)
+	}
+	l, err := poolLock(v.ctx, cmd, false)
+	if err != nil {
+		return v.fail(err)
+	}
+	defer l.Unlock()
+	if st.Running || r.Starting || r.Autostart() == config.AutostartLogin {
+		if err := v.fitsPool(to.MemoryGiB); err != nil {
+			return v.fail(err)
+		}
+	}
+	if st.Running {
 		// From the shutdown to the start, Ctrl-C waits: stopped in between,
 		// the box would stay off.
 		v.ctx = context.WithoutCancel(v.ctx)
@@ -628,7 +737,7 @@ func (v *vmRun) resize() int {
 		v.fail(rerr)
 	}
 	if st.Running {
-		if err := v.boot(r, "keelbox start "+v.ref); err != nil {
+		if err := v.boot(r, "resize"); err != nil {
 			return v.fail(err)
 		}
 	}

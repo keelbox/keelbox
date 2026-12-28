@@ -234,8 +234,12 @@ func TestPublicSSHInAVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := simEnv(t, s, testConfig(t, "host:\n  firewall:\n    public_ssh: lan\n"))
-	if primer := RenderPrimer(e); !strings.Contains(primer, "testbox.keelbox") || !strings.Contains(primer, "keelbox ssh-config") || strings.Contains(primer, "then SSH only there") {
+	primer := RenderPrimer(e)
+	if !strings.Contains(primer, "testbox.keelbox") || !strings.Contains(primer, "keelbox ssh-config") || strings.Contains(primer, "then SSH only there") {
 		t.Error("the VM primer must give the host's SSH route")
+	}
+	if !strings.Contains(primer, "keelbox pool awake testbox") || !strings.Contains(primer, "Timers and cron jobs") {
+		t.Error("the VM primer must explain unattended work")
 	}
 	for _, from := range []string{overTailnet, "192.168.5.2 50000 192.168.5.15 22", "192.168.105.2 50000 192.168.105.15 22"} {
 		applyVia(t, e, from, "admin")

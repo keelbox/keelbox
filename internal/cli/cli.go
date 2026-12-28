@@ -21,6 +21,7 @@ import (
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/reports"
+	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
 	"github.com/keelbox/keelbox/internal/version"
 	"github.com/keelbox/keelbox/internal/watch"
@@ -323,6 +324,22 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if cmd == "__vm-idle" && runtime.GOOS == "linux" && len(args) == 3 && os.Geteuid() == 0 {
+		if args[2] == "status" {
+			message, err := watch.VMIdleStatus(&system.Real{}, args[1])
+			if err != nil {
+				fail(stderr, err)
+				return 1
+			}
+			fmt.Fprintln(stdout, message)
+			return 0
+		}
+		if err := watch.SetVMIdle(args[1], args[2]); err != nil {
+			fail(stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
 		return stopLoginVM(args[1], stderr)
 	}
@@ -395,6 +412,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return cmdSelfUpdate(ctx, o, stdout, stderr)
 	case "expose":
 		return cmdExpose(ctx, o, pos, stdout, stderr)
+	case "pool":
+		return cmdPool(ctx, pos, stdout, stderr)
 	case "ls", "boxes":
 		if o.json {
 			return cmdListJSON(stdout)

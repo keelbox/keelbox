@@ -42,7 +42,7 @@ keelbox stop devbox
 keelbox start devbox
 ```
 
-`stop` waits up to five minutes for Ubuntu to shut down and keeps the disk. `keelbox ls`, `attach` and `status` leave stopped VMs off.
+`stop` keeps the disk and allows five minutes for shutdown. `keelbox ls`, `status` and `ssh` leave stopped VMs off. So does `attach`, unless you [share memory across boxes](#share-memory-across-boxes).
 
 If the Linux host disk fills, QEMU pauses and SSH hangs. Free some space. QEMU stays paused, so Ubuntu cannot shut down. `keelbox stop devbox` takes over three minutes. Lima then cuts power to the VM, risking loss of writes in progress. Restart with `keelbox start devbox`.
 
@@ -89,3 +89,24 @@ keelbox destroy devbox
 ```
 
 Start it first to check for work held only there. `destroy` deletes the VM and disk, then lists [access to revoke](removing-a-box.md#what-stays-elsewhere). The last deletion removes keelbox's Lima and image. `keelbox forget devbox` keeps the VM and config for `keelbox up devbox`.
+
+## Share memory across boxes
+
+```sh
+keelbox pool 8
+keelbox pool
+keelbox pool idle devbox 30
+keelbox pool idle devbox
+keelbox pool awake devbox
+keelbox pool off
+```
+
+An 8 GiB budget fits two 4 GiB VMs. With a budget, `attach` wakes stopped VMs. During a reboot or shutdown, `start`, `up` and `attach` wait up to five minutes for SSH or shutdown.
+
+Running VMs, pending starts and VMs set to start at login count, even after `forget`. To release a login reservation, set `target.vm.autostart: "off"`, run `keelbox start devbox`, then `keelbox stop devbox`.
+
+While the VM runs, choose an idle interval of 2 to 1440 minutes. Activity or a missed two-minute check resets it. On Mac VMs predating idle shutdown, use `stop` or move your work to a new VM.
+
+SSH commands, open agents, Remote Control, containers, backups and package installs keep the VM awake. So do jobs in agent or admin sessions, including `sudo` and background jobs in detached tmux panes.
+
+Other system services, cron jobs and timers can go unnoticed. Shutdown ends them. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.

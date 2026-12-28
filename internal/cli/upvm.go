@@ -127,7 +127,7 @@ func vmReach(ss ui.Style, cfg *config.Config, st upState) string {
 func (realRunner) vmReady(ctx context.Context, cfg *config.Config, o options, create bool, stdout, stderr io.Writer) int {
 	v := newVMRun(ctx, cfg, o, nil, stdout, stderr)
 	defer v.view.close()
-	if err := v.ready(create, "keelbox up "+cfg.Box); err != nil {
+	if err := v.ready("up", create); err != nil {
 		return v.fail(err)
 	}
 	return 0
