@@ -193,17 +193,32 @@ keelbox up acme
 
 In `auto` or `manual`, run `keelbox apply acme` for `agent-not-sudo`. It removes the agent from `sudo` and deletes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Keep the group's rule.
 
-`agent-sudo` fails if any installed sudo lists a rule or doctor cannot check them all. Ubuntu 26.04's `sudo.ws` can honour a rule that `sudo` skips. A warning means all refused the agent but one skipped a line or printed another message. Apply reports both outcomes as warnings.
+`agent-sudo` fails on a listed rule or an inconclusive sudo check. If all refuse the agent, a skipped line or another diagnostic gives a warning. Apply only warns.
 
 Check the named program as admin. Substitute your agent's name.
 
 ```sh
 keelbox ssh acme --admin
 sudo visudo -c
+sudo /usr/bin/sudo -n -l -U agent
+```
+
+`sudo.ws` exists only on Ubuntu 26.04. It can honour rules that `sudo` skips. For `/usr/bin/sudo.ws`, use these commands.
+
+```sh
+sudo visudo.ws -c
 sudo /usr/bin/sudo.ws -n -l -U agent
 ```
 
-For a `%build` grant, use `sudo gpasswd -d agent build`. For a direct grant, edit the named file with `sudo visudo -f /etc/sudoers.d/zz-oops`.
+For direct or primary group grants, edit the named file with `sudo visudo -f /etc/sudoers.d/zz-oops`.
+
+### A running process keeps a group
+
+Removing the agent from a group leaves running processes with their old groups. Classic sudo can still honour them even when `sudo -l -U agent` refuses the account.
+
+In `auto` and `manual`, `agent-sudo` fails if a process retains `sudo`, a group named in sudoers or, where keelbox manages Docker, `docker`. It warns if it cannot check processes. Apply warns in both cases.
+
+For a supplementary `%build` grant, run `sudo gpasswd -d agent build` as admin. After removing membership, including through apply, run `keelbox reboot acme` to end the old processes.
 
 ### An SSH setting
 
@@ -238,7 +253,7 @@ Keep the admin session open while testing a new connection. If no file is named,
 | `docker-system-socket` | the agent can use root's Docker daemon | as the admin: `ls -l /var/run/docker.sock` |
 | `docker-inbound-guard` | the firewall chain for containers' published ports is missing | as the admin: `sudo systemctl restart keelbox-docker-guard` |
 
-`keelbox apply acme` removes the agent from the `docker` group and installs the guard again.
+Where keelbox manages Docker, `keelbox apply acme` removes the agent from the `docker` group and reinstalls the guard.
 
 ### The network limits
 

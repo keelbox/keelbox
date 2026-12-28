@@ -32,6 +32,7 @@ type sim struct {
 	m         *manifest.Manifest
 	pkgs      map[string]string // package -> version
 	groups    map[string][]string
+	gids      map[string]int
 	units     map[string]bool // enabled+active
 	ufw       map[string]bool
 	ufwAdded  []string // keelbox allow rules, as ufw show added lists them
@@ -129,7 +130,8 @@ func newSim(t *testing.T) *sim {
 	}
 	s := &sim{Fake: system.NewFake(), m: m, pkgs: map[string]string{"openssh-server": "1", "locales": "1"},
 		groups: map[string][]string{"sudo": nil}, units: map[string]bool{"ssh.socket": true},
-		ufw: map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
+		gids: map[string]int{"sudo": 27, "docker": 990},
+		ufw:  map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
 	s.AddFile("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n", 0o644)
 	s.AddFile("/etc/hostname", "ubuntu\n", 0o644)
 	s.AddFile("/etc/hosts", "127.0.0.1 localhost\n", 0o644)
@@ -556,6 +558,13 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		return res(" docker-ce | 5:29.9.3-1~ubuntu.26.04~resolute | https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages\n" +
 			" docker-ce | 5:28.5.0-1~ubuntu.26.04~resolute | https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages\n")
 	case "getent":
+		if slices.Equal(a, []string{"group"}) {
+			var out strings.Builder
+			for name, members := range s.groups {
+				fmt.Fprintf(&out, "%s:x:%d:%s\n", name, s.gids[name], strings.Join(members, ","))
+			}
+			return res(out.String())
+		}
 		if arg(0) == "hosts" {
 			h, _ := s.ReadFile("/etc/hosts")
 			for _, l := range strings.Split(string(h), "\n") {
@@ -702,6 +711,7 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		s.AddUser(name, uid)
 		s.groups[name] = nil
+		s.gids[name] = uid
 		shadow, _ := s.ReadFile("/etc/shadow")
 		s.AddFile("/etc/shadow", string(shadow)+name+":!:20000:0:99999:7:::\n", 0o640)
 		return res("")
@@ -729,11 +739,25 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res("User " + user + " is not allowed to run sudo on testbox.\n")
 		}
 		return res("User " + user + " may run the following commands on testbox:\n" + strings.Join(rules, "\n") + "\n")
+	case "ps":
+		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C") {
+			return res("SUPGID\n-\n")
+		}
+		return failed(c)
 	case "id":
 		if _, err := s.LookupUser(arg(1)); err != nil {
 			return failed(c)
 		}
-		return res(strings.Join(s.userGroups(arg(1)), " "))
+		if arg(0) == "-gn" {
+			return res(arg(1))
+		}
+		groups := s.userGroups(arg(1))
+		if arg(0) == "-G" {
+			for i, name := range groups {
+				groups[i] = strconv.Itoa(s.gids[name])
+			}
+		}
+		return res(strings.Join(groups, " "))
 	case "usermod":
 		if arg(0) == "--lock" {
 			shadow, _ := s.ReadFile("/etc/shadow")

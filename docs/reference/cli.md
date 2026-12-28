@@ -375,7 +375,7 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Drift usually warns. In `manual` and `auto`, `sudo` group membership, any rule listed for the agent or an inconclusive sudo check gives `FAIL`. In those modes `agent-sudo` warns only if every installed sudo refuses the agent and one reports a skipped line or another diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+Drift usually warns. In `manual` and `auto`, `sudo` membership, retained privileged groups, listed grants or inconclusive sudo answers give `FAIL`. `agent-sudo` warns if it cannot check processes or if every sudo doctor checked refuses the agent but one reports a diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
 Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 

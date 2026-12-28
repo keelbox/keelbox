@@ -87,6 +87,7 @@ func TestApplyWarnsAboutSSHOverride(t *testing.T) {
 	x.AddFile(file, "PasswordAuthentication yes\n", 0o644)
 	x.AddFile("/usr/bin/sudo", "", 0o755)
 	x.OK("/usr/bin/sudo -n -l -U agent", "User agent is not allowed to run sudo on acme.\n")
+	x.OK("ps -ww -u agent -o supgid", "SUPGID\n-\n")
 	x.OK("sshd -T", "passwordauthentication yes\nkbdinteractiveauthentication no\npermitrootlogin no\npermitemptypasswords no\npubkeyauthentication yes\nauthenticationmethods publickey\nx11forwarding no\nallowagentforwarding no\n")
 	var out bytes.Buffer
 	if code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &out); code != 0 || strings.Contains(out.String(), "box matches the config") || !strings.Contains(out.String(), "warning: SSH password authentication is on") || !strings.Contains(out.String(), "sudoedit "+file) {
@@ -100,8 +101,10 @@ func TestApplyReportsEffectiveAccess(t *testing.T) {
 	const grant = "User agent may run the following commands on acme:\n    (root) /usr/bin/id\n"
 	for _, tc := range []struct{ name, mode, stdout, stderr, warning string }{
 		{"rule", "auto", grant, "", "sudo lists a rule for agent"},
-		{"diagnostic", "manual", denied, "/etc/sudoers:4:1: syntax error", "every sudo on the box refuses the agent"},
+		{"diagnostic", "manual", denied, "/etc/sudoers:4:1: syntax error", "every sudo doctor checked refuses the agent"},
 		{"unreadable", "manual", "", "", "could not check"},
+		{"processes", "manual", denied, "", "Running processes for agent still hold the removed groups docker, sudo"},
+		{"ps failed", "auto", denied, "", "Doctor could not check the groups"},
 		{"X11", "auto", denied, "", "SSH X11 forwarding is on"},
 		{"denied", "auto", denied, "", ""},
 		{"full", "full", grant, "", ""},
@@ -113,15 +116,26 @@ func TestApplyReportsEffectiveAccess(t *testing.T) {
 			x := e.X.(*system.Fake)
 			x.AddFile("/usr/bin/sudo", "", 0o755)
 			x.On("/usr/bin/sudo -n -l -U agent", system.Result{Stdout: tc.stdout, Stderr: tc.stderr})
+			const ps = "ps -ww -u agent -o supgid"
+			x.OK(ps, "SUPGID\n-\n")
+			switch tc.name {
+			case "processes":
+				x.OK(ps, "SUPGID\n27,990,1002\n")
+				x.OK("id -G agent", "1002\n")
+				x.OK("getent group", "sudo:x:27:admin\ndocker:x:990:\n")
+			case "ps failed":
+				x.Fail(ps)
+			}
 			x.OK("sshd -T", ssh)
 			if tc.name == "X11" {
 				x.OK("sshd -T", strings.Replace(ssh, "x11forwarding no", "x11forwarding yes", 1))
 			}
 			var out, errOut bytes.Buffer
 			code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &errOut)
-			if code != 0 || x.Ran("/usr/bin/sudo -n") != (tc.mode != "full") ||
+			if code != 0 || x.Ran("/usr/bin/sudo -n") != (tc.mode != "full") || x.Ran(ps) != (tc.mode != "full") ||
 				strings.Contains(out.String(), "The box matches the config") != (tc.warning == "") ||
-				strings.Contains(errOut.String(), "warning: "+tc.warning) != (tc.warning != "") {
+				strings.Contains(errOut.String(), "warning: "+tc.warning) != (tc.warning != "") ||
+				tc.name == "processes" && !strings.HasSuffix(strings.TrimSpace(errOut.String()), "keelbox reboot acme") {
 				t.Errorf("exit %d: %s\n%s", code, out.String(), errOut.String())
 			}
 		})

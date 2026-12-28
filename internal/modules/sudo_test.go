@@ -85,15 +85,15 @@ func TestDoctorSudoAnswers(t *testing.T) {
 	}
 	const denied26 = "User agent is not allowed to run sudo on acme.\n"
 	const unknownSetting = "/etc/sudoers.d/zz-def:1:17: unknown setting: 'requiretty'\nDefaults:agent !requiretty\n                ^\n"
-	const skipped = "every sudo on the box refuses the agent, but sudo skips a line"
+	const skipped = "every sudo doctor checked refuses the agent, but sudo skips a line"
 	const fix = ". Run keelbox ssh testbox --admin, then sudo visudo -c"
 	if got := answer(denied26, unknownSetting); got.Level != engine.LevelWarn || got.Detail != skipped+" at /etc/sudoers.d/zz-def:1"+fix {
 		t.Errorf("Ubuntu 26.04 denial: %+v", got)
 	}
-	if got := answer(denied26, "syntax error\n"+unknownSetting); got.Level != engine.LevelWarn || got.Detail != "every sudo on the box refuses the agent, but sudo printed a message"+fix {
+	if got := answer(denied26, "syntax error\n"+unknownSetting); got.Level != engine.LevelWarn || got.Detail != "every sudo doctor checked refuses the agent, but sudo printed a message"+fix {
 		t.Errorf("only the first diagnostic may supply a location: %+v", got)
 	}
-	if got := answer(denied26, "/etc/sudoers-copy:1:2: private-argument\n"); got.Level != engine.LevelWarn || got.Detail != "every sudo on the box refuses the agent, but sudo printed a message"+fix {
+	if got := answer(denied26, "/etc/sudoers-copy:1:2: private-argument\n"); got.Level != engine.LevelWarn || got.Detail != "every sudo doctor checked refuses the agent, but sudo printed a message"+fix {
 		t.Errorf("unrelated location: %+v", got)
 	}
 
@@ -150,9 +150,26 @@ func TestDoctorSudoFileHints(t *testing.T) {
 	s.AddFile("/etc/sudoers.d/backup.old", "agent ALL=(root) ALL\n", 0o440)
 	s.AddFile("/etc/sudoers.d/other", "# %build ALL=(root) ALL\nsomeone ALL=(ALL) ALL\n", 0o440)
 	f := verifyAgentSudo(t.Context(), e)
-	if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo gpasswd -d agent build, or edit the rule with sudo visudo -f /etc/sudoers or sudo visudo -f /etc/sudoers.d/10-shared or sudo visudo -f /etc/sudoers.d/20-team") || strings.Contains(f.Detail, "backup.old") || strings.Contains(f.Detail, "/other") {
+	if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo gpasswd -d agent build, or edit the rule with sudo visudo -f /etc/sudoers or sudo visudo -f /etc/sudoers.d/10-shared or sudo visudo -f /etc/sudoers.d/20-team") || !strings.HasSuffix(f.Detail, "keelbox reboot testbox") || strings.Contains(f.Detail, "backup.old") || strings.Contains(f.Detail, "/other") {
 		t.Errorf("rule files: %+v", f)
 	}
+
+	// gpasswd cannot remove a primary group, even when its name differs
+	// from the account's. Without an answer from id, offer only the edit.
+	s.AddFile("/etc/sudoers.d/10-shared", "%agent ALL=(root) /usr/bin/id\n", 0o440)
+	checkEdit := func() {
+		t.Helper()
+		f := verifyAgentSudo(t.Context(), e)
+		if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo visudo -f /etc/sudoers.d/10-shared") || strings.Contains(f.Detail, "gpasswd") || strings.Contains(f.Detail, "reboot") {
+			t.Errorf("primary group: %+v", f)
+		}
+	}
+	checkEdit()
+	s.AddFile("/etc/sudoers.d/10-shared", "%build ALL=(root) /usr/bin/id\n", 0o440)
+	s.OK("id -gn agent", "build\n")
+	checkEdit()
+	s.Fail("id -gn agent")
+	checkEdit()
 }
 
 func TestDoctorSudoGroup(t *testing.T) {
@@ -161,7 +178,7 @@ func TestDoctorSudoGroup(t *testing.T) {
 	s.groups["sudo"] = append(s.groups["sudo"], "agent")
 	fs := engine.Doctor(t.Context(), e, All())
 	doctorRow(t, fs, "host", "agent-not-sudo", engine.LevelFail, "agent is in the sudo group", "keelbox apply testbox")
-	doctorRow(t, fs, "permissions", "agent-sudo", engine.LevelFail, "/etc/sudoers", "keelbox apply testbox")
+	doctorRow(t, fs, "permissions", "agent-sudo", engine.LevelFail, "/etc/sudoers", "keelbox apply testbox", "keelbox reboot testbox")
 	if f := verifyAgentSudo(t.Context(), e); strings.Contains(f.Detail, "visudo") || strings.Contains(f.Detail, "gpasswd") {
 		t.Errorf("apply handles the sudo group: %+v", f)
 	}
@@ -254,7 +271,7 @@ func TestUbuntuSudoListings(t *testing.T) {
 			}
 			s.On(bin+" -n", system.Result{Stdout: denied, Stderr: resolve})
 			s.Calls = nil
-			f := verifyAgentSudo(t.Context(), e)
+			f := sudoPolicy(t.Context(), e)
 			want := []string{plain}
 			if bin != plain {
 				want = append(want, bin)
@@ -335,7 +352,7 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 	const plain, classic, rust, cargo = "/usr/bin/sudo", "/usr/bin/sudo.ws", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo"
 	check := func(level engine.Level, flaky bool, want ...string) {
 		t.Helper()
-		f := verifyAgentSudo(t.Context(), e)
+		f := sudoPolicy(t.Context(), e)
 		if f.Level != level || f.Flaky != flaky || strings.Contains(f.Detail, "private-argument") || level == engine.LevelFail && strings.Contains(f.Detail, "refuses") {
 			t.Errorf("want %s, flaky %t: %+v", level, flaky, f)
 		}
@@ -356,11 +373,11 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 	s.OK(rust+" -n", allowed)
 	check(engine.LevelFail, false, rust+" lists a rule")
 	s.On(rust+" -n", system.Result{Stdout: denied, Stderr: resolve + diag})
-	check(engine.LevelWarn, false, "every sudo on the box refuses the agent", rust+" skips a line at /etc/sudoers-rs:2", "sudo visudo -c")
+	check(engine.LevelWarn, false, "every sudo doctor checked refuses the agent", rust+" skips a line at /etc/sudoers-rs:2", "sudo visudo -c")
 	s.On(rust+" -n", system.Result{Stdout: denied, Stderr: resolve + "private-argument\n"})
 	check(engine.LevelWarn, false, rust+" printed a message", "sudo visudo -c")
 	s.Files[classic] = &system.FakeFile{Target: classic}
-	check(engine.LevelFail, false, "could not check", classic)
+	check(engine.LevelFail, false, "could not check", classic, "sudo visudo.ws -c")
 	s.Files[classic] = &system.FakeFile{Target: "/home/agent/sudo"}
 	s.Calls = nil
 	check(engine.LevelFail, false, "could not check", classic)
@@ -368,14 +385,21 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 		t.Error("followed a link into the agent's home as root")
 	}
 	s.AddFile(classic, "", 0o755)
+	s.OK(rust+" -n", denied)
+	s.On(classic+" -n", system.Result{Stdout: denied, Stderr: diag})
+	check(engine.LevelWarn, false, classic+" skips a line", "then sudo visudo.ws -c")
+	s.On(classic+" -n", system.Result{Stdout: denied, Stderr: "private-argument\n"})
+	check(engine.LevelWarn, false, classic+" printed a message", "then sudo visudo.ws -c")
+	s.OK(classic+" -n", "unexpected answer")
+	check(engine.LevelFail, false, "could not check", classic, "then sudo visudo.ws -c")
 	s.On(classic+" -n", system.Result{ExitCode: -1})
-	check(engine.LevelFail, true, "could not check", classic)
+	check(engine.LevelFail, true, "could not check", classic, "then sudo visudo.ws -c")
 	s.OnFunc(classic+" -n", func(system.Cmd) (system.Result, error) {
 		return system.Result{}, context.DeadlineExceeded
 	})
 	check(engine.LevelFail, true, "could not check", classic)
 	s.OK(rust+" -n", "unexpected answer")
-	check(engine.LevelFail, false, "could not check", classic, rust)
+	check(engine.LevelFail, false, "could not check", classic, rust, "sudo visudo.ws -c", "sudo visudo -c")
 	s.AddFile(plain, "", 0o755)
 	s.OK(plain+" -n", allowed)
 	s.OK(cargo+" -n", allowed)

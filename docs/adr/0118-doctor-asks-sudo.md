@@ -19,3 +19,11 @@ keelbox owns `/etc/sudoers.d/91-keelbox-agent` by name. Apply removes it in both
 ## Consequences
 
 Apply repeats the access check and prints failures and warnings without changing its exit code. A failed start or timeout must recur before scheduled doctor alerts. A listed rule or an unrecognised answer warrants an immediate alert. A new sudo implementation, path or output format needs a corresponding check and fixture.
+
+## Running processes
+
+Removing a supplementary group changes the account, but running processes keep their group IDs. Even when every sudo doctor checked refuses the account with `-l -U`, classic sudo can honour a group held by an older process. This applies to `sudo` on Ubuntu 24.04 and `sudo.ws` on 26.04. In the same test sudo-rs refused the process.
+
+In `auto` and `manual`, compare `ps` supplementary group IDs for the agent's processes with `id -G` for the account. Fail `agent-sudo` on a retained `sudo` group, `docker` where keelbox manages Docker, or a named group in a sudoers user list. This extends the use of the file search above. It identifies groups to check, without deciding which commands sudo allows. Ignore unrelated IDs because rootless containers can share the agent's UID with different group mappings.
+
+Warn if the process check is incomplete. Apply reports the same findings as warnings. Name retained groups and recommend `keelbox reboot BOX` to end the old processes. Offer group removal only for supplementary memberships. For a primary group, suggest editing the rule.

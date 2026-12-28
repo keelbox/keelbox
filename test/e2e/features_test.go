@@ -1468,6 +1468,7 @@ func doctorOverrideChecks(t *testing.T, host, cfg string) {
 	check(sudoFile, "agent ALL=(root) NOPASSWD: /usr/bin/id", "FAIL  agent-sudo", "sudo lists a rule for agent", "sudo visudo -f ", 1)
 	check(sshFile, "PasswordAuthentication yes", "FAIL  ssh-password-auth", "SSH password authentication is on", "sudoedit ", 1)
 	check(sshFile, "X11Forwarding yes", "warn  ssh-x11", "SSH X11 forwarding is on", "sudoedit ", 0)
+	doctorRetainedGroupCheck(t, host, cfg, denied)
 
 	// On Ubuntu 26.04 sudo-rs skips the digest, while sudo.ws lists the rule.
 	sum := strings.TrimSpace(must(t, host, "admin", "if test -e /usr/bin/sudo.ws; then sha256sum /usr/bin/id; else echo absent; fi"))
@@ -1480,4 +1481,38 @@ func doctorOverrideChecks(t *testing.T, host, cfg string) {
 		t.Fatalf("unexpected sha256sum output: %q", sum)
 	}
 	check(sudoFile, "agent ALL=(root) NOPASSWD: sha256:"+digest+" /usr/bin/id", "FAIL  agent-sudo", "/usr/bin/sudo.ws lists a rule for agent", "sudo visudo -f ", 1)
+}
+
+func doctorRetainedGroupCheck(t *testing.T, host, cfg string, denied *regexp.Regexp) {
+	t.Helper()
+	group := "kb-e2e-" + randomHex(t, 6)
+	file, unit := "/etc/sudoers.d/"+group, group+".service"
+	must(t, host, "admin", "sudo test ! -e "+file+" && ! getent group "+group)
+	defer func() {
+		// Attempt every cleanup even if setup or another cleanup failed.
+		for _, cmd := range []string{
+			"sudo rm -f -- " + file,
+			"if systemctl is-active --quiet " + unit + "; then sudo systemctl stop " + unit + "; fi",
+			"if getent group " + group + " >/dev/null; then sudo groupdel " + group + "; fi",
+		} {
+			if out, err := sshRun(t, host, "admin", nil, cmd); err != nil {
+				t.Errorf("cleaning up %s: %v\n%s", group, err, out)
+			}
+		}
+	}()
+
+	// Type=exec waits for sleep to start with the original memberships.
+	must(t, host, "admin", "sudo groupadd "+group+" && sudo gpasswd -a agent "+group+
+		" && echo '%"+group+" ALL=(root) NOPASSWD: /usr/bin/id' | sudo install -m 0440 /dev/stdin "+file+
+		" && sudo systemd-run --quiet --collect --unit="+unit+" --service-type=exec --uid=agent /usr/bin/sleep 600"+
+		" && sudo gpasswd -d agent "+group)
+	out, err := kb(t, "doctor", cfg)
+	if exit(err) != 1 || !regexp.MustCompile(`(?m)^  FAIL  agent-sudo +.*\b`+group+`\b.*keelbox reboot `).MatchString(out) {
+		t.Errorf("doctor while the process holds %s: %v\n%s", group, err, out)
+	}
+	// Leave the group and its rule in place. Only the process goes away.
+	must(t, host, "admin", "sudo systemctl stop "+unit)
+	if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) {
+		t.Fatalf("doctor after stopping the process holding %s: %v\n%s", group, err, out)
+	}
 }
