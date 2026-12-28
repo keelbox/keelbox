@@ -584,6 +584,10 @@ func TestVMStandaloneConfig(t *testing.T) {
 	vmHost = unsupported
 	wantRun(t, 1, "Software Update, then run: keelbox create 'my box.yaml'\n", "create", path)
 	vmHost = host
+	// A first boot that fails leaves no VM that start knows of.
+	lima.Fail["start"] = errors.New("failed boot")
+	wantRun(t, 1, "to try again: keelbox create 'my box.yaml'\n", "create", path)
+	delete(lima.Fail, "start")
 	wantRun(t, 0, "creating the VM", "create", path)
 	wantRun(t, 0, "", "stop", path, "--yes")
 	wantRun(t, 1, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy 'my box.yaml' --yes --discard-work\n", "destroy", path, "--yes")

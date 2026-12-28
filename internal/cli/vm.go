@@ -343,6 +343,14 @@ func (v *vmRun) make(retry string) (*vm.Record, error) {
 func (v *vmRun) showDownloads(step string) {
 	what := ""
 	v.vms.Progress = func(w string, done, total int64) {
+		if total == 0 {
+			if w != what {
+				what = w
+				v.view.begin("Waiting for "+w, "")
+				v.view.say("waiting for %s", w)
+			}
+			return
+		}
 		if w != what {
 			what = w
 			v.view.begin("Downloading "+w, "")

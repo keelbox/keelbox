@@ -184,7 +184,7 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 	}
 	if in.Status != "Running" && in.Status != "Stopped" {
 		ref := v.ref(r.Box)
-		return State{}, fmt.Errorf("the VM of %s is %s according to Lima. If SSH still answers, run keelbox ssh %s --admin -- sudo systemctl poweroff. Wait until %s shows it stopped, then run keelbox start %s. %s && keelbox start %s", r.Box, in.Status, ref, v.listCommand(r), ref, v.forceStop(r), ref)
+		return State{}, fmt.Errorf("the VM of %s is %s according to Lima. If SSH still answers, run keelbox ssh %s --admin -- sudo systemctl poweroff. Wait until %s list %s shows it stopped, then run keelbox start %s. %s && keelbox start %s", r.Box, in.Status, ref, v.limaCommand(), r.Instance(), ref, v.forceStop(r), ref)
 	}
 	return State{
 		Running: in.Status == "Running",

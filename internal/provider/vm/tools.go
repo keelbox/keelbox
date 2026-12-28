@@ -28,7 +28,8 @@ import (
 
 func (v *VMs) platform() string { return v.OS + "-" + v.Arch }
 
-// Progress is told how much of a download is here.
+// Progress is told how much of a download is here, and with no total what it
+// waits for.
 type Progress func(what string, done, total int64)
 
 func (v *VMs) limactl() string {
@@ -96,23 +97,46 @@ func (v *VMs) ensureLima(ctx context.Context) error {
 	return v.fetchLima(ctx, v.limaCurrent)
 }
 
+// upgradeLima fetches the pinned Lima if it can. Without a network, or while
+// another keelbox fetches it, the one that is here will do.
+func (v *VMs) upgradeLima(ctx context.Context) {
+	if v.limaCurrent() {
+		return
+	}
+	lock, err := v.lockLima(0)
+	if err != nil {
+		return
+	}
+	defer lock.Unlock()
+	if !v.limaCurrent() {
+		_ = v.installLima(ctx)
+	}
+}
+
+func (v *VMs) lockLima(wait time.Duration) (*runlock.Lock, error) {
+	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	// Keep the lock file even after the last VM goes. A waiter can
+	// already have it open when a new command opens it by name.
+	return runlock.Own(filepath.Join(v.Dir, "lima.lock"), wait)
+}
+
 // Lock only for a download. Another command may have installed Lima by
 // the time we get the lock. After ENOEXEC no stamp suffices (ready is nil).
 func (v *VMs) fetchLima(ctx context.Context, ready func() bool) error {
 	if ready != nil && ready() {
 		return nil
 	}
-	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
-		return err
-	}
-	// Keep the lock file even after the last VM goes. A waiter can
-	// already have it open when a new command opens it by name.
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		lock, err := runlock.Own(filepath.Join(v.Dir, "lima.lock"), time.Second)
+		lock, err := v.lockLima(time.Second)
 		if errors.Is(err, runlock.ErrBusy) {
+			if v.Progress != nil {
+				v.Progress("another keelbox to install Lima", 0, 0)
+			}
 			continue
 		}
 		if err != nil {
@@ -124,6 +148,11 @@ func (v *VMs) fetchLima(ctx context.Context, ready func() bool) error {
 	if ready != nil && ready() {
 		return nil
 	}
+	return v.installLima(ctx)
+}
+
+// installLima needs the lock.
+func (v *VMs) installLima(ctx context.Context) error {
 	release := v.Pins.Lima.SHA256[v.platform()]
 	if release == "" {
 		return fmt.Errorf("no Lima pin for %s. Use Apple silicon or native amd64 or arm64 Linux", v.platform())

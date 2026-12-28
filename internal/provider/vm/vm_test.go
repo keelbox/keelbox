@@ -21,6 +21,7 @@ import (
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/provider/vm/vmtest"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 var guest = vm.Guest{Admin: "admin", Keys: []string{"ssh-ed25519 AAAA one's $(key)"}, Size: vm.Size{CPUs: 2, MemoryGiB: 4, DiskGiB: 64}}
@@ -358,7 +359,7 @@ func TestBrokenVM(t *testing.T) {
 		t.Error("started")
 	} else {
 		before, after, ok := strings.Cut(err.Error(), "power cut and can lose what was being written")
-		if !ok || !strings.Contains(before, "keelbox ssh devbox --admin -- sudo systemctl poweroff. Wait until keelbox ls shows it stopped, then run keelbox start devbox") ||
+		if !ok || !strings.Contains(before, "keelbox ssh devbox --admin -- sudo systemctl poweroff. Wait until LIMA_HOME=") || !strings.Contains(before, " list "+r.Instance()+" shows it stopped, then run keelbox start devbox") ||
 			!strings.Contains(after, "stop --force "+r.Instance()+" && keelbox start devbox") {
 			t.Errorf("shutdown advice: %v", err)
 		}
@@ -864,6 +865,37 @@ func TestOlderLimaOffline(t *testing.T) {
 	}
 }
 
+// Another keelbox that fetches Lima, however slowly, does not keep a VM off
+// that can start on the Lima here. One without any Lima waits, and says so.
+func TestLimaLockHeld(t *testing.T) {
+	v, l := vmtest.New(t)
+	r := used(t, v, "blue")
+	old := v.Pins.Lima.SHA256["darwin-arm64"]
+	v.Pins.Lima.SHA256["darwin-arm64"] = strings.Repeat("0", 64)
+	lock, err := runlock.Own(filepath.Join(v.Dir, "lima.lock"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloads := l.Downloads
+	if err := v.Start(t.Context(), r); err != nil || l.Downloads != downloads {
+		t.Fatalf("start: %v, %d downloads", err, l.Downloads-downloads)
+	}
+	v.Pins.Lima.SHA256["darwin-arm64"] = old
+	if err := os.Remove(filepath.Join(v.Dir, "limactl")); err != nil {
+		t.Fatal(err)
+	}
+	var waited string
+	v.Progress = func(what string, _, total int64) {
+		if total == 0 {
+			waited = what
+			lock.Unlock()
+		}
+	}
+	if _, err := v.Inspect(t.Context(), r); err != nil || waited != "another keelbox to install Lima" || l.Downloads != downloads+1 {
+		t.Fatalf("inspect: %v, waited for %q, %d downloads", err, waited, l.Downloads-downloads)
+	}
+}
+
 func TestLimaRetryAfterENOEXEC(t *testing.T) {
 	v, l := vmtest.New(t)
 	r := used(t, v, "blue")
@@ -1084,7 +1116,7 @@ func TestPasstErrorReachesStart(t *testing.T) {
 				}
 			}
 		}
-		if err := v.Start(t.Context(), r); err == nil || !strings.Contains(err.Error(), msg) || !strings.HasSuffix(err.Error(), "keelbox start blue") {
+		if err := v.Start(t.Context(), r); err == nil || !strings.Contains(err.Error(), msg) || !strings.HasSuffix(err.Error(), "to try again: keelbox up blue") {
 			t.Fatalf("start: %v", err)
 		}
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {

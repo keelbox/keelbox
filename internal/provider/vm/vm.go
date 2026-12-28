@@ -63,6 +63,19 @@ func (v *VMs) ref(box string) string {
 	return box
 }
 
+// startCommand starts the VM of r. One that never ran is not a box's VM yet,
+// so keelbox start knows of none.
+func (v *VMs) startCommand(r *Record) string {
+	cmd := "start"
+	if now, err := v.Load(r.Box); err == nil && now != nil && !now.Created {
+		cmd = "up"
+		if v.ref(r.Box) != r.Box { // up only takes a registered box
+			cmd = "create"
+		}
+	}
+	return "keelbox " + cmd + " " + v.ref(r.Box)
+}
+
 func (v *VMs) home() string                 { return filepath.Join(v.Dir, "lima") }
 func (v *VMs) instanceDir(r *Record) string { return filepath.Join(v.home(), r.Instance()) }
 func (v *VMs) recordPath(box string) string { return filepath.Join(v.Dir, box+".json") }
@@ -247,9 +260,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return err
 		}
 	}
-	// The pinned Lima from the next start on; without a network, the one
-	// that is here will do.
-	_ = v.ensureLima(ctx)
+	v.upgradeLima(ctx)
 	if !portFree(r.Port) {
 		if err := v.reservePort(r); err != nil {
 			return err
@@ -275,7 +286,7 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 				err = errors.New(strings.TrimSpace(string(msg)))
 			}
 		}
-		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox start %s", r.Box, err, v.console(r), v.ref(r.Box))
+		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: %s", r.Box, err, v.console(r), v.startCommand(r))
 	}
 	return v.started(r)
 }
