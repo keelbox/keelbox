@@ -1,7 +1,7 @@
 # Remove a box
 
 ```sh
-keelbox destroy acme    # delete a cloud server or Mac VM and its disk
+keelbox destroy acme    # delete a cloud server or local VM and its disk
 keelbox forget acme     # any other machine: stop managing it from this computer
 ```
 
@@ -23,7 +23,7 @@ It checks git in each directory directly under the agent's `~/projects`, nothing
 
 `--yes` skips typing the name. `--discard-work` skips the check. Without a terminal, work found or a failed check stops deletion even with `--yes`. An agent gets the command for the owner to run on their terminal.
 
-For a [Mac VM](mac-vm.md), start it first with `keelbox start acme`. The same check asks `Delete this work with the VM?`.
+For a [local VM](mac-vm.md), start it first with `keelbox start acme`. The same check asks `Delete this work with the VM?`.
 
 | Cloud | What destroy deletes |
 |---|---|
@@ -38,7 +38,7 @@ Afterwards the config stays, and `keelbox ls` shows `server destroyed` (`VM dest
 
 ## Forget a box
 
-`keelbox forget acme` removes the box's config, what keelbox noted beside it, and its pinned host keys, after asking (`--yes` skips the question). It does not contact the machine. For a machine keelbox did not create, delete or wipe it at its provider yourself. A [VM on this Mac](mac-vm.md) stays with its disk and its config, and forget prints the `keelbox up` command that takes it up again.
+`keelbox forget acme` removes the box's config, what keelbox noted beside it, and its pinned host keys, after asking (`--yes` skips the question). It does not contact the machine. For a machine keelbox did not create, delete or wipe it at its provider yourself. A [local VM](mac-vm.md) stays with its disk and its config, and forget prints the `keelbox up` command that takes it up again.
 
 For a cloud box, run `keelbox destroy acme` first if the server is to go. forget removes what destroy needs to find it, and afterwards only the cloud's console can delete it. forget says what stays billed and preselects keeping the box.
 

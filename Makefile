@@ -1,4 +1,4 @@
-.PHONY: build check test snapshot test-install e2e e2e-hetzner e2e-aws e2e-digitalocean e2e-gcp e2e-mac-vm
+.PHONY: build check test snapshot test-install e2e e2e-hetzner e2e-aws e2e-digitalocean e2e-gcp e2e-mac-vm e2e-linux-vm
 
 build:
 	scripts/build.sh
@@ -29,6 +29,9 @@ e2e-digitalocean:
 
 e2e-gcp:
 	scripts/e2e.sh gcp
+
+e2e-linux-vm:
+	scripts/e2e.sh linux-vm
 
 e2e-mac-vm:
 	scripts/e2e.sh mac-vm

@@ -12,7 +12,14 @@ import (
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
-// keelbox up for a box in a VM on this Mac.
+// keelbox up for a box in a VM on this computer.
+
+func vmLoginWhen() string {
+	if openVMs().OS == "linux" {
+		return "when your systemd user manager starts"
+	}
+	return "when you log in to this computer"
+}
 
 // askVM takes the size of the box's VM and when it starts by itself.
 func (w *wizard) askVM(ctx context.Context, a *answers) error {
@@ -23,7 +30,7 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 	if r, err := openVMs().Load(s.Box); err != nil {
 		return err
 	} else if r != nil && r.Created {
-		return fmt.Errorf("this Mac holds a VM of %s already; to take it up again: keelbox up %s", s.Box, s.Box)
+		return fmt.Errorf("this computer holds a VM of %s already; to take it up again: keelbox up %s", s.Box, s.Box)
 	}
 	if err := host.Room(); err != nil {
 		return err
@@ -33,7 +40,7 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 		return err
 	}
 	if w.p.Interactive() && !w.o.set["cpus"] && !w.o.set["memory"] && !w.o.set["disk"] {
-		w.hint("The VM takes memory from this Mac while it runs, and disk as the box fills it.")
+		w.hint("The VM takes memory from this computer while it runs, and disk as the box fills it.")
 		ok, err := w.p.Confirm(fmt.Sprintf("Give it %s?", size), true)
 		if err != nil {
 			return err
@@ -50,10 +57,10 @@ func (w *wizard) askVM(ctx context.Context, a *answers) error {
 	mode := firstNonEmpty(w.o.autostart, config.AutostartOff)
 	modes := []prompt.Choice{
 		{Key: config.AutostartOff, Label: "Never", Detail: "you start it: keelbox start " + s.Box},
-		{Key: config.AutostartLogin, Label: "When you log in to this Mac"},
+		{Key: config.AutostartLogin, Label: capitalFirst(vmLoginWhen())},
 	}
 	if w.p.Interactive() && w.o.autostart == "" {
-		i, err := w.p.Choose("When should macOS start the VM?", modes, 0)
+		i, err := w.p.Choose("When should the VM start?", modes, 0)
 		if err != nil {
 			return err
 		}
@@ -88,35 +95,39 @@ func (w *wizard) ignoredVMFlags(box string, current config.VM) {
 
 // vmRows are the review's rows about the VM.
 func vmRows(st ui.Style, a *answers) []ui.Line {
-	rows := []ui.Line{ui.Row("where", "a new Ubuntu 24.04 VM on this Mac, with "+vmSize(a.starter.VM).String())}
+	rows := []ui.Line{ui.Row("where", "a new Ubuntu 24.04 VM on this computer, with "+vmSize(a.starter.VM).String())}
 	if missing := openVMs().Missing(); len(missing) > 0 {
-		rows = append(rows, ui.Row("downloads", strings.Join(missing, " and ")+", up to 650 MB, which keelbox checks and keeps to itself; you install nothing"))
+		rows = append(rows, ui.Row("downloads", strings.Join(missing, " and ")+", about 650 MB, which keelbox checks and keeps to itself"))
 	}
 	runs := "until " + st.Cmd("keelbox stop "+a.starter.Box) + "; " + st.Cmd("keelbox start "+a.starter.Box) + " turns it on again"
 	if a.starter.VM.Autostart == config.AutostartLogin {
-		runs = "now, and whenever you log in to this Mac"
+		runs = "now, and " + vmLoginWhen()
+	}
+	network := "the box reaches the same addresses as this computer except host loopback. That includes the internet, LAN, tailnet and the host's LAN address"
+	if openVMs().OS == "linux" {
+		network = "over IPv4, " + network + ", plus Docker, LXD and other VM networks. Publishing on 127.0.0.1 leaves the container's own address reachable. The host firewall sees passt connections as yours"
 	}
 	return append(rows,
-		ui.Row("runs", runs+". It pauses while the Mac sleeps"),
-		ui.Row("network", "the box reaches the internet, whatever this Mac reaches on its LAN and tailnet, and the Mac's own services, except those on 127.0.0.1 only"))
+		ui.Row("runs", runs+". It pauses while the host sleeps"),
+		ui.Row("network", network+". Give private services a password, stop them or use a separate machine."))
 }
 
 // vmReach is reachSentence for a box in a VM.
 func vmReach(ss ui.Style, cfg *config.Config, st upState) string {
-	s := "It is a VM on this Mac, and pauses while the Mac sleeps. "
+	s := "It is a VM on this computer, and pauses while the host sleeps. "
 	switch {
 	case !cfg.Tailscale():
-		return s + "Without Tailscale only this Mac reaches it."
+		return s + "Without Tailscale only this computer reaches it."
 	case contains(st.Left, "tailscale"):
-		return s + "Only this Mac reaches it until it is on your tailnet: " + ss.Cmd("keelbox login "+cfg.Box+" tailscale") + "."
+		return s + "Only this computer reaches it until it is on your tailnet: " + ss.Cmd("keelbox login "+cfg.Box+" tailscale") + "."
 	}
-	return s + "This Mac and your tailnet reach it."
+	return s + "This computer and your tailnet reach it."
 }
 
 func (realRunner) vmReady(ctx context.Context, cfg *config.Config, o options, create bool, stdout, stderr io.Writer) int {
 	v := newVMRun(ctx, cfg, o, nil, stdout, stderr)
 	defer v.view.close()
-	if err := v.ready(create); err != nil {
+	if err := v.ready(create, "keelbox up "+cfg.Box); err != nil {
 		return v.fail(err)
 	}
 	return 0

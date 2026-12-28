@@ -180,8 +180,8 @@ class Publisher(unittest.TestCase):
             row.update(written=True, newest=newest, age_days=3)
             before, section = self.data.split("\n" + name + ":\n")
             section = section.replace(row["current"], row["newest"], 1)
-            section = re.sub(r"(    (?:amd64|arm64): )[0-9a-f]+", lambda m: m[1]+"a"*size,
-                             section, count=1 if name in ("lima", "ubuntu_image") else 2)
+            section = re.sub(r"(    (?:(?:darwin|linux)-)?(?:amd64|arm64): )[0-9a-f]+", lambda m: m[1]+"a"*size,
+                             section, count=3 if name == "lima" else 2)
             self.data = before + "\n" + name + ":\n" + section
         valid = self.data
         self.data = self.data.replace("a"*128, "a"*64, 1)

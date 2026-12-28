@@ -8,6 +8,7 @@
 #                             KEELBOX_E2E_DO_REGION choose the doctl context and region)
 #   scripts/e2e.sh gcp        Google Cloud (needs gcloud, signed in; KEELBOX_E2E_GCP_PROJECT and
 #                             KEELBOX_E2E_GCP_ZONE choose the project and zone)
+#   scripts/e2e.sh linux-vm   VMs on Linux with KVM, in a home directory of the test's own
 #   scripts/e2e.sh mac-vm     VMs on this Apple silicon Mac, in a home directory of the test's own
 # The transcript is written to e2e-logs/<target>-<UTC time>.log (git-ignored).
 #
@@ -30,6 +31,7 @@ if [ "${target}" != lxd ] || [ "${jobs}" -le 1 ]; then
 	echo "e2e: target ${target}, transcript ${log}"
 	run=.
 	[ "${target}" != mac-vm ] || run='^TestMacVM$'
+	[ "${target}" != linux-vm ] || run='^TestLinuxVM$'
 	mise exec -- go test -tags e2e -run "${run}" -count=1 -v -timeout 180m ./test/e2e/ 2>&1 | tee "${log}.gotest"
 	exit
 fi

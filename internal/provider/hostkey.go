@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
 // HostKey is one public host key, as a known_hosts or .pub line carries it.
@@ -82,16 +85,36 @@ func (s *SSH) IsKnown() bool {
 
 // Pin replaces whatever known_hosts holds for the host with keys.
 func (s *SSH) Pin(keys []HostKey) error {
-	ForgetHost(s.knownHosts(), s.pinName())
 	kh := s.knownHosts()
 	if err := os.MkdirAll(filepath.Dir(kh), 0o700); err != nil {
 		return err
+	}
+	return replacePins(kh, s.pinName(), keys)
+}
+
+// ForgetHost removes a host's pinned keys, for an address being reused by a
+// new server.
+func ForgetHost(knownHosts, host string) {
+	_ = replacePins(knownHosts, host, nil)
+}
+
+// Different boxes share this file. Lock a sibling because ssh-keygen -R
+// replaces the file itself. Hold the lock through the append.
+func replacePins(kh, name string, keys []HostKey) error {
+	lock, err := runlock.Own(kh+".lock", 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", kh, err)
+	}
+	defer lock.Unlock()
+	_ = exec.Command("ssh-keygen", "-R", name, "-f", kh).Run()
+	_ = os.Remove(kh + ".old")
+	if len(keys) == 0 {
+		return nil
 	}
 	f, err := os.OpenFile(kh, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	name := s.pinName()
 	for _, k := range keys {
 		if _, err := fmt.Fprintf(f, "%s %s %s\n", name, k.Type, k.Blob); err != nil {
 			f.Close()

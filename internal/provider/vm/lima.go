@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,13 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 			cmd.Env = append(cmd.Env, k+"="+val)
 		}
 	}
+	if runtime.GOOS == "linux" && args[0] == "start" {
+		env, err := qemuEnv()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Env, env...)
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -44,6 +52,12 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 		return nil, fmt.Errorf("limactl %s: %w", args[0], context.Cause(ctx))
 	}
 	if err != nil {
+		// A missing ELF interpreter looks like a missing executable.
+		if runtime.GOOS == "linux" && (errors.Is(err, os.ErrNotExist) || strings.Contains(errOut.String(), "GLIBC_")) {
+			if _, statErr := os.Stat(limactl); statErr == nil {
+				return nil, fmt.Errorf("cannot run Lima: %w. Use a Linux host with glibc 2.34 or later", err)
+			}
+		}
 		return nil, fmt.Errorf("limactl %s: %w%s", args[0], err, lastMessage(errOut.String()))
 	}
 	return out.Bytes(), nil
@@ -67,7 +81,16 @@ func lastMessage(log string) string {
 func (v *VMs) lima(ctx context.Context, limit time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %s", limit))
 	defer cancel()
-	return v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	out, err := v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	// A legacy stamp cannot detect a replaced executable. Retry only
+	// when the kernel rejected the file before the command could run.
+	if errors.Is(err, syscall.ENOEXEC) {
+		if err := v.fetchLima(ctx, nil); err != nil {
+			return nil, err
+		}
+		return v.Run.Run(ctx, v.limactl(), v.home(), args...)
+	}
+	return out, err
 }
 
 // State is a VM as Lima reports it.
@@ -89,8 +112,8 @@ type instance struct {
 	Param        map[string]string `json:"param"`
 }
 
-// ErrGone is a VM keelbox created that is no longer on this Mac.
-var ErrGone = errors.New("the VM is not on this Mac any more")
+// ErrGone is a VM keelbox created that is no longer on this computer.
+var ErrGone = errors.New("the VM is not on this computer any more")
 
 // owned returns the VM a record names, after checking that it is the one
 // keelbox created for the box: its directory, name and the marks in its
@@ -99,7 +122,7 @@ func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
 	dir := v.instanceDir(r)
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return instance{}, fmt.Errorf("%w: %s is missing, and the box's disk was in it. If you moved it, put it back; to clear what is left and start again: keelbox destroy %s", ErrGone, dir, r.Box)
+		return instance{}, fmt.Errorf("%w: %s is missing, and the box's disk was in it. If you moved it, put it back; to clear what is left and start again: keelbox destroy %s", ErrGone, dir, v.ref(r.Box))
 	}
 	if err != nil {
 		return instance{}, err
@@ -123,7 +146,7 @@ func (v *VMs) owned(ctx context.Context, r *Record) (instance, error) {
 		}
 	}
 	if in.Name != r.Instance() || !sameDir(in.Dir, dir) || !sameParams(in.Param, r.params()) {
-		wayOut := fmt.Sprintf("Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, r.Box)
+		wayOut := fmt.Sprintf("Its disk is the file named disk there. To give it up: rm -rf '%s', then keelbox destroy %s --discard-work", dir, v.ref(r.Box))
 		if !r.Created {
 			wayOut = fmt.Sprintf("If it holds nothing you need: rm -rf '%s', then run the same command again", dir)
 		}
@@ -146,8 +169,22 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	// After an interrupted start, Lima can report Broken between writing
+	// the host agent PID and bringing up its socket. Recheck the marks on
+	// each attempt. Never force a shutdown on the strength of that status.
+	for deadline := time.Now().Add(10 * time.Second); r.Starting && in.Status == "Broken" && time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return State{}, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if in, err = v.owned(ctx, r); err != nil {
+			return State{}, err
+		}
+	}
 	if in.Status != "Running" && in.Status != "Stopped" {
-		return State{}, fmt.Errorf("the VM of %s is in a state keelbox does not handle (Lima says %s). Stop what is left of it, then start it: %s && keelbox start %s", r.Box, in.Status, v.forceStop(r), r.Box)
+		ref := v.ref(r.Box)
+		return State{}, fmt.Errorf("the VM of %s is %s according to Lima. If SSH still answers, run keelbox ssh %s --admin -- sudo systemctl poweroff. Wait until %s list %s shows it stopped, then run keelbox start %s. %s && keelbox start %s", r.Box, in.Status, ref, v.limaCommand(), r.Instance(), ref, v.forceStop(r), ref)
 	}
 	return State{
 		Running: in.Status == "Running",
@@ -156,10 +193,22 @@ func (v *VMs) Inspect(ctx context.Context, r *Record) (State, error) {
 	}, nil
 }
 
-// forceStop is the command that ends a VM which does not stop by itself,
-// as pulling a computer's plug would.
+func (v *VMs) limaCommand() string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return "LIMA_HOME=" + quote(v.home()) + " " + quote(v.limactl())
+}
+
+// keelbox ls only lists registered boxes.
+func (v *VMs) listCommand(r *Record) string {
+	if v.ref(r.Box) != r.Box {
+		return v.limaCommand() + " list " + r.Instance()
+	}
+	return "keelbox ls"
+}
+
+// forceStop warns about lost writes before giving the command.
 func (v *VMs) forceStop(r *Record) string {
-	return fmt.Sprintf("LIMA_HOME='%s' '%s' stop --force %s", v.home(), v.limactl(), r.Instance())
+	return fmt.Sprintf("A forced stop is like a power cut and can lose what was being written. As a last resort, run %s stop --force %s", v.limaCommand(), r.Instance())
 }
 
 func sameDir(a, b string) bool {

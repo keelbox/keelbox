@@ -19,6 +19,7 @@ import (
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/provider/vm"
 	"github.com/keelbox/keelbox/internal/reports"
 	"github.com/keelbox/keelbox/internal/ui"
 	"github.com/keelbox/keelbox/internal/version"
@@ -33,8 +34,8 @@ type options struct {
 	inUp                                                                 bool   // run by keelbox up, which prints its own next steps
 	upLast                                                               bool   // up's closing apply, after the sign-ins: up says what is left
 	askSudo                                                              bool   // the SSH account's sudo asks for a password: run under sudo on the terminal
-	cpus, memory, disk                                                   int    // the size of a VM on this Mac, --memory and --disk in GB
-	autostart                                                            string // when a VM on this Mac starts by itself
+	cpus, memory, disk                                                   int    // the size of a VM on this computer, --memory and --disk in GB
+	autostart                                                            string // when a VM on this computer starts by itself
 	publicIP                                                             string // a cloud box's public address, from its provider: the box is told it (outsideAddrs)
 	list, overwrite                                                      bool
 	impact, all, json                                                    bool     // plan --impact, status --all; --json with either
@@ -322,6 +323,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
+		return stopLoginVM(args[1], stderr)
+	}
 	if cmd == "__boxes" {
 		return cmdBoxes(stdout)
 	}
@@ -475,7 +479,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		fail(stderr, err)
 		return 2
 	}
-	if boxRef(cfg, path) == cfg.Box && isRegistered(cfg.Box) {
+	loginStart := cmd == "start" && os.Getenv(vm.LoginInstanceEnv) != ""
+	if !loginStart && boxRef(cfg, path) == cfg.Box && isRegistered(cfg.Box) {
 		noteBoxUsed(cfg.Box) // offered first the next time a command names no box
 	}
 	provider := cfg.Target.Provider
@@ -484,7 +489,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		cfg.Target.Provider = config.ProviderLocal
 	}
 	if isVM := provider == config.ProviderVM; cmd == "resize" && (isVM && o.set["size"] || !isVM && (o.set["cpus"] || o.set["memory"] || o.set["disk"])) {
-		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this Mac; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
+		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this computer; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
 		return 2
 	}
 	if provider == config.ProviderVM {
@@ -685,7 +690,7 @@ func cmdInit(o options, pos []string, stdout, stderr io.Writer) int {
 		config.ProviderAWS:          "Set target.aws.region and bundle, sign in to the AWS CLI (aws login), then: keelbox create " + path,
 		config.ProviderDigitalOcean: "Set target.digitalocean.region and size, sign in to doctl (doctl auth login), then: keelbox create " + path,
 		config.ProviderGCP:          "Set target.gcp.zone and machine_type, sign in to gcloud (gcloud auth login), then: keelbox create " + path,
-		config.ProviderVM:           "Set the size under target.vm, then, on an Apple silicon Mac: keelbox create " + path,
+		config.ProviderVM:           "Set the size under target.vm, then, on Linux with KVM or an Apple silicon Mac: keelbox create " + path,
 	}[provider]
 	fmt.Fprintf(stdout, "Wrote %s. %s\n", path, next)
 	return 0

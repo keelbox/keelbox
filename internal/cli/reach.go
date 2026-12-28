@@ -62,7 +62,7 @@ func forgetRecord(cfg *config.Config) { _ = os.Remove(recordPath(cfg)) }
 
 // tailnetAddr is where to try the box over the tailnet: the configured
 // target.ssh.tailnet_host, or the address this laptop last reached it at.
-// A VM on this Mac is always reached at its own port.
+// A VM on this computer is always reached at its own port.
 func tailnetAddr(cfg *config.Config) (addr, bool) {
 	if r, _ := vmOf(cfg); r != nil {
 		return addr{}, false
@@ -162,10 +162,10 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	out, err := pub.Output(ctx, "tailscale status --json 2>/dev/null || true")
 	self := modules.ParseTailnetSelf(out)
 	if cfg.Target.Provider == config.ProviderVM {
-		// Nothing outside the Mac leads to a VM's sshd: there is nothing to
+		// Nothing outside the host leads to a VM's sshd: there is nothing to
 		// close, and only the tailnet is news.
 		if err == nil && self.BackendState != "Running" && !o.inUp {
-			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this Mac reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
+			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this computer reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
 		}
 		return 0, public
 	}

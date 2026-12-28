@@ -49,4 +49,6 @@ func TestStoppedInstance(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "vz.pid")); err != nil {
 		t.Errorf("removed a dead process's file: %v", err)
 	}
+	put("qemu.pid", strconv.Itoa(os.Getpid())) // the driver on Linux
+	check(false, true)
 }

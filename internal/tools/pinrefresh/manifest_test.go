@@ -104,7 +104,10 @@ func TestRewrite(t *testing.T) {
 		vendor string
 		sums   map[string]string
 	}{{"lima", m.Lima.SHA256}, {imagePin, m.UbuntuImage.SHA256}} {
-		sum.sums["arm64"] = strings.Fields(read(t, "testdata/"+sum.vendor+".txt"))[0]
+		data := strings.Fields(read(t, "testdata/"+sum.vendor+".txt"))
+		for i, key := range (pin{Name: sum.vendor}).arches() {
+			sum.sums[key] = data[2*i]
+		}
 	}
 	m.Lima.Version, m.UbuntuImage.Version = "2.3.1", "20261213"
 	for _, vendor := range []string{"caddy", "restic"} {

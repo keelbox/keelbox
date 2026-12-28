@@ -61,15 +61,15 @@ type Target struct {
 	VM VM `yaml:"vm,omitempty"`
 }
 
-// VM configures an Ubuntu VM on the Apple silicon Mac keelbox runs on
+// VM configures an Ubuntu VM on the computer keelbox runs on
 // (docs/adr/0112-ubuntu-vm-on-a-mac.md).
 type VM struct {
 	CPUs      int `yaml:"cpus,omitempty"`
 	MemoryGiB int `yaml:"memory_gib,omitempty"`
-	// DiskGiB is the most the disk grows to; the Mac gives it the space as
+	// DiskGiB is the most the disk grows to; the host gives it the space as
 	// the guest fills it.
 	DiskGiB int `yaml:"disk_gib,omitempty"`
-	// Autostart is when macOS starts the VM by itself: off or login.
+	// Autostart is when the host starts the VM by itself: off or login.
 	Autostart string `yaml:"autostart,omitempty"`
 }
 
@@ -331,7 +331,7 @@ const (
 	ProviderDigitalOcean = "digitalocean"
 	// ProviderGCP creates a Compute Engine VM through the user's gcloud CLI.
 	ProviderGCP = "gcp"
-	// ProviderVM creates an Ubuntu VM on this Mac.
+	// ProviderVM creates an Ubuntu VM on this computer.
 	ProviderVM = "vm"
 )
 

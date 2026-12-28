@@ -39,7 +39,7 @@ func loadDraft() (upDraft, bool) {
 		// on with it would only be refused again, so the question is asked.
 		delete(d.Answers, "provider")
 	}
-	if d.Answers["provider"] == viaVM && vmUnsupported(context.Background(), "") != nil {
+	if d.Answers["provider"] == viaVM && vmHost(context.Background()).Unsupported() != "" {
 		delete(d.Answers, "provider")
 	}
 	if len(d.Answers) == 0 {
@@ -78,7 +78,7 @@ func (d upDraft) describe() string {
 	case viaLocal:
 		s = "this machine"
 	case viaVM:
-		s = "an Ubuntu VM on this Mac"
+		s = "an Ubuntu VM on this computer"
 	case viaHetzner:
 		s = "a new Hetzner server"
 		if l := a["location"]; l != "" {

@@ -99,8 +99,13 @@ func TestVerification(t *testing.T) {
 				}
 				sums, err := c.checksums(p, vendor.version)
 				if failure == "ok" {
-					if err != nil || !verified || len(sums) != len(p.arches()) || !strings.Contains(text, sums["amd64"]) || !strings.Contains(text, sums["arm64"]) {
+					if err != nil || !verified || len(sums) != len(p.arches()) {
 						t.Fatalf("%v %v", sums, err)
+					}
+					for _, key := range p.arches() {
+						if sums[key] == "" || !strings.Contains(text, sums[key]) {
+							t.Fatal(key, sums)
+						}
 					}
 				} else if err == nil || sums != nil {
 					t.Fatalf("accepted %s", failure)

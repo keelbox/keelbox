@@ -1,5 +1,5 @@
-// Package vm runs a box as an Ubuntu VM on the user's own Apple silicon
-// Mac, through a Lima that keelbox fetches and keeps to itself
+// Package vm runs a box as an Ubuntu VM on the user's own computer,
+// through a Lima that keelbox fetches and keeps to itself
 // (docs/adr/0112-ubuntu-vm-on-a-mac.md). The VM is only reached over SSH,
 // like every other box.
 package vm
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,22 +26,54 @@ import (
 	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runlock"
 )
 
-// VMs are the boxes' VMs on this Mac. Dir holds a record per box
+// VMs are the boxes' VMs on this computer. Dir holds a record per box
 // (<box>.json), limactl, and Lima's home with the VMs' disks.
 type VMs struct {
 	Dir, Cache string
+	ConfigPath string // for the Linux login job, empty for the registered config
+	OS, Arch   string
 	Pins       *manifest.Manifest
 	Run        Runner
 	HTTP       *http.Client
 	Progress   Progress
-	FirstPort  int // of the Mac's loopback, that a VM's sshd may be at
+	FirstPort  int // of the host's loopback, that a VM's sshd may be at
+
+	refBox, refArg string
 }
 
 // New returns the VMs kept in dir; downloads go through cache.
 func New(dir, cache string, pins *manifest.Manifest) *VMs {
-	return &VMs{Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient, FirstPort: 48200}
+	return &VMs{OS: runtime.GOOS, Arch: runtime.GOARCH, Dir: dir, Cache: cache, Pins: pins, Run: Exec{}, HTTP: http.DefaultClient, FirstPort: 48200}
+}
+
+// WithRef returns a copy that uses the CLI's quoted argument in commands
+// for this box. Records for other boxes still use their own names.
+func (v VMs) WithRef(box, ref string) *VMs {
+	v.refBox, v.refArg = box, ref
+	return &v
+}
+
+func (v *VMs) ref(box string) string {
+	if box == v.refBox && v.refArg != "" {
+		return v.refArg
+	}
+	return box
+}
+
+// startCommand starts the VM of r. One that never ran is not a box's VM yet,
+// so keelbox start knows of none.
+func (v *VMs) startCommand(r *Record) string {
+	cmd := "start"
+	if now, err := v.Load(r.Box); err == nil && now != nil && !now.Created {
+		cmd = "up"
+		if v.ref(r.Box) != r.Box { // up only takes a registered box
+			cmd = "create"
+		}
+	}
+	return "keelbox " + cmd + " " + v.ref(r.Box)
 }
 
 func (v *VMs) home() string                 { return filepath.Join(v.Dir, "lima") }
@@ -57,18 +90,23 @@ func (v *VMs) console(r *Record) string { return filepath.Join(v.instanceDir(r),
 // gone after the first start, it cannot.
 func (v *VMs) seed(r *Record) string { return filepath.Join(v.Cache, r.Instance()+".img") }
 
-// Record is this Mac's note of the VM it holds for a box. Only this Mac
+// Record is this computer's note of the VM it holds for a box. Only this computer
 // has it: another computer reaches the box over the tailnet.
 type Record struct {
-	Box string `json:"box"`
+	linux bool
+	Box   string `json:"box"`
 	// ID is random, and in the VM's own config too: a VM is this box's only
 	// where the two agree.
 	ID string `json:"id"`
-	// Port is the loopback port of the Mac that leads to the guest's sshd.
+	// Port is the loopback port of the host that leads to the guest's sshd.
 	Port int `json:"port"`
 	// Created is set once the VM has started. Until then a leftover holds
 	// nothing, and creating the VM starts over.
 	Created bool `json:"created"`
+	// Lima can keep booting after an interrupt. Its PID files make it
+	// look running before Ubuntu has written its host keys. Keep the
+	// start pending until the client has pinned those keys.
+	Starting bool `json:"starting,omitempty"`
 	// Stopping is set while Ubuntu shuts down because keelbox asked it to.
 	// It takes no SSH then, and must not be cut off for that.
 	Stopping bool `json:"stopping,omitempty"`
@@ -87,7 +125,7 @@ func (r *Record) params() map[string]string {
 
 var idRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
-// Load returns the record of a box's VM, or nil when this Mac has none.
+// Load returns the record of a box's VM, or nil when this computer has none.
 func (v *VMs) Load(box string) (*Record, error) {
 	path := v.recordPath(box)
 	data, err := os.ReadFile(path)
@@ -97,20 +135,20 @@ func (v *VMs) Load(box string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	var r Record
+	r := Record{linux: v.OS == "linux"}
 	if err := json.Unmarshal(data, &r); err != nil || r.Box != box || !idRe.MatchString(r.ID) || r.Port < 1 || r.Port > 65535 {
 		return nil, fmt.Errorf("%s does not describe the VM of %s, so keelbox changes nothing. Put the file back from a backup; or, if there is no VM of %s to keep, remove it: rm '%s'", path, box, box, path)
 	}
 	// A VM with a console has started and may hold work, also where keelbox
 	// was stopped before it could note that.
-	if _, err := os.Lstat(v.console(&r)); err == nil {
+	agent, aerr := os.Stat(filepath.Join(v.instanceDir(&r), "ha.pid")) // Lima writes it at each start
+	if _, err := os.Lstat(v.console(&r)); err == nil || (r.Starting && aerr == nil) {
 		r.Created = true
 	}
 	// One that was started since, as launchd does at a login, is past the
 	// shutdown the record tells of.
 	if r.Stopping {
 		noted, err := os.Stat(path)
-		agent, aerr := os.Stat(filepath.Join(v.instanceDir(&r), "ha.pid")) // Lima writes it at each start
 		r.Stopping = err != nil || aerr != nil || !agent.ModTime().After(noted.ModTime())
 	}
 	return &r, nil
@@ -124,7 +162,7 @@ func (v *VMs) save(r *Record) error {
 	return durable.WriteFile(v.recordPath(r.Box), append(data, '\n'), 0o600)
 }
 
-// socketMax is the longest path macOS gives a Unix socket.
+// socketMax is the shorter of the two hosts' Unix socket path limits.
 const socketMax = 103
 
 // Create makes the VM of a box, without starting it, and returns its
@@ -136,7 +174,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 		return nil, err
 	}
 	if r != nil && r.Created {
-		return nil, fmt.Errorf("%s has a VM on this Mac already; start it: keelbox start %s", box, box)
+		return nil, fmt.Errorf("%s has a VM on this computer already; start it: keelbox start %s", box, v.ref(box))
 	}
 	if r != nil {
 		if err := v.remove(ctx, r); err != nil {
@@ -147,20 +185,17 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
 		}
-		r = &Record{Box: box, ID: hex.EncodeToString(id)}
+		r = &Record{linux: v.OS == "linux", Box: box, ID: hex.EncodeToString(id)}
 	}
 	// Lima's own sockets are ssh.sock and a 16-character suffix.
 	if n := len(v.instanceDir(r)) + len("/ssh.sock.") + 16; n > socketMax {
-		return nil, fmt.Errorf("the path %s is %d characters too long for the VM's sockets on macOS", v.instanceDir(r), n-socketMax)
-	}
-	if r.Port, err = v.freePort(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the path %s is %d characters too long for the VM's sockets. Use a shorter home directory", v.instanceDir(r), n-socketMax)
 	}
 	if err := os.MkdirAll(v.home(), 0o700); err != nil {
 		return nil, err
 	}
 	// The record first: from here on, whatever is left has an owner.
-	if err := v.save(r); err != nil {
+	if err := v.reservePort(r); err != nil {
 		return nil, err
 	}
 	if err := v.ensureLima(ctx); err != nil {
@@ -195,7 +230,7 @@ func (v *VMs) Create(ctx context.Context, box string, g Guest) (*Record, error) 
 func (v *VMs) CheckDisk(r *Record) error {
 	disk := filepath.Join(v.instanceDir(r), "disk")
 	if fi, err := os.Lstat(disk); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, r.Box)
+		return fmt.Errorf("the disk of %s is not at %s. If you moved it, put it back; to give up what was on it: keelbox destroy %s --discard-work", r.Box, disk, v.ref(r.Box))
 	}
 	return nil
 }
@@ -208,6 +243,11 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 		return err
 	}
 	if st.Running && !r.Stopping {
+		if r.Starting {
+			if err := v.waitForKeys(ctx, r); err != nil {
+				return err
+			}
+		}
 		return v.started(r)
 	}
 	if st.Running {
@@ -220,14 +260,9 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return err
 		}
 	}
-	// The pinned Lima from the next start on; without a network, the one
-	// that is here will do.
-	_ = v.ensureLima(ctx)
+	v.upgradeLima(ctx)
 	if !portFree(r.Port) {
-		if r.Port, err = v.freePort(); err != nil {
-			return err
-		}
-		if err := v.save(r); err != nil {
+		if err := v.reservePort(r); err != nil {
 			return err
 		}
 	}
@@ -236,8 +271,22 @@ func (v *VMs) Start(ctx context.Context, r *Record) error {
 			return err
 		}
 	}
+	r.Starting, r.Stopping = true, false
+	if err := v.save(r); err != nil {
+		return err
+	}
+	launcherError := filepath.Join(v.instanceDir(r), qemuError)
+	if r.linux {
+		_ = os.Remove(launcherError) // left by an interrupted start
+		defer os.Remove(launcherError)
+	}
 	if _, err := v.lima(ctx, 10*time.Minute, "start", "--tty=false", "--timeout=9m", r.Instance()); err != nil {
-		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: keelbox up %s", r.Box, err, v.console(r), r.Box)
+		if r.linux {
+			if msg, _ := os.ReadFile(launcherError); len(msg) > 0 {
+				err = errors.New(strings.TrimSpace(string(msg)))
+			}
+		}
+		return fmt.Errorf("the VM of %s did not start: %w. Its console is in %s; to try again: %s", r.Box, err, v.console(r), v.startCommand(r))
 	}
 	return v.started(r)
 }
@@ -250,14 +299,49 @@ func (v *VMs) started(r *Record) error {
 	return v.save(r)
 }
 
+// Pinned finishes a start after the client has saved the host keys.
+// Until then an old pin on disk must not prevent a retry.
+func (v *VMs) Pinned(r *Record) error {
+	if !r.Starting {
+		return nil
+	}
+	r.Starting = false
+	return v.save(r)
+}
+
+// waitForKeys covers an interrupted start whose host agent is still
+// running. Never learn a missing key from the forwarded port.
+func (v *VMs) waitForKeys(ctx context.Context, r *Record) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		_, err := v.HostKeys(r)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(500 * time.Millisecond):
+		}
+		in, inspectErr := v.Inspect(ctx, r)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		if !in.Running {
+			return fmt.Errorf("the VM stopped during startup. Try again: keelbox start %s", v.ref(r.Box))
+		}
+	}
+}
+
 // stopLimit is how long Ubuntu may take to shut down. systemd gives a
 // service 90 seconds, and some wait for others.
 const stopLimit = 5 * time.Minute
 
 // Stop shuts Ubuntu down and waits until the VM is off. powerOff asks Ubuntu
 // to, and an interrupt waits for its answer. limactl stop is only for a guest
-// that cannot be asked: it cuts the VM off after 30 seconds, and calls that a
-// stop too.
+// that cannot be asked. It cuts the VM off after three minutes on Linux
+// or 30 seconds on a Mac, and calls that a stop too.
 func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context) error) error {
 	st, err := v.Inspect(ctx, r)
 	if err != nil || !st.Running {
@@ -284,9 +368,9 @@ func (v *VMs) Stop(ctx context.Context, r *Record, powerOff func(context.Context
 // notOff is the error for a VM that err kept from being seen off.
 func (v *VMs) notOff(ctx context.Context, r *Record, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. keelbox ls shows whether it is off", r.Box)
+		return fmt.Errorf("stopped waiting for %s, which may still be shutting down. %s shows whether it is off", r.Box, v.listCommand(r))
 	}
-	return fmt.Errorf("the VM of %s did not shut down: %w. keelbox ls shows whether it is off by now. To turn it off as a power cut would, which can lose what was being written: %s", r.Box, err, v.forceStop(r))
+	return fmt.Errorf("the VM of %s did not shut down: %w. %s shows whether it is off by now. %s", r.Box, err, v.listCommand(r), v.forceStop(r))
 }
 
 func (v *VMs) waitOff(ctx context.Context, r *Record) error {
@@ -312,7 +396,7 @@ func (v *VMs) Resize(ctx context.Context, r *Record, to Size) error {
 		return err
 	}
 	if st.Running {
-		return fmt.Errorf("the VM of %s is running; stop it first: keelbox stop %s", r.Box, r.Box)
+		return fmt.Errorf("the VM of %s is running; stop it first: keelbox stop %s", r.Box, v.ref(r.Box))
 	}
 	if to.DiskGiB < st.Size.DiskGiB {
 		return fmt.Errorf("a disk only grows: %s has %d GB", r.Box, st.Size.DiskGiB)
@@ -364,7 +448,11 @@ func (v *VMs) remove(ctx context.Context, r *Record) error {
 	} else if err != nil {
 		return err
 	}
-	if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
+	if r.linux {
+		if err := r.dropJob(ctx); err != nil {
+			return err
+		}
+	} else if err := v.SetAutostart(ctx, r, config.AutostartOff); err != nil {
 		return err
 	}
 	if _, err := v.lima(ctx, 5*time.Minute, "delete", "--force", r.Instance()); err != nil {
@@ -397,7 +485,8 @@ func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
 	}
 	keys := provider.ParseHostKeys(strings.Join(lines, "\n"))
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("the VM of %s wrote no SSH host key to its console (%s), so keelbox cannot tell that it is talking to it; restart it: keelbox stop %s && keelbox start %s", r.Box, v.console(r), r.Box, r.Box)
+		ref := v.ref(r.Box)
+		return nil, fmt.Errorf("the VM of %s wrote no SSH host key to its console (%s), so keelbox cannot tell that it is talking to it; restart it: keelbox stop %s && keelbox start %s", r.Box, v.console(r), ref, ref)
 	}
 	return keys, nil
 }
@@ -406,22 +495,33 @@ func (v *VMs) HostKeys(r *Record) ([]provider.HostKey, error) {
 // from (49152 and up).
 const lastPort = 48999
 
-// freePort returns a loopback port nothing listens on and no other box's
-// VM is set to use.
-func (v *VMs) freePort() (int, error) {
+// reservePort holds the registry lock from choosing the SSH port through
+// saving it. Other login jobs can then see the reservation before Lima binds.
+func (v *VMs) reservePort(r *Record) error {
+	lock, err := runlock.Own(filepath.Join(filepath.Dir(v.Dir), "vm-ports.lock"), 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("reserve a VM port: %w. Retry when the other VM has started", err)
+	}
+	defer lock.Unlock()
+	files, err := os.ReadDir(v.Dir)
+	if err != nil {
+		return err
+	}
 	taken := map[int]bool{}
-	files, _ := filepath.Glob(filepath.Join(v.Dir, "*.json"))
 	for _, f := range files {
-		if r, err := v.Load(strings.TrimSuffix(filepath.Base(f), ".json")); err == nil && r != nil {
-			taken[r.Port] = true
+		if box, ok := strings.CutSuffix(f.Name(), ".json"); ok {
+			if other, err := v.Load(box); err == nil && other != nil {
+				taken[other.Port] = true
+			}
 		}
 	}
 	for p := v.FirstPort; p <= lastPort; p++ {
 		if !taken[p] && portFree(p) {
-			return p, nil
+			r.Port = p
+			return v.save(r)
 		}
 	}
-	return 0, fmt.Errorf("no port between %d and %d is free on 127.0.0.1", v.FirstPort, lastPort)
+	return fmt.Errorf("no port between %d and %d is free on 127.0.0.1", v.FirstPort, lastPort)
 }
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }

@@ -210,7 +210,7 @@ func listRow(name string) boxRow {
 	case cfg.Target.Provider == config.ProviderLocal:
 		row.address = "this machine"
 	case mine != nil:
-		row.address = "this Mac"
+		row.address = "this computer"
 	case hasState && st.Address != "":
 		row.address = st.Address
 	case cfg.Target.SSH.Host != "":

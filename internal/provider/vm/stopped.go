@@ -12,8 +12,8 @@ import (
 )
 
 // Stopped is for commands that only read. Inspect can fetch Lima and
-// limactl list can remove stale PID files. Read the same two files as
-// Lima 2.3.2's store.Inspect for vz, leaving even dead processes' files
+// limactl list can remove stale PID files. Read the same files as Lima
+// 2.3.2's store.Inspect, the host agent's and the driver's, leaving even dead processes' files
 // alone. Only fall back to the port when we cannot tell.
 func (v *VMs) Stopped(ctx context.Context, r *Record) bool {
 	if fi, err := os.Stat(v.limactl()); err == nil && fi.Mode().IsRegular() {
@@ -34,7 +34,7 @@ func stoppedInstance(dir string) (stopped, known bool) {
 		return false, false
 	}
 	// Lima replaces the marker before writing either PID. An earlier
-	// boot's PIDs mean nothing, even if the Mac has reused them. Older
+	// boot's PIDs mean nothing, even if the host has reused them. Older
 	// versions wrote no marker.
 	marker, err := readMarker(filepath.Join(dir, "boot-session.tmp"))
 	if err == nil {
@@ -49,7 +49,7 @@ func stoppedInstance(dir string) (stopped, known bool) {
 		return false, false
 	}
 	known = true
-	for _, file := range []string{"ha.pid", "vz.pid"} {
+	for _, file := range []string{"ha.pid", "vz.pid", "qemu.pid"} {
 		data, err := readMarker(filepath.Join(dir, file))
 		if errors.Is(err, os.ErrNotExist) {
 			continue

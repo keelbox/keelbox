@@ -79,6 +79,131 @@ func wantRun(t *testing.T, code int, want string, args ...string) string {
 	return out
 }
 
+func TestLinuxVMNeedsKVMBeforeShutdown(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	host := vm.Host{OS: vms.OS, Arch: vms.Arch, CPUs: 8, MemoryGiB: 32, FreeGiB: 100}
+	vmHost = func(context.Context) vm.Host { return host }
+	vmBox(t, "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox create devbox\n", "create", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox up devbox\n", "up", "devbox")
+	if lima.Downloads != 0 || len(lima.Instances) != 0 {
+		t.Fatal("started creating a VM without KVM")
+	}
+	host.Virtualisation = true
+	wantRun(t, 0, "downloading Ubuntu", "create", "devbox")
+	host.Virtualisation = false
+	wantRun(t, 1, "/dev/kvm, then run: keelbox resize devbox --memory=12 --yes=true\n", "resize", "devbox", "--memory", "12", "--yes")
+	wantRun(t, 0, "shutting devbox down", "stop", "devbox", "--yes")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox start devbox\n", "start", "devbox")
+	wantRun(t, 1, "/dev/kvm, then run: keelbox up devbox\n", "up", "devbox")
+	host.Problem = vm.ProbeTimeout
+	wantRun(t, 1, "checking QEMU and passt took too long; try again: keelbox start devbox\n", "start", "devbox")
+	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
+}
+
+func TestVMShutdownFallback(t *testing.T) {
+	for platform, limit := range map[string]string{"linux": "3 minutes", "darwin": "30 seconds"} {
+		t.Run(platform, func(t *testing.T) {
+			isolate(t)
+			onMac(t)
+			openVMs().OS = platform
+			vmBox(t, "blue")
+			wantRun(t, 0, "", "create", "blue")
+			powerOff = func(context.Context, *config.Config, addr) error { return errors.New("no SSH") }
+			wantRun(t, 0, "cut off if it takes over "+limit, "stop", "blue", "--yes")
+		})
+	}
+}
+
+func TestLinuxLoginRequiresStablePinFile(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	v := newVMRun(t.Context(), cfg, options{}, nil, io.Discard, io.Discard)
+	defer v.view.close()
+	cfg.Target.SSH.KnownHosts = "project/known_hosts"
+	if err := v.checkLoginPins(); err != nil {
+		t.Fatalf("manual start: %v", err)
+	}
+	cfg.Target.VM.Autostart = config.AutostartLogin
+	if err := v.ready(true, "keelbox create blue"); err == nil || !strings.Contains(err.Error(), "target.ssh.known_hosts") || lima.Downloads != 0 {
+		t.Fatalf("relative path: %v, downloads: %d", err, lima.Downloads)
+	}
+	for _, path := range []string{"", "~/project/known_hosts", filepath.Join(t.TempDir(), "known_hosts")} {
+		cfg.Target.SSH.KnownHosts = path
+		if err := v.checkLoginPins(); err != nil {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+}
+
+func TestLinuxLoginStartsOnlyItsOwnVM(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	vms := openVMs()
+	vms.OS, vms.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	r, err := vmOf(cfg)
+	if err != nil || r == nil {
+		t.Fatalf("VM: %v, %v", r, err)
+	}
+	// Neither a stale service nor a successful login start is a choice
+	// at the interactive box prompt.
+	vmBox(t, "green")
+	noteBoxUsed("green")
+	// The service can outlive the config that enabled it.
+	calls := len(lima.Calls)
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	wantRun(t, 1, "automatic startup is off", "start", boxConfigPath("blue"))
+
+	s := config.StarterFor("blue", config.ProviderVM)
+	s.Keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}
+	s.VM.Autostart = config.AutostartLogin
+	path := register(t, s)
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", "kb-000000000000")
+	wantRun(t, 1, "different VM", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("stale login service selected %q", got)
+	}
+	if len(lima.Calls) != calls || r.Listening(t.Context()) {
+		t.Fatal("a stale login service started the VM")
+	}
+	t.Setenv("KEELBOX_VM_LOGIN_INSTANCE", r.Instance())
+	host := vmHost
+	vmHost = func(context.Context) vm.Host {
+		return vm.Host{OS: "linux", Arch: "amd64", Problem: "passt needs an IPv4 default route and DNS. Connect to the network"}
+	}
+	wantRun(t, 1, "Connect to the network, then run: keelbox start blue\n", "start", path)
+	vmHost = host
+	// Forget after the first read but before the login job has the lock.
+	stale, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, vmConfig("blue")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code, done := vmCommand(t.Context(), "start", stale, options{configFile: path}, nil, &out, &out); !done || code == 0 || r.Listening(t.Context()) {
+		t.Fatalf("started from a forgotten config: %s", out.String())
+	}
+	if err := os.Rename(vmConfig("blue"), path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir()) // no access to a real user manager
+	wantRun(t, 0, "blue runs", "start", path)
+	if got := lastBox(); got != "green" {
+		t.Errorf("login start selected %q", got)
+	}
+}
+
 func TestVMLifecycle(t *testing.T) {
 	isolate(t)
 	lima, applies := onMac(t)
@@ -88,7 +213,7 @@ func TestVMLifecycle(t *testing.T) {
 	if len(lima.Instances) != 1 || *applies != 1 {
 		t.Fatalf("%d VMs, %d applies", len(lima.Instances), *applies)
 	}
-	wantRun(t, 1, "has a VM on this Mac already; start it: keelbox start devbox", "create", "devbox")
+	wantRun(t, 1, "has a VM on this computer already; start it: keelbox start devbox", "create", "devbox")
 
 	// Stopping asks; it and starting may be repeated.
 	wantRun(t, 2, "keelbox stop devbox --yes", "stop", "devbox")
@@ -103,7 +228,7 @@ func TestVMLifecycle(t *testing.T) {
 	if len(lima.Calls) != calls {
 		t.Errorf("commands that only use the box ran %v", lima.Calls[calls:])
 	}
-	if row := listRow("devbox"); row.state != stateStopped || row.address != "this Mac" {
+	if row := listRow("devbox"); row.state != stateStopped || row.address != "this computer" {
 		t.Errorf("ls: %+v", row)
 	}
 	if row := fetchStatusAllRow(context.Background(), "devbox"); row.Reach != reachStopped || statusAllExit([]statusAllRow{row}) != 0 {
@@ -324,7 +449,7 @@ func TestVMPinsFollowTheVM(t *testing.T) {
 	if err := s.CopyPinsFrom(pinnedAs(a, publicAddr(a, ""))); err != nil || !s.IsKnown() {
 		t.Errorf("pins did not follow to the tailnet: %v", err)
 	}
-	// This Mac uses the VM's own port all the same, also when the tailnet
+	// This computer uses the VM's own port all the same, also when the tailnet
 	// address answers.
 	a.Target.SSH.TailnetHost = loopback(rb).String()
 	if got := reach(context.Background(), a, publicAddr(a, ""), io.Discard); got != loopback(ra) {
@@ -370,8 +495,17 @@ func (l slowLima) Run(ctx context.Context, _, _ string, args ...string) ([]byte,
 }
 
 func TestVMStoppedWithPortInUse(t *testing.T) {
+	for platform, binary := range map[string]string{"darwin": "limactl", "linux": "limactl-linux"} {
+		t.Run(platform, func(t *testing.T) {
+			testVMStoppedWithPortInUse(t, platform, binary)
+		})
+	}
+}
+
+func testVMStoppedWithPortInUse(t *testing.T, platform, binary string) {
 	isolate(t)
 	lima, _ := onMac(t)
+	openVMs().OS = platform
 	one, two := vmBox(t, "one"), vmBox(t, "two")
 	for _, name := range []string{"one", "two"} {
 		wantRun(t, 0, "", "create", name)
@@ -409,7 +543,7 @@ func TestVMStoppedWithPortInUse(t *testing.T) {
 
 	// No Lima: neither download it nor assume a listening VM is off.
 	downloads := lima.Downloads
-	if err := os.Remove(filepath.Join(v.Dir, "limactl")); err != nil {
+	if err := os.Remove(filepath.Join(v.Dir, binary)); err != nil {
 		t.Fatal(err)
 	}
 	if out := wantRun(t, 0, "ready", "ls"); strings.Count(out, "ready") != 2 || lima.Downloads != downloads {
@@ -421,7 +555,7 @@ func TestVMStoppedWithPortInUse(t *testing.T) {
 }
 
 // On another computer the box is reached over the tailnet, and its VM is
-// left to the Mac that holds it.
+// left to the host that holds it.
 func TestVMFromAnotherComputer(t *testing.T) {
 	isolate(t)
 	onMac(t)
@@ -433,25 +567,52 @@ func TestVMFromAnotherComputer(t *testing.T) {
 	if a := publicAddr(cfg, ""); a.host != "" {
 		t.Errorf("address %s", a)
 	}
-	wantRun(t, 1, "If it is on another Mac", "stop", "devbox", "--yes")
+	wantRun(t, 1, "If it is on another computer", "stop", "devbox", "--yes")
 }
 
 func TestVMStandaloneConfig(t *testing.T) {
 	isolate(t)
-	onMac(t)
+	lima, _ := onMac(t)
 	cfg := vmBox(t, "devbox")
 	const path = "my box.yaml"
 	if err := os.Rename(boxConfigPath("devbox"), path); err != nil {
 		t.Fatal(err)
 	}
 	wantRun(t, 1, "keelbox create 'my box.yaml'", "start", path)
+	host := vmHost
+	unsupported := func(context.Context) vm.Host { return vm.Host{OS: "darwin", Arch: "arm64", MacOS: 12} }
+	vmHost = unsupported
+	wantRun(t, 1, "Software Update, then run: keelbox create 'my box.yaml'\n", "create", path)
+	vmHost = host
+	// A first boot that fails leaves no VM that start knows of.
+	lima.Fail["start"] = errors.New("failed boot")
+	wantRun(t, 1, "to try again: keelbox create 'my box.yaml'\n", "create", path)
+	delete(lima.Fail, "start")
 	wantRun(t, 0, "creating the VM", "create", path)
 	wantRun(t, 0, "", "stop", path, "--yes")
 	wantRun(t, 1, "Make sure the VM is running and try again. To delete it without the check, run keelbox destroy 'my box.yaml' --yes --discard-work\n", "destroy", path, "--yes")
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
+	vmHost = unsupported
+	wantRun(t, 1, "Software Update, then run: keelbox start 'my box.yaml'\n", "start", path)
+	vmHost = host
+	lima.BrokenOnce = true
+	out := wantRun(t, 1, "the VM of devbox is Broken", "start", path)
+	if !strings.Contains(out, "keelbox ssh 'my box.yaml' --admin -- sudo systemctl poweroff") ||
+		!strings.Contains(out, " list kb-") || strings.Count(out, "keelbox start 'my box.yaml'") != 2 {
+		t.Errorf("shutdown advice: %s", out)
+	}
+	lima.Fail["start"] = errors.New("failed boot")
+	wantRun(t, 1, "to try again: keelbox start 'my box.yaml'\n", "start", path)
+	delete(lima.Fail, "start")
 	wantRun(t, 0, "keelbox attach 'my box.yaml'", "start", path)
 	provider.ForgetHost(knownHosts(cfg), pinnedAs(cfg, addr{}))
 	wantRun(t, exitNoConnection, "keelbox start 'my box.yaml'", "ssh", path, "--", "true")
+	r, _ := vmOf(cfg)
+	lima.PowerOff(r.Instance())
+	if err := os.Remove(filepath.Join(lima.Instances[r.Instance()].Dir, "disk")); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 1, "keelbox destroy 'my box.yaml' --discard-work", "doctor", path)
 }
 
 func TestVMCommandsOnOtherBoxes(t *testing.T) {
@@ -469,7 +630,7 @@ func TestUpVM(t *testing.T) {
 	onMac(t)
 	r := &fakeRunner{signed: true}
 	code, out := upWith(t, r, script(
-		"3",      // where: a VM on this Mac
+		"3",      // where: a VM on this computer
 		"devbox", // name
 		"n",      // not the suggested size
 		"6",      // CPUs
@@ -493,7 +654,7 @@ func TestUpVM(t *testing.T) {
 	if cfg.PublicSSHMode() != config.PublicSSHLAN || st.Via != viaVM {
 		t.Errorf("public_ssh %s, via %s", cfg.PublicSSHMode(), st.Via)
 	}
-	for _, want := range []string{"4 to 28 GB of memory", "up to 650 MB", "It pauses while the Mac sleeps", "This Mac and your tailnet reach it", "keelbox stop devbox"} {
+	for _, want := range []string{"4 to 28 GB of memory", "about 650 MB", "It pauses while the host sleeps", "This computer and your tailnet reach it", "keelbox stop devbox"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
@@ -549,8 +710,10 @@ func TestUpVMRefusals(t *testing.T) {
 		}
 	}
 	// Declined at the review: nothing is made.
-	if code, _ := upWith(t, r, script("", "", "", "", "", "n"), "up", "devbox", "--provider", "vm"); code != 0 {
-		t.Errorf("declined: exit %d", code)
+	openVMs().OS = "linux"
+	if code, out := upWith(t, r, script("", "", "", "", "", "n"), "up", "devbox", "--provider", "vm"); code != 0 ||
+		!strings.Contains(out, "Docker, LXD and other VM networks") || !strings.Contains(out, "container's own address") {
+		t.Errorf("declined: exit %d\n%s", code, out)
 	}
 	if len(r.calls) != 0 || isRegistered("devbox") {
 		t.Errorf("calls %v", r.calls)
@@ -562,7 +725,7 @@ func TestUpVMRefusals(t *testing.T) {
 		t.Errorf("draft %+v", d)
 	}
 	code, out := upWith(t, r, nil, "up", "devbox", "--provider", "vm", "--yes")
-	if code != 2 || !strings.Contains(out, "Mac with Apple silicon") || !strings.Contains(out, "keelbox up devbox --provider ssh") {
+	if code != 2 || !strings.Contains(out, "/dev/kvm") || !strings.Contains(out, "keelbox up devbox --provider ssh") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	for _, c := range whereChoices() {
@@ -743,6 +906,53 @@ func TestVMMissingDiskIsNotAStoppedBox(t *testing.T) {
 	}
 	if len(lima.Calls) != 0 {
 		t.Errorf("read-only commands ran %q", lima.Calls)
+	}
+}
+
+type cancelAfterBoot struct {
+	vm.Runner
+	cancel context.CancelFunc
+}
+
+func (l cancelAfterBoot) Run(ctx context.Context, exe, home string, args ...string) ([]byte, error) {
+	out, err := l.Runner.Run(ctx, exe, home, args...)
+	if err == nil && args[0] == "start" {
+		l.cancel()
+	}
+	return out, err
+}
+
+func TestVMInterruptedBeforePin(t *testing.T) {
+	isolate(t)
+	lima, _ := onMac(t)
+	v := openVMs()
+	v.OS, v.Arch = "linux", "amd64"
+	cfg := vmBox(t, "blue")
+	wantRun(t, 0, "", "create", "blue")
+	wantRun(t, 0, "", "stop", "blue", "--yes")
+	r, _ := vmOf(cfg)
+	s := sshTarget(cfg, loopback(r), options{}, io.Discard, io.Discard)
+	if err := s.Pin([]provider.HostKey{{Type: "ssh-ed25519", Blob: "AAAAC3NzaC1lZDI1NTE5AAAAIStale"}}); err != nil || !s.IsKnown() {
+		t.Fatalf("old pin: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	v.Run = cancelAfterBoot{lima, cancel}
+	var out bytes.Buffer
+	if code := (realRunner{}).vmReady(ctx, cfg, options{}, false, &out, &out); code == 0 {
+		t.Fatalf("expected interruption: %s", out.String())
+	}
+	v.Run = lima
+	calls := len(lima.Calls)
+	wantRun(t, 0, "blue runs", "start", "blue")
+	if len(lima.Calls) != calls {
+		t.Fatalf("restarted a running VM: %v", lima.Calls[calls:])
+	}
+	if data, err := os.ReadFile(knownHosts(cfg)); err != nil || !bytes.Contains(data, []byte(vmtest.HostKey)) || bytes.Contains(data, []byte("Stale")) {
+		t.Fatalf("pins after retry: %s, %v", data, err)
+	}
+	if saved, err := vmOf(cfg); err != nil || saved == nil || saved.Starting {
+		t.Fatalf("start still pending: %+v, %v", saved, err)
 	}
 }
 
