@@ -132,6 +132,9 @@ func TestPermissionsConvergeInEachMode(t *testing.T) {
 		}
 		switch mode {
 		case config.PermissionsFull:
+			if s.Ran("sudo -n -l") {
+				t.Error("checked for a denial in full mode")
+			}
 			if !strings.Contains(s.content(agentSudoers), "agent ALL=(ALL:ALL) NOPASSWD:ALL") {
 				t.Errorf("full: no sudo rule: %q", s.content(agentSudoers))
 			}
@@ -143,10 +146,10 @@ func TestPermissionsConvergeInEachMode(t *testing.T) {
 			}
 		default:
 			agentLimitsHold(t, s, mode)
-			if _, warned := rows["agent-sudo"]; warned {
-				t.Errorf("%s: doctor warns about sudo", mode)
+			if r := rows["agent-sudo"]; r.Level != engine.LevelOK || r.Detail != "the agent has no sudo" {
+				t.Errorf("%s: doctor did not confirm the denial: %+v", mode, r)
 			}
-			if !strings.Contains(primer, "**Never try sudo, and never work around a refusal**") || !strings.Contains(primer, "which has **no sudo**") {
+			if !strings.Contains(primer, "**Never try sudo, and never work around a refusal**") || !strings.Contains(primer, "with **no sudo** granted by keelbox") {
 				t.Errorf("%s: primer:\n%s", mode, primer)
 			}
 		}

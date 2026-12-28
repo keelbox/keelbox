@@ -87,12 +87,12 @@ func tailnetKeyFinding(e *engine.Env, exp, now time.Time) engine.Finding {
 	if days > keyWarnDays {
 		return ok("access", "tailnet-key", "key expires "+when)
 	}
-	text := fmt.Sprintf("the box's Tailscale key expires %s, in %s, and the box then leaves the tailnet until someone signs it in again. "+
-		"Turn key expiry off for it at %s (the box, then Disable key expiry)", when, plural(days, "day", "days"), TailscaleMachines)
+	text := fmt.Sprintf("the box's Tailscale key expires %s, in %s, cutting off tailnet access", when, plural(days, "day", "days"))
+	fix := ". As tailnet admin, select " + e.Cfg.Access.Tailscale.Hostname + " at " + TailscaleMachines + ", choose Disable key expiry, then run keelbox doctor " + e.Cfg.Box
 	if days <= keyFailDays && (e.Cfg.PublicSSHMode() == config.PublicSSHClosed || PublicSSHClosed(e)) {
-		return fail("access", "tailnet-key", text+"; with SSH from the internet closed, the tailnet is the only way in")
+		return fail("access", "tailnet-key", text+", and the tailnet is the only way in"+fix)
 	}
-	return warn("access", "tailnet-key", text)
+	return warn("access", "tailnet-key", text+fix)
 }
 
 // TailnetJoin says how to join the box to the tailnet, for where its reader
@@ -148,7 +148,7 @@ func (Access) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "tailscaled.service")) {
 		out = append(out, ok("access", "tailscaled", "tailscaled active"))
 	} else {
-		out = append(out, fail("access", "tailscaled", "tailscaled not active"))
+		out = append(out, fail("access", "tailscaled", "tailscaled is inactive, so run keelbox apply "+e.Cfg.Box))
 	}
 	switch st, exp := tailscaleStatus(ctx, e); st {
 	case "Running":
@@ -160,7 +160,7 @@ func (Access) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 		out = append(out, flaky(lvl("access", "tailnet", "not connected; "+TailnetJoin(e))))
 	default:
-		out = append(out, flaky(warn("access", "tailnet", "tailscale state "+st)))
+		out = append(out, flaky(warn("access", "tailnet", "Tailscale is not connected ("+st+"). "+TailnetJoin(e))))
 	}
 	return out
 }

@@ -185,7 +185,7 @@ func remoteControlComesUp(ctx context.Context, e *engine.Env) bool {
 func verifyRemoteControl(ctx context.Context, e *engine.Env) engine.Finding {
 	dir := "~/" + e.Cfg.RemoteControlDir()
 	if !claudeSignedIn(ctx, e) {
-		return warn("agents", "claude-remote-control", "waiting for your Claude Code sign-in: it cannot start until you run keelbox login (keelbox never signs in for you)")
+		return warn("agents", "claude-remote-control", "Remote Control cannot start until you run keelbox login "+e.Cfg.Box+" claude-code")
 	}
 	st := remoteControlState(ctx, e)
 	if st.Active == "active" && st.Sub == "running" {
@@ -196,7 +196,7 @@ func verifyRemoteControl(ctx context.Context, e *engine.Env) engine.Finding {
 	// user's choice about an optional feature, so a warning that needs
 	// them, not a failure of the box.
 	return warn("agents", "claude-remote-control", "needs you: signed in but not running ("+detail+"). Answer Claude Code's two first-run questions: keelbox login "+e.Cfg.Box+
-		" claude-code. Logs, as "+e.Cfg.Users.Agent.Name+": journalctl --user -u "+RemoteControlUnit)
+		" claude-code")
 }
 
 // rcReposPy lists, one per line, the git repositories under the Remote
@@ -405,7 +405,7 @@ func verifyRemoteControlRepos(ctx context.Context, e *engine.Env) []engine.Findi
 		trust = "trust each one"
 	}
 	return []engine.Finding{warn("agents", "remote-control-trust", fmt.Sprintf(
-		"%s .claude/ folders and .mcp.json files, subfolders included, then %s once: keelbox ssh %s, then cd %s && claude, and answer yes",
+		"%s .claude/ folders and .mcp.json files, subfolders included, then decide whether to %s. To review the prompt, run keelbox ssh %s, then cd %s && claude",
 		lead, trust, e.Cfg.Box, example))}
 }
 

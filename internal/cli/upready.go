@@ -22,6 +22,8 @@ const readyKeyWidth = 14
 // room gets the keys over their values.
 const readyMinValue = len(docsURL + "/guides/sessions")
 
+const readyPackages = "Ubuntu packages (keelbox install)"
+
 // ready prints the end of keelbox up for a box that is set up.
 func (w *wizard) ready(cfg *config.Config, st upState) {
 	took := ""
@@ -55,7 +57,14 @@ func readyScreen(ss ui.Style, cfg *config.Config, st upState, reached bool, took
 	}
 	summary := agentsSentence(cfg) + " " + reachSentence(ss, cfg, st, reached)
 	if lay.cols > 0 {
-		summary = strings.Join(ui.Wrap(summary, lay.cols-len(indent)), "\n"+indent)
+		n := lay.cols - len(indent)
+		// Keep each command together when it fits, including its punctuation.
+		for _, part := range []string{readyPackages, "keelbox login " + cfg.Box + " tailscale", "keelbox apply " + cfg.Box, "keelbox doctor " + cfg.Box} {
+			if len(part) < n {
+				summary = strings.Replace(summary, part, ui.Unbroken(part), 1)
+			}
+		}
+		summary = strings.Join(ui.Wrap(summary, n), "\n"+indent)
 	}
 	var b strings.Builder
 	b.WriteString("\n" + readyHeadline(ss, cfg.Box, took, width) + "\n\n")
@@ -127,6 +136,9 @@ func (l readyLayout) row(key, command, note string) string {
 	if l.cols == 0 || l.at()+ui.Width(command)+len(gap)+ui.Width(note) <= l.cols {
 		return l.start(key) + command + gap + note + "\n"
 	}
+	if first, rest, ok := strings.Cut(note, "; "); ok && ui.Width(rest) <= l.cols-l.at() {
+		note = first + "; " + ui.Unbroken(rest)
+	}
 	return l.start(key) + l.hang(command, 0) + "\n" + strings.Repeat(" ", l.at()) + l.hang(note, 0) + "\n"
 }
 
@@ -154,10 +166,10 @@ func readyHeadline(ss ui.Style, box, took string, width int) string {
 // them. The last apply stops keelbox up when one fails to install, so at
 // the end of a run the config's list is what is there.
 func agentsSentence(cfg *config.Config) string {
-	account := "an account without sudo that can install Ubuntu packages (keelbox install)"
+	account := "an account keelbox gives no sudo, which can install " + readyPackages
 	switch cfg.AgentPermissions() {
 	case config.PermissionsManual:
-		account = "an account without sudo"
+		account = "an account keelbox gives no sudo"
 	case config.PermissionsFull:
 		account = "an account with sudo"
 	}
@@ -309,7 +321,7 @@ func checkRows(ss ui.Style, cfg *config.Config) [][3]string {
 	}
 	note := "for anything that needs root"
 	if !cfg.AgentSudo() {
-		note += "; the agent has no sudo"
+		note += "; keelbox gives the agent no sudo"
 	}
 	return append(rows, [3]string{"Admin shell", ss.Cmd("keelbox ssh " + box + " --admin"), ss.Dim(note)})
 }

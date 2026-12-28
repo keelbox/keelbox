@@ -1,9 +1,9 @@
 
   [38;5;79m✓[0m [1mdevbox-2 is set up[0m                                                          [38;5;109min 4m48s[0m
 
-  Claude Code and Codex are installed and run as the agent, an account without sudo
-  that can install Ubuntu packages (keelbox install). SSH from the internet is closed;
-  the box is on your tailnet.
+  Claude Code and Codex are installed and run as the agent, an account keelbox gives
+  no sudo, which can install Ubuntu packages (keelbox install). SSH from the internet
+  is closed; the box is on your tailnet.
 
 [38;5;59m╭─[0m [1;38;5;179mStart working[0m [38;5;59m──────────────────────────────────────────────────────────────────────╮[0m
 [38;5;59m│[0m [38;5;109mThis computer[0m   [38;5;179mkeelbox attach devbox-2[0m                                              [38;5;59m│[0m
@@ -19,4 +19,4 @@
 
   [38;5;109mCheck the box[0m   [38;5;179mkeelbox doctor devbox-2[0m        [38;5;109mall boxes: [0m[38;5;179mkeelbox ls[0m
   [38;5;109mAdmin shell[0m     [38;5;179mkeelbox ssh devbox-2 --admin[0m
-                  [38;5;109mfor anything that needs root; the agent has no sudo[0m
+                  [38;5;109mfor anything that needs root; keelbox gives the agent no sudo[0m

@@ -403,7 +403,7 @@ func TestCommandsSayWhenThereIsNoHostKeyToPin(t *testing.T) {
 	}
 	out.Reset()
 	doctorSignIns(ctx, cfg, options{}, false, &out, io.Discard)
-	if got, want := out.String(), "\nsign-in\n  warn  sign-ins                 not checked: "+fmt.Sprintf(off, "admin")+"\n"; got != want {
+	if got, want := out.String(), "\nsign-in\n  warn  sign-ins                 not checked: "+fmt.Sprintf(off, "admin")+". Retry with keelbox doctor lab\n"; got != want {
 		t.Errorf("doctor's sign-in rows:\ngot  %q\nwant %q", got, want)
 	}
 	if stub.calls() != "" {

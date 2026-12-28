@@ -239,6 +239,10 @@ func TestPreviewsDoctorFailsOnAPublicListener(t *testing.T) {
 	if f := find("firewall"); f.Level != engine.LevelOK {
 		t.Errorf("firewall: %+v", f)
 	}
+	s.OK("ufw status numbered", "[ 1] Anywhere on tailscale0 ALLOW IN Anywhere\n[ 2] 8401/tcp ALLOW IN Anywhere\n")
+	if f := find("firewall"); f.Level != engine.LevelFail || !strings.HasSuffix(f.Detail, "sudo ufw delete 2") {
+		t.Errorf("open preview port: %+v", f)
+	}
 	for _, to := range []string{"8401/tcp", "8000:9000/tcp", "Anywhere", "8443"} {
 		if !portRuleOverlaps(to, 8401, 8499, nil) {
 			t.Errorf("%s not seen as admitting preview ports", to)

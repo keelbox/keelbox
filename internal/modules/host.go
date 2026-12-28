@@ -132,7 +132,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 			Validate: visudo(agentSudoers),
 		}))
 	} else {
-		steps = append(steps, absentStep("agent-no-sudoers", agentSudoers), groupMemberStep("agent-not-sudo", agent.Name, "sudo", false))
+		steps = append(steps, removeAgentSudoers(), groupMemberStep("agent-not-sudo", agent.Name, "sudo", false))
 	}
 	steps = append(steps, sshdStep(agent.Name), cloudInitKeepStep())
 	steps = append(steps, rootNotExpiredStep(), bootstrapSudoersStep())
@@ -430,7 +430,11 @@ func groupMemberStep(step, user, group string, want bool) engine.Step {
 			if want {
 				return engine.Pending("add %s to group %s", user, group), nil
 			}
-			return engine.Pending("remove %s from group %s", user, group), nil
+			st := engine.Pending("remove %s from group %s", user, group)
+			if group == "sudo" {
+				st.Failure = user + " is in the sudo group"
+			}
+			return st, nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			var err error
@@ -515,12 +519,13 @@ func hasKey(authorized string) bool {
 // ufwRules are the rules keelbox converges, as `ufw status` prints them.
 type ufwState struct {
 	active, denyIn, allowOut, ssh, tailnet bool
+	unreadable                             bool
 }
 
 func readUFW(ctx context.Context, e *engine.Env) (ufwState, error) {
 	out, err := system.Output(ctx, e.X, system.C("ufw", "status", "verbose"))
 	if err != nil {
-		return ufwState{}, nil // not installed yet, or inactive
+		return ufwState{unreadable: true}, nil // apply can install ufw
 	}
 	var s ufwState
 	for _, l := range strings.Split(out, "\n") {
@@ -539,6 +544,19 @@ func readUFW(ctx context.Context, e *engine.Env) (ufwState, error) {
 		}
 	}
 	return s, nil
+}
+
+func (s ufwState) finding(e *engine.Env, mod, check string) engine.Finding {
+	fix := ", so run keelbox apply " + e.Cfg.Box
+	switch {
+	case s.unreadable:
+		return fail(mod, check, "could not read the firewall policy with ufw status verbose"+fix)
+	case !s.active:
+		return fail(mod, check, "ufw is inactive"+fix)
+	case !s.denyIn:
+		return fail(mod, check, "ufw does not deny incoming traffic by default"+fix)
+	}
+	return ok(mod, check, "ufw active, default deny incoming")
 }
 
 // firewallStep enables UFW: deny inbound, allow outbound, allow SSH unless
@@ -609,55 +627,113 @@ func firewallStep() engine.Step {
 	}
 }
 
-func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
-	var out []engine.Finding
-	add := func(check string, ok bool, detail string, fail engine.Level) {
-		lvl := engine.LevelOK
-		if !ok {
-			lvl = fail
-		}
-		out = append(out, engine.Finding{Module: "host", Check: check, Level: lvl, Detail: detail})
-	}
-	// Effective sshd settings, not just our file: catches an earlier drop-in
-	// or Match block overriding them.
+// SSHDChecks reads the effective settings for doctor and the warning at
+// the end of apply. The files alone cannot tell us which values won.
+func SSHDChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 	eff, err := system.SSHDConfig(ctx, e.X)
 	if err != nil {
-		add("sshd-effective", false, "sshd -T failed: "+err.Error(), engine.LevelFail)
-	} else {
-		kv := map[string]string{}
-		for _, l := range strings.Split(eff, "\n") {
-			k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
-			kv[k] = v
-		}
-		add("ssh-password-auth", kv["passwordauthentication"] == "no", "passwordauthentication "+kv["passwordauthentication"], engine.LevelFail)
-		add("ssh-kbd-interactive", kv["kbdinteractiveauthentication"] == "no", "kbdinteractiveauthentication "+kv["kbdinteractiveauthentication"], engine.LevelFail)
-		add("ssh-root-login", kv["permitrootlogin"] == "no", "permitrootlogin "+kv["permitrootlogin"], engine.LevelFail)
+		return []engine.Finding{fail("host", "sshd-effective", "sshd -T failed: "+err.Error()+". Correct the SSH configuration in "+adminCommand(e, "sudo sshd -t && sudo systemctl reload ssh"))}
 	}
+	var out []engine.Finding
+	user := e.Cfg.Users.Agent.Name
+	for _, c := range []struct{ check, key, want, problem string }{
+		{"ssh-password-auth", "passwordauthentication", "no", "SSH password authentication is on"},
+		{"ssh-kbd-interactive", "kbdinteractiveauthentication", "no", "SSH keyboard-interactive authentication is on"},
+		{"ssh-root-login", "permitrootlogin", "no", "SSH permits root login"},
+		{"ssh-empty-passwords", "permitemptypasswords", "no", "SSH permits empty passwords"},
+		{"ssh-pubkey", "pubkeyauthentication", "yes", "SSH public key authentication is off"},
+		{"ssh-auth-methods", "authenticationmethods", "publickey", "SSH does not require public key authentication alone"},
+		{"ssh-x11", "x11forwarding", "no", "SSH X11 forwarding is on"},
+		{"ssh-agent-forwarding", "allowagentforwarding", "no", "SSH agent forwarding is on for " + user},
+	} {
+		settings := eff
+		if c.key == "allowagentforwarding" {
+			settings, err = system.SSHDConfig(ctx, e.X, "-C", "user="+user+",host=localhost,addr=127.0.0.1")
+			if err != nil {
+				out = append(out, fail("host", c.check, "could not check SSH agent forwarding for "+user+". Check the SSH config with "+adminCommand(e, "sudo sshd -t")))
+				continue
+			}
+		}
+		setting := c.key + " " + c.want
+		if strings.Contains("\n"+settings+"\n", "\n"+setting+"\n") {
+			out = append(out, ok("host", c.check, setting))
+			continue
+		}
+		fix := ", so run keelbox apply " + e.Cfg.Box
+		if p := sshdOverride(e, c.key, c.want); p != "" {
+			fix = " because " + p + " overrides " + sshdDropIn + ". Remove the setting with " + adminCommand(e, "sudoedit "+commandPath(p)+", then sudo sshd -t && sudo systemctl reload ssh")
+		} else if data, _ := e.X.ReadFile(sshdDropIn); string(data) == sshdConfig(user) {
+			fix = " despite " + sshdDropIn + ". As owner, check the main file and its includes for " + c.key + " with " + adminCommand(e, "sudoedit /etc/ssh/sshd_config, then sudo sshd -t && sudo systemctl reload ssh")
+		}
+		out = append(out, fail("host", c.check, c.problem+fix))
+	}
+	return out
+}
+
+// ReadDir returns names in order. Ubuntu includes *.conf first and sshd
+// keeps the first value. Do not blame a later cloud-init file or a Match
+// block for a global setting.
+func sshdOverride(e *engine.Env, key, want string) string {
+	const dir = "/etc/ssh/sshd_config.d"
+	names, _ := e.X.ReadDir(dir)
+	for _, name := range names {
+		if dir+"/"+name >= sshdDropIn || !strings.HasSuffix(name, ".conf") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		data, _ := e.X.ReadFile(dir + "/" + name)
+		agentOnly := key == "allowagentforwarding"
+		applies := !agentOnly
+		for line := range strings.SplitSeq(string(data), "\n") {
+			line, _, _ = strings.Cut(line, "#")
+			f := strings.Fields(strings.ReplaceAll(line, "=", " "))
+			if len(f) < 2 {
+				continue
+			}
+			if strings.EqualFold(f[0], "Match") {
+				applies = agentOnly && (strings.EqualFold(f[1], "all") || len(f) == 3 && strings.EqualFold(f[1], "user") && (f[2] == e.Cfg.Users.Agent.Name || f[2] == "*"))
+			}
+			if applies && strings.EqualFold(f[0], key) {
+				if strings.EqualFold(f[1], want) {
+					return ""
+				}
+				return dir + "/" + name
+			}
+		}
+	}
+	return ""
+}
+
+func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
+	out := SSHDChecks(ctx, e)
 	out = append(out, verifyAgentNet(ctx, e), verifyBootstrapSudoers(e))
 	out = append(out, verifyContainer(ctx, e)...)
 	out = append(out, verifyLinkLocalAccounts(e)...)
 	out = append(out, verifyResolver(e)...)
 	out = append(out, verifyAgentSchedulers(ctx, e)...)
-	if eff, err := system.SSHDConfig(ctx, e.X, "-C", "user="+e.Cfg.Users.Agent.Name+",host=localhost,addr=127.0.0.1"); err == nil {
-		add("ssh-agent-forwarding", strings.Contains(eff, "allowagentforwarding no"), "no agent forwarding for "+e.Cfg.Users.Agent.Name, engine.LevelFail)
-	}
 	listening := system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.socket")) ||
 		system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.service"))
-	add("ssh-listening", listening, "ssh.socket or ssh.service active", engine.LevelFail)
+	if listening {
+		out = append(out, ok("host", "ssh-listening", "ssh.socket or ssh.service active"))
+	} else {
+		out = append(out, fail("host", "ssh-listening", "neither ssh.socket nor ssh.service is active. From the console on "+e.Cfg.Box+", run sudo systemctl enable --now ssh.socket"))
+	}
 	if e.Cfg.FirewallEnabled() {
 		s, _ := readUFW(ctx, e)
-		add("firewall-active", s.active && s.denyIn, "ufw active, default deny incoming", engine.LevelFail)
+		out = append(out, s.finding(e, "host", "firewall-active"))
 	}
 	out = append(out, verifyPublicSSH(ctx, e)...)
 	if e.Cfg.UnattendedUpgrades() {
-		ok := system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "unattended-upgrades.service"))
-		add("unattended-upgrades", ok, "unattended-upgrades.service active", engine.LevelFail)
+		if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "unattended-upgrades.service")) {
+			out = append(out, ok("host", "unattended-upgrades", "unattended-upgrades.service active"))
+		} else {
+			out = append(out, fail("host", "unattended-upgrades", "unattended-upgrades.service is inactive, so run keelbox apply "+e.Cfg.Box))
+		}
 	}
 	if watch.RebootNeeded(e.X) {
-		add("reboot-required", false, "an installed update needs a reboot: "+watch.RebootFix(e.Cfg), engine.LevelWarn)
+		out = append(out, warn("host", "reboot-required", "an installed update needs a reboot: "+watch.RebootFix(e.Cfg)))
 	}
 	if _, sec, known := watch.PendingUpdates(ctx, e.X); known && sec > 0 {
-		add("security-updates", false, fmt.Sprintf("%d security update(s) waiting; unattended-upgrades installs them daily. Now: keelbox ssh %s --admin, then sudo unattended-upgrade", sec, e.Cfg.Box), engine.LevelWarn)
+		out = append(out, warn("host", "security-updates", fmt.Sprintf("%d security update(s) waiting for the daily run. To install now, run %s", sec, adminCommand(e, "sudo unattended-upgrade"))))
 	}
 	out = append(out, verifySize(ctx, e)...)
 	out = append(out, verifyAgentLimits(ctx, e)...)

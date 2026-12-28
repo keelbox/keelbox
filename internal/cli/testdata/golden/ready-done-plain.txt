@@ -1,7 +1,7 @@
 
 devbox-2 is set up in 4m48s.
 
-Claude Code and Codex are installed and run as the agent, an account without sudo that can install Ubuntu packages (keelbox install). SSH from the internet is closed; the box is on your tailnet.
+Claude Code and Codex are installed and run as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install). SSH from the internet is closed; the box is on your tailnet.
 
 Start working:
   This computer   keelbox attach devbox-2
@@ -13,4 +13,4 @@ Start working:
                   https://keelbox.dev/docs/guides/sessions
 
   Check the box   keelbox doctor devbox-2        all boxes: keelbox ls
-  Admin shell     keelbox ssh devbox-2 --admin        for anything that needs root; the agent has no sudo
+  Admin shell     keelbox ssh devbox-2 --admin        for anything that needs root; keelbox gives the agent no sudo

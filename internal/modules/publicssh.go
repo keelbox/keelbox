@@ -368,13 +368,21 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 	p := planPublicSSH(ctx, e)
 	mode := e.Cfg.PublicSSHMode()
 	if !p.closed {
-		switch {
-		case p.deferred != "":
-			return []engine.Finding{fail("host", "public-ssh", "open: "+p.deferred)}
-		case mode == config.PublicSSHOpen || !e.Cfg.Tailscale() || inVM(e.X):
+		if mode == config.PublicSSHOpen || !e.Cfg.Tailscale() || inVM(e.X) {
 			return []engine.Finding{ok("host", "public-ssh", PublicSSHOpen(e.X)+": "+p.reason)}
 		}
-		return []engine.Finding{warn("host", "public-ssh", "open: "+p.reason)}
+		finding := warn
+		if p.deferred != "" {
+			finding = fail
+		}
+		detail := "public SSH is open until the admin connects over the tailnet. From a machine on the tailnet, run keelbox apply " + e.Cfg.Box
+		if !TailscaleRunning(ctx, e) {
+			detail = "public SSH is open because the box is not on the tailnet. To close it, " + TailnetJoin(e)
+			if e.SSHConnection == "" {
+				detail += ", then from the tailnet run keelbox apply " + e.Cfg.Box
+			}
+		}
+		return []engine.Finding{finding("host", "public-ssh", detail)}
 	}
 	lan := mode == config.PublicSSHLAN
 	closed := "closed: "
@@ -385,7 +393,7 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 	if e.Cfg.FirewallEnabled() {
 		s, _ := readUFW(ctx, e)
 		if s.ssh {
-			out = append(out, fail("host", "public-ssh-firewall", "ufw still admits 22/tcp from anywhere; run keelbox apply"))
+			out = append(out, fail("host", "public-ssh-firewall", "ufw still admits 22/tcp from anywhere, so run keelbox apply "+e.Cfg.Box))
 		} else {
 			out = append(out, ok("host", "public-ssh-firewall", map[bool]string{false: "ufw admits SSH only on tailscale0", true: "ufw admits SSH only on tailscale0 and from the LAN"}[lan]))
 		}
@@ -399,11 +407,11 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	switch {
 	case lan && strings.Contains(fromLAN, "denyusers *"):
-		out = append(out, fail("host", "public-ssh-sshd", "sshd refuses logins from the LAN, which host.firewall.public_ssh: lan keeps; run keelbox apply"))
+		out = append(out, fail("host", "public-ssh-sshd", "sshd refuses logins from the LAN, which host.firewall.public_ssh: lan keeps, so run keelbox apply "+e.Cfg.Box))
 	case strings.Contains(public, "denyusers *") && !strings.Contains(tailnet, "denyusers *"):
 		out = append(out, ok("host", "public-ssh-sshd", map[bool]string{false: "sshd refuses logins that do not arrive over the tailnet or loopback", true: "sshd refuses logins that do not arrive over the tailnet or loopback, or come from the LAN"}[lan]))
 	default:
-		out = append(out, fail("host", "public-ssh-sshd", "sshd's effective config does not refuse logins on public addresses; run keelbox apply"))
+		out = append(out, fail("host", "public-ssh-sshd", "sshd's effective config does not refuse logins on public addresses, so run keelbox apply "+e.Cfg.Box))
 	}
 	return out
 }

@@ -142,7 +142,7 @@ func TestBrokenHomeDoesNotHoldBackTheBox(t *testing.T) {
 		}
 	}
 	s.Files["/home/agent/.ssh"] = &system.FakeFile{Target: "/root", Mode: 0o777, Owner: "agent", Group: "agent"}
-	s.Files[agentSudoers] = &system.FakeFile{Data: []byte("agent ALL=(ALL:ALL) NOPASSWD:ALL\n"), Mode: 0o440, Owner: "root", Group: "root"}
+	s.Files[agentSudoers] = &system.FakeFile{Data: []byte("# Managed by keelbox: users.agent.permissions is full.\nagent ALL=(ALL:ALL) NOPASSWD:ALL\n"), Mode: 0o440, Owner: "root", Group: "root"}
 
 	res, err := engine.Apply(ctx, e, All())
 	if err != nil {

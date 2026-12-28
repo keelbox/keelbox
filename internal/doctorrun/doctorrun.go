@@ -193,7 +193,8 @@ func Notify(x system.Executor, ts []Transition, o Options, now time.Time) error 
 func oneLine(s string) string {
 	s = plain.Line(s)
 	if r := []rune(s); len(r) > 500 {
-		s = string(r[:499]) + "…"
+		// Keep both the problem and the command at the end.
+		s = string(r[:249]) + " … " + string(r[len(r)-248:])
 	}
 	return s
 }

@@ -252,7 +252,7 @@ var failedStepRe = regexp.MustCompile(`^keelbox: \S+/\S+ failed: `)
 var failedCountRe = regexp.MustCompile(`^keelbox: \d+ steps? failed; the rest of the box is applied`)
 
 var appliedRe = regexp.MustCompile(`^Applied (\d+) change(?:s|\(s\))? in (\S+?)\.`)
-var noChangesRe = regexp.MustCompile(`^No changes(?: applied)?\.? ?(?:The box matches the config )?\((\d+) checks, (\S+?)\)\.`)
+var noChangesRe = regexp.MustCompile(`^No changes\. The box matches the config \((\d+) checks, (\S+?)\)\.`)
 
 // emit prints a line of the apply's result, after its heading.
 func (p *Progress) emit(line string) {

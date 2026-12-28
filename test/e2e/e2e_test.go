@@ -249,6 +249,7 @@ func TestBox(t *testing.T) {
 		t.Errorf("doctor's sign-in section:\n%s", out)
 	}
 	logf(t, "PASS doctor")
+	doctorOverrideChecks(t, host, cfg)
 
 	// The session the first apply started, before anything else attaches.
 	// A box set up by an older keelbox first has no mark to follow.

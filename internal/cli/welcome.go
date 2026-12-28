@@ -160,7 +160,7 @@ func (w welcome) head(st ui.Style) []string {
 	case w.Agent && w.Sudo:
 		who = "you are the agent, an account with sudo"
 	case w.Agent:
-		who = "you are the agent, an account without sudo"
+		who = "you are the agent, an account keelbox gives no sudo"
 	}
 	parts := []string{st.Bold(w.Box), who}
 	if w.OS != "" {
@@ -182,7 +182,13 @@ func (w welcome) render(st ui.Style, width int) string {
 	head := w.head(st)
 	var out []string
 	if width >= welcomeWideCols {
-		out = append(out, "  "+strings.Join(fit([]string{strings.Join(head, "  "+dot+"  "), strings.Join(head, " "+dot+" ")}, cols-2), "\n  "))
+		title := fit([]string{strings.Join(head, "  "+dot+"  "), strings.Join(head, " "+dot+" ")}, cols-2)
+		// With a longer box name, lose the indent and dots before wrapping.
+		if compact := strings.Join(head, "  "); len(title) > 1 && ui.Width(compact) <= cols {
+			out = append(out, compact)
+		} else {
+			out = append(out, "  "+strings.Join(title, "\n  "))
+		}
 		indent := 2 + welcomeLabel + 3
 		for _, r := range w.rows(st) {
 			label := "  " + st.Dim(ui.Pad(r.label, welcomeLabel)) + "   "

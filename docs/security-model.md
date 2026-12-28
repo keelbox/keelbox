@@ -27,7 +27,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 | Control | Enforced by | Shown by |
 |---|---|---|
 | Root in an agent container is not root on the box | the agent's own rootless Docker daemon; the system daemon's socket is closed to the agent | doctor: `docker-rootless`, `docker-system-socket` |
-| The agent has no sudo | no sudoers rule, no membership of `sudo` or `docker` | doctor: the agent's sudoers file, or `sudo` membership |
+| No sudo for the agent in `manual` or `auto` | apply removes keelbox's sudoers rule and the agent's membership of `sudo` | doctor checks group membership (`agent-not-sudo`) and asks sudo as root with `sudo -n -l -U agent` (`agent-sudo`) |
 | Connections to the box's SSH port are refused to every account but root. So are link-local and cloud metadata addresses, bar four service accounts and those you name | an nftables table that matches the user ID owning a socket | doctor: `agent-net` |
 | SSH takes keys only, refuses root and forwards no SSH agent to the agent | sshd; tmux also drops `SSH_AUTH_SOCK` | doctor, from `sshd -T`: `ssh-password-auth`, `ssh-root-login`, `ssh-agent-forwarding` |
 | Inbound traffic is denied, except SSH, the tailnet and the ports you allow | UFW, a guard on system Docker's forwarding, and the cloud's firewall in front | doctor: `firewall-active`, `docker-inbound-guard` |
@@ -104,7 +104,9 @@ Checked by unit tests and the end-to-end test, which forges lines and searches t
 
 ### Agent to root through package requests
 
-With `users.agent.permissions: manual` or `auto` the agent has no sudo, only `keelbox install NAME`. Root's service reads the request as the agent, at most 16 KiB and following no link, and:
+With `users.agent.permissions: manual` or `auto`, doctor fails on membership of the `sudo` group, any command sudo lists for the configured agent, or a result it cannot check. A single command can give root access. In these modes, an `agent-sudo` warning means the agent currently has no sudo, but sudo skipped a line it could not read. Doctor lists likely rule files for the owner to edit. The file search does not decide the result.
+
+For `keelbox install NAME`, root's service reads the request as the agent, at most 16 KiB and following no link, and:
 
 - accepts at most 20 plain package names, with no versions, paths, URLs or options, each with an install candidate from the box's existing apt sources;
 - refuses a request whose simulated run would remove any package, install or upgrade more than 300, or touch a deny-listed package, even as a dependency;

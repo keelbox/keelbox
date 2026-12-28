@@ -109,24 +109,24 @@ func (g *gcpCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func(
 	code := 0
 	// What the VM's own record lets in beside the admin's key.
 	if p := in.LoginProblems(); len(p) > 0 {
-		row("FAIL", "cloud-login", strings.Join(p, "; ")+". Set it back in the Google Cloud console, or recreate the box")
+		row("FAIL", "cloud-login", strings.Join(p, "; ")+". As project owner, restore block-project-ssh-keys=true and enable-oslogin=false, remove VM SSH keys and detach any service account in Google Cloud, then run keelbox doctor "+box)
 		code = 1
 	} else {
 		row("ok", "cloud-login", "project SSH keys blocked, OS Login off, no SSH keys in the VM's metadata, no service account")
 	}
 	rules, err := g.cl.Rules(ctx)
 	if err != nil {
-		row("FAIL", "cloud-firewall", err.Error())
+		row("FAIL", "cloud-firewall", "could not check the cloud firewall: "+err.Error()+". Resolve the provider error and run keelbox doctor "+box)
 		return 1
 	}
 	f, err := gcp.BoxFirewall(rules, box)
 	names := gcp.AllowRuleName(box) + " and " + gcp.DenyRuleName(box)
 	switch {
 	case err != nil:
-		row("FAIL", "cloud-firewall", err.Error())
+		row("FAIL", "cloud-firewall", "could not check the cloud firewall: "+err.Error()+". Resolve the provider error and run keelbox doctor "+box)
 		return 1
 	case f.Allow == nil || f.Deny == nil:
-		row("FAIL", "cloud-firewall", "the firewall rules "+names+" are not both there; keelbox apply creates them")
+		row("FAIL", "cloud-firewall", "the firewall rules "+names+" are not both there. Run keelbox apply "+box)
 		return 1
 	case !in.HasTag(tag):
 		row("FAIL", "cloud-firewall", names+" apply to the network tag "+tag+", which the VM does not carry; add it: gcloud compute instances add-tags "+box+" --zone "+in.ZoneName()+" --tags "+tag)
@@ -134,11 +134,11 @@ func (g *gcpCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func(
 	}
 	open, err := publicSSH()
 	if err != nil {
-		row("warn", "cloud-firewall", names+" apply to tag "+tag+" ("+f.Describe()+"); could not read the box's SSH state: "+err.Error())
+		row("warn", "cloud-firewall", names+" apply to tag "+tag+" ("+f.Describe()+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return code
 	}
 	if !f.InStep(open) {
-		row("FAIL", "cloud-firewall", names+" ("+f.Describe()+") differ from what the box needs ("+describeGCPRules(open)+", every other inbound packet refused); keelbox apply sets them")
+		row("FAIL", "cloud-firewall", names+" ("+f.Describe()+") differ from what the box needs ("+describeGCPRules(open)+", every other inbound packet refused). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"
@@ -148,8 +148,8 @@ func (g *gcpCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func(
 	row("ok", "cloud-firewall", names+" apply to tag "+tag+": "+f.Describe()+", everything else refused; "+ssh)
 	// Rules keelbox did not write that admit traffic ahead of its deny rule.
 	if by := gcp.Bypasses(rules, box); len(by) > 0 {
-		row("warn", "cloud-firewall-others", fmt.Sprintf("other rules of the network %s admit traffic to the box ahead of %s (priority below %d): %s. keelbox leaves them; check them: gcloud compute firewall-rules list",
-			gcp.Network, gcp.DenyRuleName(box), gcp.DenyPriority, strings.Join(by, ", ")))
+		row("warn", "cloud-firewall-others", fmt.Sprintf("other rules of the network %s admit traffic to the box ahead of %s (priority below %d): %s. Ask the network owner to narrow those rules, then run keelbox doctor %s",
+			gcp.Network, gcp.DenyRuleName(box), gcp.DenyPriority, strings.Join(by, ", "), box))
 	}
 	return code
 }

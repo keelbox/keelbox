@@ -101,7 +101,7 @@ func TestDoctorProjects(t *testing.T) {
 	f, found := verifyProjects("acme", p)
 	want := "5 of 6 in ~/projects hold work that exists only on this box (1 not a git repository, 1 with no remote, 1 with uncommitted changes, " +
 		"1 with commits not pushed, 1 that could not be checked). " +
-		"List them: keelbox status acme; then commit and push as the agent, or copy them off"
+		"List them with keelbox status acme, then copy them off or commit and push from keelbox ssh acme"
 	if !found || f.Level != engine.LevelWarn || !f.Flaky || f.Module != "runtime" || f.Check != "projects" || f.Detail != want {
 		t.Errorf("finding:\n got %+v\nwant %s", f, want)
 	}

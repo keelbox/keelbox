@@ -186,12 +186,12 @@ func (Agents) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			continue
 		}
 		if !onAgentPath(ctx, e, spec.bin) {
-			out = append(out, fail("agents", id, spec.bin+" is not on "+e.Cfg.Users.Agent.Name+"'s PATH: keelbox apply "+e.Cfg.Box+" installs it"))
+			out = append(out, fail("agents", id, spec.bin+" is not on "+e.Cfg.Users.Agent.Name+"'s PATH, so run keelbox apply "+e.Cfg.Box))
 			continue
 		}
 		v, err := versionOf(ctx, e, e.AgentTool(spec.bin))
 		if err != nil {
-			out = append(out, fail("agents", id, spec.bin+" does not run for "+e.Cfg.Users.Agent.Name+" ("+plain.Line(err.Error())+"): keelbox apply "+e.Cfg.Box+" installs it again"))
+			out = append(out, fail("agents", id, spec.bin+" does not run for "+e.Cfg.Users.Agent.Name+" ("+plain.Line(err.Error())+"). Reinstall it with keelbox apply "+e.Cfg.Box))
 			continue
 		}
 		out = append(out, ok("agents", id, plain.Line(v))) // the agent's own binary wrote it

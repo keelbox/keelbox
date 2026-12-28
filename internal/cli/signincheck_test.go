@@ -63,7 +63,7 @@ func TestDoctorSignInRows(t *testing.T) {
 	// The box is off: one row, after one attempt.
 	stub.fails("admin", 255, timedOut)
 	stub.fails("agent", 255, timedOut)
-	if got, want := rows(), "\nsign-in\n"+row("warn", "sign-ins", "not checked: "+offLine); got != want || stub.calls() != "admin" {
+	if got, want := rows(), "\nsign-in\n"+row("warn", "sign-ins", "not checked: "+offLine+". Retry with keelbox doctor lab"); got != want || stub.calls() != "admin" {
 		t.Errorf("the box is off: ssh as %q\ngot  %q\nwant %q", stub.calls(), got, want)
 	}
 
@@ -72,8 +72,8 @@ func TestDoctorSignInRows(t *testing.T) {
 	stub.works("admin")
 	stub.vendor("tailscale", 0)
 	stub.fails("agent", 255, "agent@192.0.2.10: Permission denied (publickey).")
-	want := "\nsign-in\n" + row("ok", "tailscale", "signed in") + row("warn", "claude-code", "not checked: "+refusedAs) +
-		row("warn", "codex", "not checked: "+refusedAs) + row("warn", "gh", "not checked: "+refusedAs)
+	want := "\nsign-in\n" + row("ok", "tailscale", "signed in") + row("warn", "claude-code", "not checked: "+refusedAs+". Retry with keelbox doctor lab") +
+		row("warn", "codex", "not checked: "+refusedAs+". Retry with keelbox doctor lab") + row("warn", "gh", "not checked: "+refusedAs+". Retry with keelbox doctor lab")
 	if got := rows(); got != want {
 		t.Errorf("the agent's key is refused:\ngot  %q\nwant %q", got, want)
 	}

@@ -308,7 +308,7 @@ func TestDigitalOceanDoctorAndFirewall(t *testing.T) {
 		return code, b.String()
 	}
 	// No firewall yet: doctor fails until apply.
-	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall no firewall named keelbox-acme; keelbox apply creates it") {
+	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall no firewall named keelbox-acme. Run keelbox apply acme") {
 		t.Errorf("%d %s", code, out)
 	}
 	// apply first only makes sure it exists; a new one admits SSH.
@@ -336,7 +336,7 @@ func TestDigitalOceanDoctorAndFirewall(t *testing.T) {
 	for _, f := range cli.Firewalls {
 		f.Outbound = nil
 	}
-	if code, out := doctor(false); code != 1 || !strings.Contains(out, "keelbox apply sets them") {
+	if code, out := doctor(false); code != 1 || !strings.Contains(out, "keelbox apply acme") {
 		t.Errorf("%d %s", code, out)
 	}
 }

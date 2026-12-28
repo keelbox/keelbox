@@ -337,7 +337,7 @@ func TestGCPDoctorAndFirewall(t *testing.T) {
 		return code, b.String()
 	}
 	// No rules yet: doctor fails until apply.
-	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall the firewall rules keelbox-acme-allow and keelbox-acme-deny are not both there; keelbox apply creates them") ||
+	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall the firewall rules keelbox-acme-allow and keelbox-acme-deny are not both there. Run keelbox apply acme") ||
 		!strings.Contains(out, "ok cloud-login project SSH keys blocked, OS Login off") {
 		t.Errorf("%d %s", code, out)
 	}
@@ -375,7 +375,7 @@ func TestGCPDoctorAndFirewall(t *testing.T) {
 	}
 	// The deny rule disabled by hand: everything the network admits reaches the box.
 	cli.Rules["keelbox-acme-deny"].Disabled = true
-	if code, out := doctor(false); code != 1 || !strings.Contains(out, "keelbox apply sets them") {
+	if code, out := doctor(false); code != 1 || !strings.Contains(out, "keelbox apply acme") {
 		t.Errorf("%d %s", code, out)
 	}
 	cli.Rules["keelbox-acme-deny"].Disabled = false

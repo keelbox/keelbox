@@ -352,9 +352,19 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	for _, f := range res.Failed {
 		fmt.Fprintf(errOut, "keelbox: %s/%s failed: %s\n", f.Module, f.Step, strings.TrimPrefix(f.Detail, f.Module+"/"+f.Step+": "))
 	}
+	var warnings []string
+	for _, m := range mods {
+		if m.Name() == "host" {
+			for _, f := range modules.SSHDChecks(ctx, e) {
+				if f.Level == engine.LevelFail {
+					warnings = append(warnings, plain.Line(f.Detail))
+				}
+			}
+		}
+	}
 	took := res.Duration.Round(time.Second)
 	switch {
-	case len(res.Changes) == 0 && len(res.Failed) == 0 && len(res.Deferred) == 0:
+	case len(res.Changes) == 0 && len(res.Failed) == 0 && len(res.Deferred) == 0 && len(warnings) == 0:
 		fmt.Fprintf(out, "No changes. The box matches the config (%d checks, %s).\n", res.Checked, took)
 	case len(res.Changes) == 0:
 		fmt.Fprintf(out, "No changes applied (%d checks, %s).\n", res.Checked, took)
@@ -368,6 +378,9 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 		}
 	}
 	applyPackagesNote(ctx, e, out)
+	for _, w := range warnings {
+		fmt.Fprintln(errOut, "keelbox: warning:", w)
+	}
 	if len(res.Failed) > 0 {
 		fmt.Fprintf(errOut, "keelbox: %s failed; the rest of the box is applied. Fix and re-run keelbox apply.\n", plural(len(res.Failed), "step", "steps"))
 		return 1

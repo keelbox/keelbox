@@ -76,6 +76,14 @@ func TestProgressUpToDateIsOneLine(t *testing.T) {
 	}
 }
 
+func TestProgressNoChangesWithWarning(t *testing.T) {
+	log := "keelbox apply: devbox (release 2026.11.2, Ubuntu 24.04 amd64)\nhost\n  ok      packages\n\nNo changes applied (140 checks, 3s).\n"
+	got := settled(render(t, Style{Live: true, UTF8: true}, log, 5))
+	if !strings.Contains(got, "No changes applied") || strings.Contains(got, "up to date") || strings.Contains(got, "matches the config") {
+		t.Errorf("claimed convergence despite warning: %q", got)
+	}
+}
+
 // A failed step said by the box on its error stream is not said again.
 func TestProgressFailureSaidOnce(t *testing.T) {
 	var out bytes.Buffer

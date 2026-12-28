@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -199,6 +200,20 @@ func aptSourceStep(name, path, content string) engine.Step {
 			e.AptStale = true
 			return nil
 		}})
+}
+
+// Commands printed for the owner can include filenames from the box.
+var simplePath = regexp.MustCompile(`^/[A-Za-z0-9._@+/-]+$`)
+
+func commandPath(p string) string {
+	if simplePath.MatchString(p) {
+		return p
+	}
+	return shellQuote(p)
+}
+
+func adminCommand(e *engine.Env, cmd string) string {
+	return "keelbox ssh " + e.Cfg.Box + " --admin, then " + cmd
 }
 
 // finding helpers

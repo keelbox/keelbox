@@ -73,3 +73,21 @@ func TestApplyRecordsTheSizeItStartedWith(t *testing.T) {
 		t.Fatalf("recorded a size the limits were not set for: %+v", st.Size)
 	}
 }
+
+// The host's files are in place, so there are no steps left to run.
+type appliedHost struct{ modules.Host }
+
+func (appliedHost) Steps(*engine.Env) []engine.Step { return nil }
+
+func TestApplyWarnsAboutSSHOverride(t *testing.T) {
+	e, _ := gateEnv(t)
+	e.Cfg.ApplyDefaults()
+	x := e.X.(*system.Fake)
+	const file = "/etc/ssh/sshd_config.d/00-oops.conf"
+	x.AddFile(file, "PasswordAuthentication yes\n", 0o644)
+	x.OK("sshd -T", "passwordauthentication yes\nkbdinteractiveauthentication no\npermitrootlogin no\npermitemptypasswords no\npubkeyauthentication yes\nauthenticationmethods publickey\nx11forwarding no\nallowagentforwarding no\n")
+	var out bytes.Buffer
+	if code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &out); code != 0 || strings.Contains(out.String(), "box matches the config") || !strings.Contains(out.String(), "warning: SSH password authentication is on") || !strings.Contains(out.String(), "sudoedit "+file) {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+}

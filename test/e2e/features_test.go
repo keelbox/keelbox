@@ -563,7 +563,7 @@ func welcomeChecks(t *testing.T, host, box string) {
 	// wide enough for every line's whole wording whatever the box is called.
 	first := must(t, host, "agent", `tmux kill-session -t kb-welcome 2>/dev/null; tmux new-session -d -s kb-welcome -x 160 -y 30; `+
 		`for i in $(seq 1 30); do tmux capture-pane -p -t kb-welcome | grep -q 'Come back' && break; sleep 0.5; done; sleep 1; tmux capture-pane -p -t kb-welcome`,
-		box, "you are the agent, an account without sudo", "Ubuntu ",
+		box, "you are the agent, an account keelbox gives no sudo", "Ubuntu ",
 		"Start an agent   claude    codex",
 		"Your work        ~/projects",
 		"Leave            Ctrl-b then d: everything here keeps running",
@@ -1439,5 +1439,31 @@ func pinChecks(t *testing.T, host, series string) {
 		t.Errorf("want %s at priority -1, got %q:\n%s", older, prio[older], policy)
 	default:
 		logf(t, "PASS apt pin: %s at 990, %s at -1", newest, older)
+	}
+}
+
+// A rule outside keelbox's files and a drop-in before its SSH settings.
+// Only list sudo rights. The test never runs the permitted command.
+func doctorOverrideChecks(t *testing.T, host, cfg string) {
+	t.Helper()
+	for _, tc := range []struct{ file, line, check, fix string }{
+		{"/etc/sudoers.d/zz-keelbox-e2e", "agent ALL=(root) NOPASSWD: /usr/bin/id", "agent-sudo", "sudo visudo -f "},
+		{"/etc/ssh/sshd_config.d/00-keelbox-e2e.conf", "PasswordAuthentication yes", "ssh-password-auth", "sudoedit "},
+	} {
+		must(t, host, "admin", "test ! -e "+tc.file+" && echo '"+tc.line+"' | sudo install -m 0440 /dev/stdin "+tc.file)
+		out, err := kb(t, "doctor", cfg)
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(out, "FAIL  "+tc.check) || !strings.Contains(out, tc.fix+tc.file) {
+			t.Errorf("doctor with %s: %v\n%s", tc.file, err, out)
+		}
+		if tc.check == "ssh-password-auth" {
+			if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: SSH password authentication is on") || !strings.Contains(out, tc.file) {
+				t.Errorf("apply with %s: %v\n%s", tc.file, err, out)
+			}
+		}
+		must(t, host, "admin", "sudo rm -- "+tc.file)
+		if out, err := kb(t, "doctor", cfg); err != nil || !strings.Contains(out, "the agent has no sudo") {
+			t.Fatalf("doctor after removing %s: %v\n%s", tc.file, err, out)
+		}
+		logf(t, "PASS doctor fails with %s and passes once removed", tc.file)
 	}
 }
