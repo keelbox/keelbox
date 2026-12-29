@@ -252,7 +252,7 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 	}
 	box := e.Cfg.Box
 	unuse := func(src string) string {
-		return "to use the release's, run mise unuse --path " + src + " node as agent (keelbox ssh " + box + ")"
+		return "to use the release's version, run keelbox ssh " + box + ", then mise unuse --path " + src + " node"
 	}
 	for name, c := range map[string]struct {
 		have  string
@@ -273,9 +273,9 @@ func TestPinFindingNamesTheOverrideAndTheFix(t *testing.T) {
 			"mise selects node 24.24.0 from ~/.config/mise/conf.d/keelbox.toml, which is not installed; keelbox apply " + box},
 		"mise unreadable": {"", false, miseSelection{}, engine.LevelFail, "node not on the agent's PATH; keelbox apply " + box},
 		"config.toml broken": {"", false, miseSelection{Broken: "~/.config/mise/config.toml"}, engine.LevelFail,
-			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove the file it names"},
+			"mise cannot load ~/.config/mise/config.toml, so node does not run for agent; as agent (keelbox ssh " + box + "), correct the file named by mise ls, then run mise install"},
 		"a home file broken": {"", false, miseSelection{Broken: miseBrokenInHome}, engine.LevelFail,
-			"mise cannot load a mise config file in the agent's home directory, so node does not run for agent; as agent (keelbox ssh " + box + "), run mise ls to see the error, then fix or remove the file it names"},
+			"mise cannot load a mise config file in the agent's home directory, so node does not run for agent; as agent (keelbox ssh " + box + "), correct the file named by mise ls, then run mise install"},
 		"version not printable": {"", false, miseSelection{Source: agentMiseConfig}, engine.LevelFail,
 			"mise selects node from ~/.config/mise/config.toml, which is not installed; " + unuse("~/.config/mise/config.toml")},
 	} {
@@ -353,7 +353,7 @@ func TestDoctorNamesWhereTheAgentsNodeComesFrom(t *testing.T) {
 	if f := nodeFinding(t, e); f.Level != engine.LevelOK || f.Detail != "node v"+pin {
 		t.Errorf("release's Node: %v %q", f.Level, f.Detail)
 	}
-	fix := "; to use the release's, run mise unuse --path ~/.config/mise/config.toml node as agent (keelbox ssh " + box + ")"
+	fix := "; to use the release's version, run keelbox ssh " + box + ", then mise unuse --path ~/.config/mise/config.toml node"
 	s.Files[agentMiseConfig] = &system.FakeFile{Data: []byte("[tools]\nnode = \"22.24.0\"\n"), Mode: 0o644, Owner: "agent", Group: "agent"}
 	if f, want := nodeFinding(t, e), "mise selects node 22.24.0 from ~/.config/mise/config.toml, which is not installed"+fix; f.Level != engine.LevelFail || f.Detail != want {
 		t.Errorf("override not installed: %v %q\nwant %q", f.Level, f.Detail, want)
@@ -429,7 +429,7 @@ func TestBrokenMiseConfigDoesNotStopApply(t *testing.T) {
 		s.Calls = nil
 		found := (Runtime{}).Verify(ctx, e)
 		for _, tool := range []string{"node", "pnpm"} {
-			want := "mise cannot load " + c.names + ", so " + tool + " does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), run mise ls to see the error, then fix or remove the file it names"
+			want := "mise cannot load " + c.names + ", so " + tool + " does not run for agent; as agent (keelbox ssh " + e.Cfg.Box + "), correct the file named by mise ls, then run mise install"
 			var got engine.Finding
 			for _, f := range found {
 				if f.Check == tool {

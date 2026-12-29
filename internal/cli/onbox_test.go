@@ -77,7 +77,7 @@ func TestAgentOnBoxRootCommandsDoNotAskSudo(t *testing.T) {
 		if code := Main([]string{cmd}, &out, &errb); code != 1 {
 			t.Errorf("%s: exit %d", cmd, code)
 		}
-		if !strings.Contains(errb.String(), "agent has no sudo; keelbox will not ask for a password") || !strings.Contains(errb.String(), "keelbox "+cmd+" devbox") {
+		if !strings.Contains(errb.String(), "When run as agent, keelbox will not ask for a password") || !strings.Contains(errb.String(), "keelbox "+cmd+" devbox") {
 			t.Errorf("%s:\n%s", cmd, errb.String())
 		}
 	}

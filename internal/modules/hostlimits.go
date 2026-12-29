@@ -515,7 +515,7 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 			owners = sliceOwners(ctx, e, uid)
 		}
 		if path := owners[prop]; path != "" && path != ours {
-			warnings = append(warnings, path+" sets "+prop+" ("+detail+"). Remove "+prop+" from that file to use keelbox's setting")
+			warnings = append(warnings, path+" sets "+prop+" ("+detail+"). As owner, remove "+prop+" with "+adminCommand(e, "sudoedit "+commandPath(path)+", then sudo systemctl daemon-reload"))
 		} else if old {
 			resizing = append(resizing, detail)
 		} else {
@@ -568,9 +568,9 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 		case doctor.SizeHeld:
 			why = "The watch run is waiting for memory use to fall. Lowering the ceiling now could stop the agent's work."
 		case doctor.SizeFailed:
-			why = "The watch run will retry the resize. Check journalctl -u " + watch.Service
+			why = "The watch run will retry the resize."
 		}
-		warnings = append(warnings, strings.Join(resizing, ", ")+". "+why)
+		warnings = append(warnings, strings.Join(resizing, ", ")+". "+why+" Check again after the next watch run with keelbox doctor "+e.Cfg.Box)
 	}
 	return bad, warnings
 }
@@ -587,10 +587,10 @@ func verifyAgentLimits(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	c, found, err := agentlimits.ReadAs(ctx, e.X, e.FS(u.Name), u.UID)
 	if err != nil {
-		return append(out, warn("host", "agent-limits", "could not read the live limits. Check systemctl show "+agentlimits.Slice(u.UID)))
+		return append(out, warn("host", "agent-limits", "could not read the live limits. Check the slice with "+adminCommand(e, "systemctl show "+agentlimits.Slice(u.UID))))
 	}
 	if !found {
-		return append(out, warn("host", "agent-limits", "no "+agentlimits.Slice(u.UID)+" now (nothing runs as "+u.Name+"); its limits apply when something does"))
+		return append(out, warn("host", "agent-limits", "no "+agentlimits.Slice(u.UID)+" now (nothing runs as "+u.Name+"). Start a session with keelbox ssh "+e.Cfg.Box))
 	}
 	if mem.RAM > 0 && l.MemoryBytes >= mem.RAM && sameLimit(c.MemoryMax, l.MemoryBytes) {
 		out = append(out, warn("host", "agent-memory", watch.FixedCeilingWarning(e.Cfg.Box, c.MemoryMax, mem.RAM)))
@@ -600,7 +600,7 @@ func verifyAgentLimits(ctx context.Context, e *engine.Env) []engine.Finding {
 	bad, warnings := sliceDrift(ctx, e, u.UID, cpus, mem, c, &st)
 	missing := !c.HasMemoryMax && sliceSettings(e, fmt.Sprintf(agentSliceDropIn, u.UID))["MemoryMax"] != ""
 	if missing {
-		out = append(out, fail("host", "agent-limits", agentlimits.Slice(u.UID)+" has no memory ceiling. Check the kernel's memory controller."))
+		out = append(out, fail("host", "agent-limits", agentlimits.Slice(u.UID)+" has no memory ceiling. The host owner must enable the kernel's memory controller, then run keelbox apply "+e.Cfg.Box))
 	}
 	if len(bad) > 0 {
 		out = append(out, fail("host", "agent-limits", agentlimits.Slice(u.UID)+" is not limited as configured ("+strings.Join(bad, ", ")+"). Run keelbox apply "+e.Cfg.Box))
@@ -674,8 +674,8 @@ func throttling(e *engine.Env, uid int, c agentlimits.Counters) engine.Finding {
 		// A warning for a day after the last one, so that it clears by
 		// itself; after that the count stays in the line.
 		if at := lastOOM(last); at == nil || time.Since(*at) < oomWarnFor {
-			return warn("host", "agent-throttling", fmt.Sprintf("since %s was made, the kernel stopped %d of the agent's processes because memory ran out%s; %s. Run less at once or raise users.agent.limits.memory; see what was stopped: journalctl -k -g 'Killed process'",
-				agentlimits.Slice(uid), c.OOMKills, when(lastOOM(last)), strings.Join(parts, "; ")))
+			return warn("host", "agent-throttling", fmt.Sprintf("since %s was made, the kernel stopped %d of the agent's processes because memory ran out%s; %s. Run less at once or raise users.agent.limits.memory and run keelbox apply %s",
+				agentlimits.Slice(uid), c.OOMKills, when(lastOOM(last)), strings.Join(parts, "; "), e.Cfg.Box))
 		}
 		return ok("host", "agent-throttling", fmt.Sprintf("since %s was made: %s; the kernel stopped %d of its processes because memory ran out%s",
 			agentlimits.Slice(uid), strings.Join(parts, "; "), c.OOMKills, when(lastOOM(last))))

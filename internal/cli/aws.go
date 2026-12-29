@@ -127,15 +127,15 @@ func (a *awsCloud) doctor(ctx context.Context, _ *cloudServer, publicSSH func() 
 	box, code := a.cfg.Box, 0
 	ports, err := a.cl.Ports(ctx, box)
 	if err != nil {
-		row("FAIL", "cloud-firewall", err.Error())
+		row("FAIL", "cloud-firewall", "could not check the cloud firewall: "+err.Error()+". Resolve the provider error and run keelbox doctor "+box)
 		return 1
 	}
 	open, err := publicSSH()
 	switch {
 	case err != nil:
-		row("warn", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+"); could not read the box's SSH state: "+err.Error())
+		row("warn", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 	case !aws.SamePorts(ports, aws.PortRules(open)):
-		row("FAIL", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+") differs from what the box needs ("+aws.DescribePorts(aws.PortRules(open))+"); keelbox apply sets it")
+		row("FAIL", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+") differs from what the box needs ("+aws.DescribePorts(aws.PortRules(open))+"). Run keelbox apply "+box)
 		code = 1
 	case open:
 		row("ok", "cloud-firewall", "instance firewall: "+aws.DescribePorts(ports)+"; SSH admitted until the tailnet is proven")
@@ -146,10 +146,12 @@ func (a *awsCloud) doctor(ctx context.Context, _ *cloudServer, publicSSH func() 
 	ip, err := a.cl.StaticIP(ctx, name)
 	switch {
 	case err != nil:
-		row("warn", "static-ip", err.Error())
-	case ip == nil || ip.AttachedTo != box:
+		row("warn", "static-ip", "could not check the static IP: "+err.Error()+". Resolve the Lightsail error and run keelbox doctor "+box)
+	case ip == nil:
 		row("warn", "static-ip", fmt.Sprintf("no static IP %s attached: the public address changes when the instance stops and starts. Attach one: aws lightsail allocate-static-ip --static-ip-name %s --region %s, then aws lightsail attach-static-ip --static-ip-name %s --instance-name %s --region %s",
 			name, name, a.cl.Region, name, box, a.cl.Region))
+	case ip.AttachedTo != box:
+		row("warn", "static-ip", fmt.Sprintf("%s is not attached to %s. Check that it is free, then run aws lightsail attach-static-ip --static-ip-name %s --instance-name %s --region %s", name, box, name, box, a.cl.Region))
 	default:
 		row("ok", "static-ip", name+" ("+ip.IPAddress+") attached")
 	}

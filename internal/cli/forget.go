@@ -273,16 +273,16 @@ func doctorSignIns(ctx context.Context, cfg *config.Config, o options, failed bo
 	for _, s := range states {
 		same = same && s.unchecked != nil && s.unchecked.Error() == states[0].unchecked.Error()
 	}
+	ref := boxRef(cfg, o.configFile)
 	if same {
-		fmt.Fprintf(stdout, "  %-4s  %-24s not checked: %v\n", "warn", "sign-ins", states[0].unchecked)
+		fmt.Fprintf(stdout, "  %-4s  %-24s not checked: %v. Retry with keelbox doctor %s\n", "warn", "sign-ins", states[0].unchecked, ref)
 		return
 	}
-	ref := boxRef(cfg, o.configFile)
 	for _, s := range states {
 		switch {
 		case s.unchecked != nil:
 			// Not "not signed in": nothing was read.
-			fmt.Fprintf(stdout, "  %-4s  %-24s not checked: %v\n", "warn", s.name, s.unchecked)
+			fmt.Fprintf(stdout, "  %-4s  %-24s not checked: %v. Retry with keelbox doctor %s\n", "warn", s.name, s.unchecked, ref)
 		case s.done:
 			fmt.Fprintf(stdout, "  %-4s  %-24s signed in\n", "ok", s.name)
 		default:

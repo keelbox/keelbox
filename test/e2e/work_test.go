@@ -123,7 +123,7 @@ git -C noremote log -1 --format='%an <%ae>'
 
 	// Doctor: one warning with counts and no names, never a failure.
 	out, _ = kb(t, "doctor", cfg)
-	warn := regexp.MustCompile(`(?m)^  warn  projects +5 of 6 in ~/projects hold work that exists only on this box \(2 not a git repository, 1 with no remote, 1 with uncommitted changes, 1 with commits not pushed\)\. List them: keelbox status \S+; then commit and push as the agent, or copy them off$`)
+	warn := regexp.MustCompile(`(?m)^  warn  projects +5 of 6 in ~/projects hold work that exists only on this box \(2 not a git repository, 1 with no remote, 1 with uncommitted changes, 1 with commits not pushed\)\. List them with keelbox status \S+, then copy them off or commit and push from keelbox ssh \S+$`)
 	if !warn.MatchString(out) || strings.Contains(out, "FAIL  projects") || strings.Contains(out, "noremote") {
 		t.Errorf("doctor's projects warning:\n%s", out)
 	}

@@ -21,11 +21,9 @@ import (
 	"github.com/keelbox/keelbox/internal/system"
 )
 
-// keelbox on the box, run by the agent account. The agent has no sudo, so
-// commands that read the box's root files cannot run for it, and commands
-// that reach a box from a laptop make no sense where it already is. Rather
-// than ask sudo for a password the agent does not have, keelbox says what
-// the agent can run.
+// When the agent runs keelbox on the box, commands that need root or
+// belong on the owner's laptop explain what the agent can run instead.
+// They never ask the agent for a sudo password.
 
 // agentCommands are what the agent runs on its box.
 var agentCommands = map[string]bool{
@@ -102,7 +100,7 @@ func asAgentOnBox(cmd string, o options, stdout, stderr io.Writer) (code int, do
 			box, agent, cmd, agentHelp(box))
 		return 2, true
 	}
-	failf(stderr, "keelbox %s needs root on %s, and %s has no sudo; keelbox will not ask for a password. "+
+	failf(stderr, "keelbox %s needs root on %s. When run as %s, keelbox will not ask for a password. "+
 		"Ask the owner to run it from their laptop (keelbox %s %s).\n%s", cmd, box, agent, cmd, box, agentHelp(box))
 	return 1, true
 }

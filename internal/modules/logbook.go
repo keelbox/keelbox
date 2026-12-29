@@ -98,15 +98,19 @@ func (Logbook) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	} else if unfinished {
 		run = append(run, fail("logbook", "setup-run", s.Describe(time.Now())+"; every step before it is in place, carry on: keelbox apply "+e.Cfg.Box))
 	}
-	if err != nil || last == nil {
-		return append(run, warn("logbook", "last-apply", "no apply recorded yet"))
+	retry := ". Run keelbox apply " + e.Cfg.Box
+	if err != nil {
+		return append(run, warn("logbook", "last-apply", "could not read the logbook: "+err.Error()+retry))
+	}
+	if last == nil {
+		return append(run, warn("logbook", "last-apply", "no apply recorded yet"+retry))
 	}
 	detail := fmt.Sprintf("%s, %d change(s), %s ago", last.Result, len(last.Changes), time.Since(last.Time).Round(time.Second))
-	if last.Result == "partial" {
-		return append(run, fail("logbook", "last-apply", fmt.Sprintf("%s: %d step(s) failed, first %s/%s: %s", detail, len(last.Failed), last.Failed[0].Module, last.Failed[0].Step, last.Failed[0].Detail)))
+	if last.Result == "partial" && len(last.Failed) > 0 {
+		return append(run, fail("logbook", "last-apply", fmt.Sprintf("%s: %d step(s) failed, first %s/%s: %s", detail, len(last.Failed), last.Failed[0].Module, last.Failed[0].Step, last.Failed[0].Detail)+retry))
 	}
 	if last.Result != "ok" {
-		return append(run, fail("logbook", "last-apply", detail+": "+last.Error))
+		return append(run, fail("logbook", "last-apply", detail+": "+last.Error+retry))
 	}
 	return append(run, ok("logbook", "last-apply", detail))
 }

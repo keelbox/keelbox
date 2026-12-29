@@ -441,7 +441,7 @@ func TestPrimerContent(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, "primer:\n  notes: Use the staging database only.\n"))
 	p := RenderPrimer(e)
-	for _, want := range []string{"testbox", "127.0.0.1", "has no sudo and is not in the `docker` group", "rootless daemon", "can send anywhere", "Use the staging database only.", "Node " + s.m.Node} {
+	for _, want := range []string{"testbox", "127.0.0.1", "should have no sudo and should not be in the `docker` group", "rootless daemon", "can send anywhere", "Use the staging database only.", "Node " + s.m.Node} {
 		if !strings.Contains(p, want) {
 			t.Errorf("primer missing %q", want)
 		}

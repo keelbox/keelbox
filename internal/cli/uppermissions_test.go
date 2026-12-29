@@ -51,8 +51,8 @@ func TestUpPermissions(t *testing.T) {
 		}
 		for _, want := range []string{
 			menu,
-			"permission  auto: the agent installs Ubuntu packages itself with keelbox install; it has no sudo",
-			"Codex is installed and runs as the agent, an account without sudo that can install Ubuntu packages (keelbox install).",
+			"permission  auto: the agent installs Ubuntu packages itself with keelbox install; keelbox gives it no sudo",
+			"Codex is installed and runs as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install).",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, out)
@@ -71,7 +71,7 @@ func TestUpPermissions(t *testing.T) {
 		}
 		for _, want := range []string{
 			"permission  manual: the agent asks for Ubuntu packages; you approve each with keelbox approve lab",
-			"Codex is installed and runs as the agent, an account without sudo. ",
+			"Codex is installed and runs as the agent, an account keelbox gives no sudo. ",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, out)

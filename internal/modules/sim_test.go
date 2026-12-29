@@ -32,6 +32,7 @@ type sim struct {
 	m         *manifest.Manifest
 	pkgs      map[string]string // package -> version
 	groups    map[string][]string
+	gids      map[string]int
 	units     map[string]bool // enabled+active
 	ufw       map[string]bool
 	ufwAdded  []string // keelbox allow rules, as ufw show added lists them
@@ -129,7 +130,8 @@ func newSim(t *testing.T) *sim {
 	}
 	s := &sim{Fake: system.NewFake(), m: m, pkgs: map[string]string{"openssh-server": "1", "locales": "1"},
 		groups: map[string][]string{"sudo": nil}, units: map[string]bool{"ssh.socket": true},
-		ufw: map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
+		gids: map[string]int{"sudo": 27, "docker": 990},
+		ufw:  map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
 	s.AddFile("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n", 0o644)
 	s.AddFile("/etc/hostname", "ubuntu\n", 0o644)
 	s.AddFile("/etc/hosts", "127.0.0.1 localhost\n", 0o644)
@@ -144,6 +146,8 @@ func newSim(t *testing.T) *sim {
 	for name, uid := range map[string]int{"systemd-network": 998, "systemd-timesync": 997, "systemd-resolve": 992} {
 		s.Users[name] = system.User{Name: name, UID: uid, GID: uid, Home: "/run/systemd"}
 	}
+	s.AddFile("/usr/bin/sudo", "", 0o755)
+	s.AddFile("/etc/sudoers", "%sudo ALL=(ALL:ALL) ALL\n", 0o440)
 	s.AddFile(cloudInitSudoers, "# Created by cloud-init\n\n# User rules for ubuntu\nubuntu ALL=(ALL) NOPASSWD:ALL\n", 0o440)
 	s.AddFile("/etc/shadow", "root:*:20000:0:99999:7:::\nubuntu:!:20000:0:99999:7:::\n", 0o640)
 	s.OnFunc("", s.run)
@@ -554,6 +558,13 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		return res(" docker-ce | 5:29.9.3-1~ubuntu.26.04~resolute | https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages\n" +
 			" docker-ce | 5:28.5.0-1~ubuntu.26.04~resolute | https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages\n")
 	case "getent":
+		if slices.Equal(a, []string{"group"}) {
+			var out strings.Builder
+			for name, members := range s.groups {
+				fmt.Fprintf(&out, "%s:x:%d:%s\n", name, s.gids[name], strings.Join(members, ","))
+			}
+			return res(out.String())
+		}
 		if arg(0) == "hosts" {
 			h, _ := s.ReadFile("/etc/hosts")
 			for _, l := range strings.Split(string(h), "\n") {
@@ -700,14 +711,53 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		s.AddUser(name, uid)
 		s.groups[name] = nil
+		s.gids[name] = uid
 		shadow, _ := s.ReadFile("/etc/shadow")
 		s.AddFile("/etc/shadow", string(shadow)+name+":!:20000:0:99999:7:::\n", 0o640)
 		return res("")
+	case "/usr/bin/sudo", "/usr/bin/sudo.ws", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo":
+		user := arg(3)
+		if c.User != "" || !slices.Equal(a, []string{"-n", "-l", "-U", user}) || !slices.Contains(c.Env, "LC_ALL=C") {
+			return failed(c)
+		}
+		if _, err := s.LookupUser(user); err != nil {
+			return failed(c)
+		}
+		var rules []string
+		for _, p := range s.Paths() {
+			if p != "/etc/sudoers" && (path.Dir(p) != "/etc/sudoers.d" || strings.Contains(path.Base(p), ".") || strings.HasSuffix(p, "~")) {
+				continue
+			}
+			for line := range strings.SplitSeq(s.content(p), "\n") {
+				who, rule, found := strings.Cut(line, " ALL=")
+				if found && (who == user || who == "ALL" || strings.HasPrefix(who, "%") && contains(s.userGroups(user), who[1:])) {
+					rules = append(rules, "    "+rule)
+				}
+			}
+		}
+		if len(rules) == 0 {
+			return res("User " + user + " is not allowed to run sudo on testbox.\n")
+		}
+		return res("User " + user + " may run the following commands on testbox:\n" + strings.Join(rules, "\n") + "\n")
+	case "ps":
+		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "cgroup:128,supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C") {
+			return res(groupRows("-"))
+		}
+		return failed(c)
 	case "id":
 		if _, err := s.LookupUser(arg(1)); err != nil {
 			return failed(c)
 		}
-		return res(strings.Join(s.userGroups(arg(1)), " "))
+		if arg(0) == "-gn" {
+			return res(arg(1))
+		}
+		groups := s.userGroups(arg(1))
+		if arg(0) == "-G" {
+			for i, name := range groups {
+				groups[i] = strconv.Itoa(s.gids[name])
+			}
+		}
+		return res(strings.Join(groups, " "))
 	case "usermod":
 		if arg(0) == "--lock" {
 			shadow, _ := s.ReadFile("/etc/shadow")
@@ -887,10 +937,38 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res(out)
 		}
 		if arg(0) == "-T" {
-			if st, _ := s.Stat(sshdDropIn); st.Exists {
-				return res("passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin no\n")
+			settings := make(map[string]string)
+			for _, p := range s.Paths() {
+				if path.Dir(p) != "/etc/ssh/sshd_config.d" || !strings.HasSuffix(p, ".conf") {
+					continue
+				}
+				for line := range strings.SplitSeq(s.content(p), "\n") {
+					f := strings.Fields(strings.ToLower(strings.ReplaceAll(line, "=", " ")))
+					if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+						continue
+					}
+					if f[0] == "match" {
+						break
+					}
+					if f[0] == "challengeresponseauthentication" {
+						f[0] = "kbdinteractiveauthentication"
+					}
+					if settings[f[0]] == "" {
+						settings[f[0]] = f[1]
+					}
+				}
 			}
-			return res("passwordauthentication yes\nkbdinteractiveauthentication no\npermitrootlogin prohibit-password\n")
+			if settings["passwordauthentication"] == "" {
+				settings["passwordauthentication"] = "yes"
+			}
+			if settings["permitrootlogin"] == "" {
+				settings["permitrootlogin"] = "prohibit-password"
+			}
+			var out string
+			for k, v := range settings {
+				out += k + " " + v + "\n"
+			}
+			return res(out)
 		}
 		return res("")
 	case "ufw":

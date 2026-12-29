@@ -268,6 +268,15 @@ func TestUserPagesStyle(t *testing.T) {
 	}
 }
 
+func TestDockerSocketComparison(t *testing.T) {
+	doc := read(t, docsDir+"/security-model.md")
+	_, rest, _ := strings.Cut(doc, "| sudo, the system Docker socket,")
+	row, _, _ := strings.Cut(rest, "\n")
+	if !strings.Contains(row, "manages Docker") || !strings.Contains(row, "retain") || !strings.Contains(row, "`docker`") {
+		t.Error("the socket comparison must cover unmanaged Docker and processes retaining the docker group")
+	}
+}
+
 var headingRe = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
 
 // slug is the anchor GitHub and the site give a heading: lower case,

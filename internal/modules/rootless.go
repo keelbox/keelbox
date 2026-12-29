@@ -229,27 +229,27 @@ func verifyDocker(ctx context.Context, e *engine.Env) []engine.Finding {
 	v, err := system.Output(ctx, e.X, agentDocker(e, "version", "--format", "{{.Server.Version}}"))
 	switch {
 	case err != nil:
-		out = append(out, fail("runtime", "docker-rootless", agent+"'s rootless Docker is not answering: "+err.Error()))
+		out = append(out, fail("runtime", "docker-rootless", agent+"'s rootless Docker is not answering: "+err.Error()+". Restart it with keelbox ssh "+e.Cfg.Box+" -- systemctl --user restart docker.service"))
 	case !strings.HasPrefix(v, e.M.Docker.Series+"."):
-		out = append(out, warn("runtime", "docker-rootless", fmt.Sprintf("rootless Docker %s is outside the release's %s series", v, e.M.Docker.Series)))
+		out = append(out, warn("runtime", "docker-rootless", fmt.Sprintf("rootless Docker %s is outside the release's %s series. Run keelbox apply %s", v, e.M.Docker.Series, e.Cfg.Box)))
 	default:
 		out = append(out, ok("runtime", "docker-rootless", "rootless Docker "+v+" for "+agent))
 	}
 	sys := system.As(agent, "docker", "-H", "unix:///var/run/docker.sock", "version")
 	if system.Succeeds(ctx, e.X, sys) {
-		out = append(out, fail("runtime", "docker-system-socket", agent+" can use the system Docker daemon, which is root-equivalent"))
+		out = append(out, fail("runtime", "docker-system-socket", agent+" can use the system Docker daemon as root. Revoke any socket access you granted and run keelbox apply "+e.Cfg.Box))
 	} else {
 		out = append(out, ok("runtime", "docker-system-socket", agent+" cannot use the system Docker daemon"))
 	}
 	guard, err := system.Output(ctx, e.X, system.C("iptables", "-n", "-L", "DOCKER-USER"))
 	if err != nil || !strings.Contains(guard, "KEELBOX-DOCKER") {
-		out = append(out, fail("runtime", "docker-inbound-guard", "DOCKER-USER does not jump to KEELBOX-DOCKER; system containers' published ports may be public"))
+		out = append(out, fail("runtime", "docker-inbound-guard", "DOCKER-USER does not jump to KEELBOX-DOCKER, so published ports may be public. Restore the guard with "+adminCommand(e, "sudo systemctl restart "+dockerGuardName)))
 	} else {
 		out = append(out, ok("runtime", "docker-inbound-guard", "system containers' published ports reachable only on the tailnet"))
 	}
 	for _, plugin := range []string{"compose", "buildx"} {
 		if pv, err := system.Output(ctx, e.X, agentDocker(e, plugin, "version")); err != nil {
-			out = append(out, fail("runtime", "docker-"+plugin, "docker "+plugin+" unavailable"))
+			out = append(out, fail("runtime", "docker-"+plugin, "docker "+plugin+" is unavailable, so run keelbox apply "+e.Cfg.Box))
 		} else {
 			out = append(out, ok("runtime", "docker-"+plugin, firstLine(pv)))
 		}

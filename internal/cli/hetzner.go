@@ -98,25 +98,26 @@ func (h *hetznerCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH
 }
 
 func (h *hetznerCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func() (bool, error), row func(level, check, detail string)) int {
-	f, err := hetzner.FindFirewall(ctx, h.cl, h.cfg.Box)
+	box := h.cfg.Box
+	f, err := hetzner.FindFirewall(ctx, h.cl, box)
 	switch {
 	case err != nil:
-		row("FAIL", "cloud-firewall", err.Error())
+		row("FAIL", "cloud-firewall", "could not check the cloud firewall: "+err.Error()+". Resolve the provider error and run keelbox doctor "+box)
 		return 1
 	case f == nil:
-		row("FAIL", "cloud-firewall", "no firewall labelled for "+h.cfg.Box+"; keelbox apply creates it")
+		row("FAIL", "cloud-firewall", "no firewall labelled for "+box+". Run keelbox apply "+box)
 		return 1
 	case !f.AppliedToServer(srv.raw.(*hetzner.Server).ID):
-		row("FAIL", "cloud-firewall", f.Name+" is not attached to the server; keelbox apply attaches it")
+		row("FAIL", "cloud-firewall", f.Name+" is not attached to the server. Run keelbox apply "+box)
 		return 1
 	}
 	open, err := publicSSH()
 	if err != nil {
-		row("warn", "cloud-firewall", f.Name+" attached ("+hetzner.DescribeRules(f.Rules)+"); could not read the box's SSH state: "+err.Error())
+		row("warn", "cloud-firewall", f.Name+" attached ("+hetzner.DescribeRules(f.Rules)+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return 0
 	}
 	if !hetzner.SameRules(f.Rules, hetzner.FirewallRules(open)) {
-		row("FAIL", "cloud-firewall", f.Name+" rules ("+hetzner.DescribeRules(f.Rules)+") differ from what the box needs ("+hetzner.DescribeRules(hetzner.FirewallRules(open))+"); keelbox apply sets them")
+		row("FAIL", "cloud-firewall", f.Name+" rules ("+hetzner.DescribeRules(f.Rules)+") differ from what the box needs ("+hetzner.DescribeRules(hetzner.FirewallRules(open))+"). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"

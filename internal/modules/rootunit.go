@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -66,7 +67,11 @@ func (s rootService) text() string {
 		if s.Packages {
 			fmt.Fprintf(&b, "TimeoutStartSec=%s\nNice=10\nCPUWeight=50\nIOWeight=50\n", timeout)
 		} else {
-			fmt.Fprintf(&b, "TimeoutStartSec=%s\nNice=5\nCPUWeight=200\nIOWeight=200\nNoNewPrivileges=yes\n", timeout)
+			fmt.Fprintf(&b, "TimeoutStartSec=%s\nNice=5\nCPUWeight=200\nIOWeight=200\n", timeout)
+			// sudo-rs refuses to list the agent's rights under this flag, even as root (ADR 0118).
+			if s.Unit != doctorrun.Service {
+				b.WriteString("NoNewPrivileges=yes\n")
+			}
 		}
 	}
 	for _, l := range s.Service {

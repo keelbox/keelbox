@@ -129,7 +129,7 @@ func verifyPowerSleep(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	_, no := masked(ctx, e)
 	if len(no) > 0 {
-		return []engine.Finding{fail("host", "sleep", strings.Join(no, ", ")+" not masked: the box can suspend. keelbox apply "+e.Cfg.Box+" masks them")}
+		return []engine.Finding{fail("host", "sleep", strings.Join(no, ", ")+" not masked, so the box can suspend. Run keelbox apply "+e.Cfg.Box)}
 	}
 	if !keelboxOwns(e, LogindDropIn) {
 		return []engine.Finding{warn("host", "sleep", LogindDropIn+" missing: logind may try to suspend on a closed lid (the masked targets refuse it). keelbox apply "+e.Cfg.Box)}

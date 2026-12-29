@@ -194,7 +194,7 @@ func bwrapProfileStep() engine.Step {
 
 // sandboxFix is what a failing sandbox check tells the user to do.
 func sandboxFix(e *engine.Env) string {
-	return "run keelbox apply " + e.Cfg.Box + "; if it still fails, check `sudo dmesg | grep apparmor` and https://keelbox.dev/docs/guides/troubleshooting#agent-sandboxes"
+	return "see https://keelbox.dev/docs/guides/troubleshooting#agent-sandboxes and run keelbox apply " + e.Cfg.Box
 }
 
 // verifySandbox runs bwrap as the agent with a new network namespace, as
@@ -207,7 +207,7 @@ func verifySandbox(ctx context.Context, e *engine.Env) engine.Finding {
 		if why == "" {
 			why = err.Error()
 		}
-		return fail("agents", "sandbox", "bwrap cannot start a sandbox for "+e.Cfg.Users.Agent.Name+" ("+why+"), so Codex and Claude Code cannot run sandboxed commands: "+sandboxFix(e))
+		return fail("agents", "sandbox", "bwrap cannot start a network namespace for "+e.Cfg.Users.Agent.Name+" ("+why+"). To restore command execution, "+sandboxFix(e))
 	}
 	return ok("agents", "sandbox", "bwrap starts a sandbox with its own network for "+e.Cfg.Users.Agent.Name)
 }

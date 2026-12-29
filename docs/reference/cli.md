@@ -345,9 +345,9 @@ Flags:
 ```
 <!-- keelbox apply --help: end -->
 
-Each step is checked, changed if needed and checked again. A failed step stops the run, except an agent CLI that fails to install: the run continues and exits 1. Every apply is recorded in the [logbook](box-files.md#logbook).
+Apply checks each step and rechecks changes. A failed step normally stops apply. An agent CLI installation failure lets it continue but gives exit 1. The [logbook](box-files.md#logbook) records each run.
 
-A failed systemd reload stops apply. If a limit still differs after a successful reload, apply warns and continues. Recording the box's size after apply does not count as a change.
+A failed systemd reload stops apply. SSH overrides, persistent limit mismatches and `agent-sudo` findings outside `full` only warn. Recording box size counts as no change.
 
 - With provider `ssh` and an `--ssh-user` other than `target.ssh.user`, apply runs twice: as that account, then as the admin. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account).
 - In an LXC container without nesting, or without `/dev/net/tun` while Tailscale is on, apply stops before any change, exit 1, and prints the commands for the container's host: [an LXC container](../guides/troubleshooting.md#an-lxc-container).
@@ -380,7 +380,7 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Findings are `ok`, `warn` or `FAIL`. A step `apply` would change is a `warn`. For two minutes after boot, an old watch heartbeat from before boot gives a warning. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+Drift usually warns. In `manual` and `auto`, `sudo` membership, retained privileged groups, listed grants or inconclusive sudo answers give `FAIL`. `agent-sudo` warns if it cannot check processes or if every sudo doctor checked refuses the agent but one reports a diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
 Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 

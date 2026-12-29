@@ -134,5 +134,5 @@ func verifyProjects(box string, p *snap.Projects) (engine.Finding, bool) {
 		of = fmt.Sprintf("the first %d of %d", len(p.List), p.Total)
 	}
 	return flaky(warn("runtime", "projects", fmt.Sprintf("%d of %s in %s hold work that exists only on this box (%s). "+
-		"List them: keelbox status %s; then commit and push as the agent, or copy them off", len(here), of, p.Dir, strings.Join(parts, ", "), box))), true
+		"List them with keelbox status %[5]s, then copy them off or commit and push from keelbox ssh %[5]s", len(here), of, p.Dir, strings.Join(parts, ", "), box))), true
 }

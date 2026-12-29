@@ -67,6 +67,9 @@ type Facts struct {
 type Status struct {
 	OK     bool
 	Detail string // what differs, shown in plan output
+	// Failure explains drift that doctor must fail on, even when apply
+	// can correct it. Detail still describes the proposed change.
+	Failure string
 }
 
 // Converged and Pending build Statuses.
@@ -138,9 +141,8 @@ type Finding struct {
 	Check  string
 	Level  Level
 	Detail string
-	// Flaky marks a check that depends on the network or another machine
-	// (the tailnet, a backup repository): scheduled doctor alerts on it
-	// only when it fails twice in a row.
+	// Flaky marks a possibly transient failure, such as a timeout.
+	// Scheduled doctor alerts only when it fails twice in a row.
 	Flaky bool
 }
 
@@ -290,9 +292,10 @@ func ApplyStep(ctx context.Context, e *Env, module string, s Step) (*Change, err
 }
 
 // Doctor runs every enabled module's verify checks, and reports drift
-// (steps apply would change) as warnings.
+// (steps apply would change) as warnings unless the check reports a failure.
 func Doctor(ctx context.Context, e *Env, mods []Module) []Finding {
 	var out []Finding
+	apply := "keelbox apply " + e.Cfg.Box
 	for _, m := range mods {
 		if !m.Enabled(e.Cfg) {
 			continue
@@ -302,11 +305,13 @@ func Doctor(ctx context.Context, e *Env, mods []Module) []Finding {
 			switch {
 			case err != nil && s.User != "":
 				// apply skips this account's steps until it is fixed.
-				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: "check failed in " + s.User + "'s files: " + err.Error()})
+				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: "check failed in " + s.User + "'s files: " + err.Error() + ". Repair the files as " + s.User + ", then run " + apply})
 			case err != nil:
-				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "check failed: " + err.Error()})
+				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "check failed: " + err.Error() + ". Correct the error, then run " + apply})
+			case st.Failure != "":
+				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: st.Failure + ", so run " + apply})
 			case !st.OK:
-				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "drift, apply would change: " + st.Detail})
+				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "the box differs from the config (" + st.Detail + "), so run " + apply})
 			}
 		}
 		out = append(out, m.Verify(ctx, e)...)

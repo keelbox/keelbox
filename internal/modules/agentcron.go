@@ -161,9 +161,13 @@ func verifyAgentSchedulers(ctx context.Context, e *engine.Env) []engine.Finding 
 		check := "agent-no-" + s.name
 		switch j := s.jobs(ctx, e, user); {
 		case s.allowed(e, user):
-			out = append(out, fail("host", check, fmt.Sprintf("%s can schedule %s jobs, which run outside its limits: keelbox apply %s", user, s.name, e.Cfg.Box)))
+			fix := "run keelbox apply " + e.Cfg.Box
+			if exists, _ := listed(e, s.allow, user); exists {
+				fix = "as owner, remove " + user + " from " + s.allow + " with " + adminCommand(e, "sudoedit "+s.allow)
+			}
+			out = append(out, fail("host", check, fmt.Sprintf("%s can schedule %s jobs outside its limits. To stop this, %s", user, s.name, fix)))
 		case len(j) > 0:
-			out = append(out, fail("host", check, fmt.Sprintf("%s has %s jobs (%s), which run outside its limits: keelbox apply %s removes them", user, s.name, strings.Join(j, " "), e.Cfg.Box)))
+			out = append(out, fail("host", check, fmt.Sprintf("%s has %s jobs (%s), which run outside its limits. Remove them with keelbox apply %s", user, s.name, strings.Join(j, " "), e.Cfg.Box)))
 		default:
 			out = append(out, ok("host", check, user+" cannot schedule "+s.name+" jobs"))
 		}

@@ -431,7 +431,7 @@ func (m AgentPolicyModule) Verify(ctx context.Context, e *engine.Env) []engine.F
 			}
 			var obj map[string]any
 			if json.Unmarshal(data, &obj) != nil {
-				out = append(out, fail(mod, "claude-managed-settings", p+" is not a JSON object, so Claude Code starts no session for the agent: fix or remove it"))
+				out = append(out, fail(mod, "claude-managed-settings", p+" is not a JSON object, so Claude Code cannot start. Correct it with "+adminCommand(e, "sudoedit "+commandPath(p))))
 			}
 		}
 	}

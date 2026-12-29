@@ -209,14 +209,14 @@ sudo ip addr add 100.100.1.1/32 dev tailscale0`)
 // remoteControlChecks: with sessions.remote_control enabled and nobody
 // signed in, the service is installed, skipped (not failing or looping),
 // and doctor and sessions say it waits for the sign-in.
-func remoteControlChecks(t *testing.T, host, cfg string) {
+func remoteControlChecks(t *testing.T, host, box, cfg string) {
 	t.Helper()
 	must(t, host, "agent", "systemctl --user is-enabled keelbox-claude-remote-control.service", "enabled")
 	st := must(t, host, "agent", "systemctl --user show -p ActiveState,Result,NRestarts keelbox-claude-remote-control.service")
 	if !strings.Contains(st, "ActiveState=inactive") || !strings.Contains(st, "NRestarts=0") {
 		t.Errorf("remote control unit before sign-in:\n%s", st)
 	}
-	if out, err := kb(t, "doctor", cfg); err != nil || !strings.Contains(out, "waiting for your Claude Code sign-in") {
+	if out, err := kb(t, "doctor", cfg); err != nil || !strings.Contains(out, "Remote Control cannot start until you run keelbox login "+box+" claude-code") {
 		t.Errorf("doctor before sign-in: %v\n%s", err, out)
 	}
 	if out, err := kb(t, "sessions", cfg); err != nil || !strings.Contains(out, "Claude Code Remote Control: waiting for your Claude Code sign-in") {

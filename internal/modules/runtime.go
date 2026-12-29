@@ -729,7 +729,7 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	if e.Cfg.GH() {
 		if v, err := versionOf(ctx, e, "gh"); err != nil {
-			out = append(out, fail("runtime", "gh", "gh not on the agent's PATH"))
+			out = append(out, fail("runtime", "gh", "gh is missing from the agent's PATH, so run keelbox apply "+e.Cfg.Box))
 		} else {
 			out = append(out, ok("runtime", "gh", v))
 		}
@@ -867,7 +867,7 @@ func parseMiseLs(raw string) miseSelection {
 func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel miseSelection) engine.Finding {
 	agent, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
 	if sel.Broken != "" {
-		return fail("runtime", tool, fmt.Sprintf("mise cannot load %s, so %s does not run for %s; as %s (keelbox ssh %s), run mise ls to see the error, then fix or remove the file it names",
+		return fail("runtime", tool, fmt.Sprintf("mise cannot load %s, so %s does not run for %s; as %s (keelbox ssh %s), correct the file named by mise ls, then run mise install",
 			sel.Broken, tool, agent, agent, box))
 	}
 	home := e.AgentUser().Home
@@ -879,7 +879,7 @@ func pinFinding(e *engine.Env, tool, have string, ran bool, want string, sel mis
 	if src != "" && src != "~"+miseFragment {
 		// Not mise unuse -g: it removes the tool from every global file,
 		// keelbox's fragment too.
-		fix = fmt.Sprintf("to use the release's, run mise unuse --path %s %s as %s (keelbox ssh %s)", src, tool, agent, box)
+		fix = fmt.Sprintf("to use the release's version, run keelbox ssh %s, then mise unuse --path %s %s", box, src, tool)
 	}
 	switch {
 	case src != "" && !sel.Installed:

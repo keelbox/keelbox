@@ -58,3 +58,15 @@ func TestDayTwoServiceText(t *testing.T) {
 		t.Errorf("path unit:\n%s", p)
 	}
 }
+
+func TestDoctorServicePrivileges(t *testing.T) {
+	got := doctorService.text()
+	if strings.Contains(got, "NoNewPrivileges") || !strings.Contains(got, "TimeoutStartSec=5min\nNice=5\nCPUWeight=200\nIOWeight=200\n") {
+		t.Errorf("doctor must run sudo-rs with the usual resource limits:\n%s", got)
+	}
+	for _, service := range []rootService{watchService, eventsSyncService} {
+		if got := service.text(); !strings.Contains(got, "\nNoNewPrivileges=yes\n") {
+			t.Errorf("%s lacks NoNewPrivileges=yes:\n%s", service.Unit, got)
+		}
+	}
+}

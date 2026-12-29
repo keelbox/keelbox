@@ -114,27 +114,27 @@ func (d *doCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func()
 	f, err := digitalocean.FindFirewall(ctx, d.cl, box)
 	switch {
 	case err != nil:
-		row("FAIL", "cloud-firewall", err.Error())
+		row("FAIL", "cloud-firewall", "could not check the cloud firewall: "+err.Error()+". Resolve the provider error and run keelbox doctor "+box)
 		return 1
 	case f == nil:
-		row("FAIL", "cloud-firewall", "no firewall named "+digitalocean.FirewallName(box)+"; keelbox apply creates it")
+		row("FAIL", "cloud-firewall", "no firewall named "+digitalocean.FirewallName(box)+". Run keelbox apply "+box)
 		return 1
 	case !srv.raw.(*digitalocean.Droplet).HasTag(tag):
 		// Find returns only a Droplet with the tag; kept as a check of its own.
-		row("FAIL", "cloud-firewall", f.Name+" applies to the tag "+tag+", which the Droplet does not carry")
+		row("FAIL", "cloud-firewall", f.Name+" applies to the tag "+tag+", which the Droplet does not carry. As owner, add the tag in DigitalOcean, then run keelbox doctor "+box)
 		return 1
 	case f.Status == "failed":
-		row("FAIL", "cloud-firewall", f.Name+": DigitalOcean reports that applying it failed; keelbox apply sets it again")
+		row("FAIL", "cloud-firewall", f.Name+": DigitalOcean reports that applying it failed. Retry with keelbox apply "+box)
 		return 1
 	}
 	rules := digitalocean.DescribeRules(f.Inbound)
 	open, err := publicSSH()
 	if err != nil {
-		row("warn", "cloud-firewall", f.Name+" applies to tag "+tag+" ("+rules+"); could not read the box's SSH state: "+err.Error())
+		row("warn", "cloud-firewall", f.Name+" applies to tag "+tag+" ("+rules+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return 0
 	}
 	if !digitalocean.SameRules(f.Inbound, digitalocean.InboundRules(open)) || !digitalocean.SameRules(f.Outbound, digitalocean.OutboundRules()) {
-		row("FAIL", "cloud-firewall", f.Name+" rules ("+rules+") differ from what the box needs ("+digitalocean.DescribeRules(digitalocean.InboundRules(open))+", all outbound); keelbox apply sets them")
+		row("FAIL", "cloud-firewall", f.Name+" rules ("+rules+") differ from what the box needs ("+digitalocean.DescribeRules(digitalocean.InboundRules(open))+", all outbound). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"

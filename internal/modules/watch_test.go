@@ -148,22 +148,22 @@ func TestDoctorAfterALongStop(t *testing.T) {
 			t.Fatalf("no %s/last-run", m.Name())
 		}
 		put(watch.StatePath, watch.State{})
-		check(Watch{}, engine.LevelWarn, "no watch run yet; it starts within two minutes of apply")
+		check(Watch{}, engine.LevelWarn, "no watch run yet; it starts within two minutes of apply. To run it now, use keelbox ssh testbox --admin, then sudo systemctl start keelbox-watch.service")
 		put(watch.StatePath, watch.State{Heartbeat: last, BootID: "old"})
 		put(doctorrun.LastPath, doctorrun.Last{Time: last})
 		time.Sleep(119 * time.Second)
-		check(Watch{}, engine.LevelWarn, "the last watch run was before this boot. The first run is due within two minutes of boot")
+		check(Watch{}, engine.LevelWarn, "the last watch run was before this boot. The first run is due within two minutes of boot. To run it now, use keelbox ssh testbox --admin, then sudo systemctl start keelbox-watch.service")
 		time.Sleep(time.Second)
-		check(Watch{}, engine.LevelFail, "last watch run 48h2m0s ago, over 10m0s: journalctl -u keelbox-watch.service")
+		check(Watch{}, engine.LevelFail, "last watch run 48h2m0s ago, over 10m0s: journalctl -u keelbox-watch.service. To run it now, use keelbox ssh testbox --admin, then sudo systemctl start keelbox-watch.service")
 
 		put(watch.StatePath, watch.State{Heartbeat: start, BootID: "new"})
 		time.Sleep(8 * time.Minute)
 		check(Watch{}, engine.LevelOK, "10m0s ago")
 		time.Sleep(time.Second)
-		check(Watch{}, engine.LevelFail, "last watch run 10m1s ago, over 10m0s: journalctl -u keelbox-watch.service")
+		check(Watch{}, engine.LevelFail, "last watch run 10m1s ago, over 10m0s: journalctl -u keelbox-watch.service. To run it now, use keelbox ssh testbox --admin, then sudo systemctl start keelbox-watch.service")
 		check(Doctor{}, engine.LevelOK, "the last scheduled run was before this boot. Waiting for the first scheduled run since boot")
 		time.Sleep(2*time.Minute - time.Second)
-		check(Doctor{}, engine.LevelWarn, "last scheduled run 48h12m0s ago: journalctl -u keelbox-doctor.service")
+		check(Doctor{}, engine.LevelWarn, "last scheduled run 48h12m0s ago, over 25h0m0s. Run it now with keelbox ssh testbox --admin, then sudo systemctl start keelbox-doctor.service")
 	})
 }
 

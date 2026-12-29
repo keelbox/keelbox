@@ -127,3 +127,12 @@ func TestWarnings(t *testing.T) {
 		t.Errorf("summary off %q", s)
 	}
 }
+
+func TestLongAlertKeepsTheFix(t *testing.T) {
+	const fix = "keelbox ssh acme --admin, then sudo visudo -f /etc/sudoers.d/zz-oops"
+	detail := "sudo lets agent run " + strings.Repeat("/usr/bin/command, ", 50) + fix
+	got := oneLine(detail)
+	if len([]rune(got)) > 500 || !strings.HasPrefix(got, "sudo lets agent run ") || !strings.HasSuffix(got, fix) {
+		t.Fatalf("alert: %q", got)
+	}
+}
