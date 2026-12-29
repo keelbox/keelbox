@@ -260,7 +260,7 @@ func lstat(path string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, err
 	}
-	info := FileInfo{Exists: true, IsDir: fi.IsDir(), Mode: fi.Mode().Perm(), Size: fi.Size()}
+	info := FileInfo{Exists: true, IsRegular: fi.Mode().IsRegular(), IsDir: fi.IsDir(), Mode: fi.Mode().Perm(), Size: fi.Size()}
 	if fi.Mode()&fs.ModeSymlink != 0 {
 		info.IsSymlink = true
 		info.LinkTarget, _ = os.Readlink(path)

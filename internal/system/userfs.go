@@ -287,8 +287,8 @@ func parseStat(path, out string) (FileInfo, error) {
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return FileInfo{}, fmt.Errorf("stat %s: %w", path, err)
 	}
-	const typeMask, dir, link = 0o170000, 0o040000, 0o120000
-	info := FileInfo{Exists: true, IsDir: raw&typeMask == dir, IsSymlink: raw&typeMask == link,
+	const typeMask, regular, dir, link = 0o170000, 0o100000, 0o040000, 0o120000
+	info := FileInfo{Exists: true, IsRegular: raw&typeMask == regular, IsDir: raw&typeMask == dir, IsSymlink: raw&typeMask == link,
 		Mode: fs.FileMode(raw & 0o777), Owner: uidName(uid), Group: gidName(gid), Size: size}
 	if info.IsSymlink {
 		info.LinkTarget = strings.TrimSuffix(target, "\n")

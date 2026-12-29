@@ -156,7 +156,7 @@ func (f *Fake) lstat(p string) (FileInfo, error) {
 		return FileInfo{}, nil
 	}
 	return FileInfo{ID: FileID{fake: ff}, Exists: true, IsDir: ff.Dir, IsSymlink: ff.Target != "", LinkTarget: ff.Target,
-		Mode: ff.Mode, Owner: ff.Owner, Group: ff.Group, Size: ff.size()}, nil
+		IsRegular: !ff.Dir && ff.Target == "" && !ff.Special, Mode: ff.Mode, Owner: ff.Owner, Group: ff.Group, Size: ff.size()}, nil
 }
 
 // resolve returns the real path p names: symlinks are followed in every

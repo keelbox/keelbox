@@ -180,7 +180,7 @@ func TestFileIDDistinguishesCopiesFromLinks(t *testing.T) {
 	id := func(name string) FileID {
 		t.Helper()
 		st, err := lstat(filepath.Join(dir, name))
-		if err != nil || !st.Exists {
+		if err != nil || !st.Exists || !st.IsRegular {
 			t.Fatalf("stat %s: %v", name, err)
 		}
 		return st.ID
@@ -192,15 +192,15 @@ func TestFileIDDistinguishesCopiesFromLinks(t *testing.T) {
 
 func TestParseStat(t *testing.T) {
 	st, err := parseStat("/p", "a1ff 0 0 9\n/etc\n")
-	if err != nil || !st.IsSymlink || st.LinkTarget != "/etc" || st.Owner != "root" || st.Mode != 0o777 {
+	if err != nil || !st.IsSymlink || st.IsRegular || st.LinkTarget != "/etc" || st.Owner != "root" || st.Mode != 0o777 {
 		t.Errorf("symlink: %+v %v", st, err)
 	}
 	st, err = parseStat("/p", "41c0 0 0 4096\n")
-	if err != nil || !st.IsDir || st.Mode != 0o700 {
+	if err != nil || !st.IsDir || st.IsRegular || st.Mode != 0o700 {
 		t.Errorf("dir: %+v %v", st, err)
 	}
 	st, err = parseStat("/p", "81a4 0 0 12\n")
-	if err != nil || st.IsDir || st.IsSymlink || st.Mode != 0o644 || st.Size != 12 {
+	if err != nil || !st.IsRegular || st.IsDir || st.IsSymlink || st.Mode != 0o644 || st.Size != 12 {
 		t.Errorf("file: %+v %v", st, err)
 	}
 	if _, err := parseStat("/p", "garbage"); err == nil {

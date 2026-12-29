@@ -1446,6 +1446,18 @@ func pinChecks(t *testing.T, host, series string) {
 // Only list sudo rights. The test never runs the permitted command.
 func doctorOverrideChecks(t *testing.T, host, cfg string) {
 	t.Helper()
+	// Before planting a rule, exercise sudo under systemd in auto mode.
+	// start waits for the oneshot. A skipped run leaves last.json untouched,
+	// and a completed run records only warnings and failures by name.
+	must(t, host, "admin", `set -eu
+last=/var/lib/keelbox/doctor/last.json
+before=$(mktemp)
+trap 'rm -f "$before"' EXIT
+sudo systemctl start keelbox-doctor.service
+test "$last" -nt "$before"
+jq -e '.time and .ok > 0 and all(.findings[]?; .check != "permissions/agent-sudo")' "$last" || { cat "$last"; exit 1; }`)
+	logf(t, "PASS scheduled doctor wrote a fresh result without an agent-sudo warning or failure")
+
 	const sudoFile = "/etc/sudoers.d/zz-keelbox-e2e"
 	const sshFile = "/etc/ssh/sshd_config.d/00-keelbox-e2e.conf"
 	denied := regexp.MustCompile(`(?m)^  ok    agent-sudo +the agent has no sudo$`)
@@ -1467,6 +1479,7 @@ func doctorOverrideChecks(t *testing.T, host, cfg string) {
 	}
 	check(sudoFile, "agent ALL=(root) NOPASSWD: /usr/bin/id", "FAIL  agent-sudo", "sudo lists a rule for agent", "sudo visudo -f ", 1)
 	check(sshFile, "PasswordAuthentication yes", "FAIL  ssh-password-auth", "SSH password authentication is on", "sudoedit ", 1)
+	check(sshFile, "ChallengeResponseAuthentication yes", "FAIL  ssh-kbd-interactive", "SSH keyboard-interactive authentication is on", "sudoedit ", 1)
 	check(sshFile, "X11Forwarding yes", "warn  ssh-x11", "SSH X11 forwarding is on", "sudoedit ", 0)
 	doctorRetainedGroupCheck(t, host, cfg, denied)
 

@@ -706,6 +706,9 @@ func sshdOverride(e *engine.Env, key, want string) string {
 			if strings.EqualFold(f[0], "Match") {
 				applies = agentOnly && (strings.EqualFold(f[1], "all") || len(f) == 3 && strings.EqualFold(f[1], "user") && (f[2] == e.Cfg.Users.Agent.Name || f[2] == "*"))
 			}
+			if strings.EqualFold(f[0], "ChallengeResponseAuthentication") {
+				f[0] = "KbdInteractiveAuthentication"
+			}
 			if applies && strings.EqualFold(f[0], key) {
 				if strings.EqualFold(f[1], want) {
 					return ""

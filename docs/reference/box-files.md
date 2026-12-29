@@ -164,7 +164,7 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 | `/etc/systemd/logind.conf.d/60-keelbox.conf` | host | Only with `host.power.sleep: never`: lid switch and idle action ignored, and `sleep.target`, `suspend.target`, `hibernate.target` and `hybrid-sleep.target` masked in `/etc/systemd/system/`. |
 | `/etc/systemd/system/keelbox-events.service`, `keelbox-events.path` | watch | `keelbox events-sync` as root when the agent's events file changes: reads it as the agent, queues valid agent events within budget, and sends what is due. |
 | `/etc/systemd/system/keelbox-install.service`, `keelbox-install.path` | permissions | `keelbox install-run` as root when the agent's request file changes or `keelbox approve` starts it: [the install service](#the-install-service). |
-| `/etc/systemd/system/keelbox-doctor.service`, `keelbox-doctor.timer` | doctor | `keelbox doctor-run` as root on `doctor.schedule` and five minutes after boot, raising an event when a check starts or stops failing. Removed with `doctor.schedule: off`. |
+| `/etc/systemd/system/keelbox-doctor.service`, `keelbox-doctor.timer` | doctor | `keelbox doctor-run` as root on `doctor.schedule` and five minutes after boot, raising an event when a check starts or stops failing. The service omits `NoNewPrivileges=yes` because sudo-rs on Ubuntu 26.04 refuses to list permissions under it, even as root. Removed with `doctor.schedule: off`. |
 | `/var/lib/systemd/linger/agent` | host | Lingering, so the agent's user services run without a login. |
 
 ### The install service

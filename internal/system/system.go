@@ -79,6 +79,7 @@ type FileID struct {
 type FileInfo struct {
 	ID         FileID // Set by root's Stat.
 	Exists     bool
+	IsRegular  bool
 	IsDir      bool
 	IsSymlink  bool
 	LinkTarget string

@@ -10,6 +10,8 @@ An agent with no keelbox sudoers file can still have a grant elsewhere. On Ubunt
 
 In `auto` and `manual`, ask each installed sudo as root with `-n -l -U` and the configured agent name, in the C locale. Check `/usr/bin/sudo`, `/usr/bin/sudo.ws`, `/usr/bin/sudo-rs` and `/usr/lib/cargo/bin/sudo` once per distinct file. Never run a listed command.
 
+Omit `NoNewPrivileges=yes` from `keelbox-doctor.service` as an exception to ADR 0030. On Ubuntu 26.04, sudo-rs exits 1 under that flag even as root, so every scheduled run reports a failure. Keep the five-minute timeout, nice level and CPU and I/O weights. Watch and events keep the flag.
+
 Any listed rule fails doctor, even if the command syntax is unfamiliar. Doctor also fails if it finds no sudo, a program fails to run or an answer is unreadable. Require a complete denial for this account from every program. A diagnostic alongside those denials gives a warning, except for the host name lookup message. Report a skipped line only with a sudoers location. Keep arguments and diagnostic text out of notifications.
 
 A pending step can set `Status.Failure` to make doctor fail on drift that apply can correct. Use it for membership of the `sudo` group, even if the group currently grants nothing.
@@ -36,6 +38,6 @@ Doctor sees paths from the host. The agent can name cgroups under its delegated 
 
 Search [user lists and aliases](https://manpages.ubuntu.com/manpages/noble/man5/sudoers.5.html) in `/etc/sudoers`, `/etc/sudoers-rs` and eligible files in `/etc/sudoers.d`. Match simple group names, including quoted names, against `getent group` and `%#GID` directly against retained IDs. This includes `%docker` even with `runtime.docker: false`. Files included from outside `/etc/sudoers.d` are not searched for group names or IDs. The sudo listings still check the account's grants.
 
-An unreadable row, failed lookup or unreadable policy file or directory makes the process check incomplete. Missing policy paths are allowed. Mark a warning for an incomplete check alone as flaky so scheduled doctor waits for a second run. A listed grant or a matching retained group still fails immediately.
+Skip entries in `/etc/sudoers.d` that resolve to anything other than a regular file. Missing policy paths are allowed. Name any unreadable policy path and show how to inspect it. Suggest a retry only when doctor could not check all process groups. Mark a warning for an incomplete check alone as flaky so scheduled doctor waits for a second run. A listed grant or a matching retained group still fails immediately.
 
 A unit can give the agent a supplementary group it never had on the account. If rebooting does not clear the finding, check units with `User=` set to the agent. For diagnostics from the two explicit sudo-rs paths, recommend `sudo visudo-rs -c` when installed. The default `visudo` follows the selected sudo alternative.

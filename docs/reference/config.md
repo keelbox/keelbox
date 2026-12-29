@@ -332,7 +332,7 @@ Agent events have a budget: one per session and kind every 2 minutes, 30 an hour
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `doctor.schedule` | string | `hourly` | When doctor runs on the box, besides five minutes after boot: a systemd `OnCalendar` expression, or `off`. A network-dependent check must fail twice in a row to count. |
+| `doctor.schedule` | string | `hourly` | Set a systemd `OnCalendar` expression or `off`. When enabled, doctor also runs five minutes after boot. A check that may have failed because of a network outage, a timeout or another temporary problem must fail twice in a row to count. |
 | `doctor.notify_warnings` | bool | `false` | Also raise `doctor-warning` when a check starts warning. |
 
 Only this scheduled run records its result and raises events; `keelbox doctor` from your computer does neither. doctor warns when a channel's last send failed, and when an event has waited over an hour.

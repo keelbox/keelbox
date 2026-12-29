@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -99,9 +100,48 @@ func TestDoctorUnreadableSudoers(t *testing.T) {
 		e := applied(t, s, "auto")
 		s.OK(agentGroupPS, groupRows("1010"))
 		s.Files[path] = &system.FakeFile{Target: path}
-		if f := verifyAgentSudo(t.Context(), e); f.Level != engine.LevelWarn || !f.Flaky {
+		f := verifyAgentSudo(t.Context(), e)
+		if f.Level != engine.LevelWarn || !f.Flaky || !strings.Contains(f.Detail, "could not read "+path) ||
+			!strings.Contains(f.Detail, "keelbox ssh testbox --admin, then sudo namei -l "+path) || strings.Contains(f.Detail, "Retry") || strings.Contains(f.Detail, "running processes") {
 			t.Errorf("unreadable %s: %+v", path, f)
 		}
+	}
+}
+
+type unreadablePolicy struct {
+	system.Executor
+	path string
+}
+
+func (x unreadablePolicy) ReadFile(path string) ([]byte, error) {
+	if path == x.path {
+		return nil, fs.ErrPermission
+	}
+	return x.Executor.ReadFile(path)
+}
+
+func TestDoctorSudoersFileTypes(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	const path = "/etc/sudoers.d/50-team"
+	e.X = unreadablePolicy{e.X, path}
+	s.Files["/etc/team"] = &system.FakeFile{Dir: true}
+	for _, entry := range []*system.FakeFile{{Dir: true}, {Target: "/etc/team"}, {Special: true}} {
+		s.Files[path] = entry
+		if f := verifyAgentSudo(t.Context(), e); f.Level != engine.LevelOK {
+			t.Errorf("non-regular entry %+v: %+v", entry, f)
+		}
+	}
+	s.AddFile("/etc/team", "", 0o440)
+	s.Files[path] = &system.FakeFile{Target: "/etc/team"}
+	f := verifyAgentSudo(t.Context(), e)
+	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "sudo namei -l "+path) || strings.Contains(f.Detail, "Retry") {
+		t.Errorf("unreadable regular file: %+v", f)
+	}
+	s.Fail(agentGroupPS)
+	f = verifyAgentSudo(t.Context(), e)
+	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, path) || !strings.Contains(f.Detail, "Retry with keelbox doctor testbox") {
+		t.Errorf("both checks incomplete: %+v", f)
 	}
 }
 

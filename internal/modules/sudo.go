@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,11 +23,10 @@ var sudoLocation = regexp.MustCompile(`^(/etc/sudoers(?:-rs)?(?:\.d/[A-Za-z0-9._
 // Doctor and apply compare the account's policy with the groups its
 // running processes hold. A systemd unit can add groups at startup.
 func verifyAgentSudo(ctx context.Context, e *engine.Env) engine.Finding {
-	subjects, readable := sudoersSubjects(e.X)
+	subjects, unreadable := sudoersSubjects(e.X)
 	f := sudoPolicy(ctx, e, subjects)
 	groups, complete := retainedGroups(ctx, e, subjects)
-	complete = complete && readable
-	if complete && len(groups) == 0 {
+	if len(unreadable) == 0 && complete && len(groups) == 0 {
 		return f
 	}
 	var details []string
@@ -34,6 +34,10 @@ func verifyAgentSudo(ctx context.Context, e *engine.Env) engine.Finding {
 		f.Level, f.Flaky = engine.LevelWarn, true
 	} else {
 		details = append(details, f.Detail)
+	}
+	for _, p := range unreadable {
+		path := commandPath(p)
+		details = append(details, "Doctor could not read "+path+". Check the path with "+adminCommand(e, "sudo namei -l "+path))
 	}
 	if !complete {
 		details = append(details, "Doctor could not check the groups of all the agent's running processes. Retry with keelbox doctor "+e.Cfg.Box)
@@ -191,27 +195,36 @@ func sudoCommands(rules string) string {
 
 // Look only at user lists, not ALL in the host, run-as or command positions.
 // These names guide the process check and the fix. Only sudo lists grants.
-var sudoSubjects = regexp.MustCompile(`(?m)^[ \t]*([^#,\s][^,\s]*(?:[ \t]*,[ \t]*[^,\s]+)*)[ \t]+[^=\n]+=`)
-var sudoUserAlias = regexp.MustCompile(`(?m)^[ \t]*User_Alias[ \t]+((?:%#|[^#\n])+)`)
+var sudoSubjects = regexp.MustCompile(`(?m)^[ \t]*((?:#\d+|[^#,\s][^,\s]*)(?:[ \t]*,[ \t]*[^,\s]+)*)[ \t]+[^=\n]+=`)
+var sudoUserAlias = regexp.MustCompile(`(?m)^[ \t]*User_Alias[ \t]+((?:#\d+|[^#\n])+)`)
 var simpleGroup = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
 type sudoSubject struct{ name, path string }
 
-func sudoersSubjects(x system.Executor) ([]sudoSubject, bool) {
+func sudoersSubjects(x system.Executor) (subjects []sudoSubject, unreadable []string) {
+	const dir = "/etc/sudoers.d"
 	paths := []string{"/etc/sudoers", "/etc/sudoers-rs"}
-	names, err := x.ReadDir("/etc/sudoers.d")
-	complete := err == nil || errors.Is(err, fs.ErrNotExist)
+	names, err := x.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		unreadable = append(unreadable, dir)
+	}
 	for _, name := range names {
-		if !strings.Contains(name, ".") && !strings.HasSuffix(name, "~") {
-			paths = append(paths, "/etc/sudoers.d/"+name)
+		if strings.Contains(name, ".") || strings.HasSuffix(name, "~") {
+			continue
+		}
+		p := dir + "/" + name
+		st, err := system.FollowStat(x, p)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unreadable = append(unreadable, p)
+		} else if st.IsRegular {
+			paths = append(paths, p)
 		}
 	}
-	var subjects []sudoSubject
 	for _, p := range paths {
 		data, err := x.ReadFile(p)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				complete = false
+				unreadable = append(unreadable, p)
 			}
 			continue
 		}
@@ -234,12 +247,20 @@ func sudoersSubjects(x system.Executor) ([]sudoSubject, bool) {
 			}
 		}
 	}
-	return subjects, complete
+	return subjects, unreadable
 }
 
 func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 	user, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
 	subjects := map[string]bool{user: true, "ALL": true}
+	if account, err := e.X.LookupUser(user); err == nil {
+		subjects["#"+strconv.Itoa(account.UID)] = true
+	}
+	if ids, err := system.Output(ctx, e.X, system.C("id", "-G", user)); err == nil {
+		for gid := range strings.FieldsSeq(ids) {
+			subjects["%#"+gid] = true
+		}
+	}
 	groups, _ := UserGroups(ctx, e.X, user)
 	for _, g := range groups {
 		subjects["%"+g] = true
@@ -281,7 +302,8 @@ func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 		fix += ". "
 	}
 	if len(edits) == 0 {
-		edits = []string{"/etc/sudoers"}
+		return fix + "Doctor could not identify the file. Search for the rule with " +
+			adminCommand(e, "sudo grep -rn '=' /etc/sudoers /etc/sudoers.d") + ", then edit the file you find with sudo visudo -f FILE"
 	}
 	for i, p := range edits {
 		edits[i] = "sudo visudo -f " + commandPath(p)

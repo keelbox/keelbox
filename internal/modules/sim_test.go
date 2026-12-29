@@ -950,6 +950,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 					if f[0] == "match" {
 						break
 					}
+					if f[0] == "challengeresponseauthentication" {
+						f[0] = "kbdinteractiveauthentication"
+					}
 					if settings[f[0]] == "" {
 						settings[f[0]] = f[1]
 					}

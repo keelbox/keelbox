@@ -90,13 +90,14 @@ func TestDoctorSSHOverride(t *testing.T) {
 	s.AddFile("/etc/ssh/sshd_config.d/00-a.conf", "# PasswordAuthentication yes\nMatch User other\n  PasswordAuthentication yes\n", 0o644)
 	s.AddFile("/etc/ssh/sshd_config.d/00-b.conf.bak", "PasswordAuthentication yes\n", 0o644)
 	s.AddFile("/etc/ssh/sshd_config.d/50-cloud-init.conf", "PasswordAuthentication yes\n", 0o644)
-	s.AddFile(override, "  PassWordAuthentication = yes # first\nPermitRootLogin yes\n", 0o644)
+	s.AddFile(override, "  PassWordAuthentication = yes # first\nPermitRootLogin yes\nChallengeResponseAuthentication yes\n", 0o644)
 	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
 		t.Fatal(err)
 	}
 	fs := engine.Doctor(t.Context(), e, All())
 	doctorRow(t, fs, "host", "ssh-password-auth", engine.LevelFail, "SSH password authentication is on", "keelbox ssh testbox --admin", "sudoedit "+override, "sudo sshd -t && sudo systemctl reload ssh")
 	doctorRow(t, fs, "host", "ssh-root-login", engine.LevelFail, "SSH permits root login", override)
+	doctorRow(t, fs, "host", "ssh-kbd-interactive", engine.LevelFail, "SSH keyboard-interactive authentication is on", "sudoedit "+override)
 	s.AddFile(override, "X11Forwarding yes\n", 0o644)
 	fs = engine.Doctor(t.Context(), e, All())
 	doctorRow(t, fs, "host", "ssh-x11", engine.LevelWarn, "SSH X11 forwarding is on", "sudoedit "+override, "sudo sshd -t && sudo systemctl reload ssh")
@@ -107,6 +108,18 @@ func TestDoctorSSHOverride(t *testing.T) {
 	if engine.Failed(engine.Doctor(t.Context(), e, All())) {
 		t.Fatal("later file should not win")
 	}
+
+	// A matching block overrides the global value. Only an earlier
+	// matching block can win over keelbox's Match User agent.
+	s.AddFile("/etc/ssh/sshd_config.d/00-global.conf", "AllowAgentForwarding yes\n", 0o644)
+	const agentConfig = "sshd -T -C user=agent,host=localhost,addr=127.0.0.1"
+	s.OK(agentConfig, "allowagentforwarding yes\n")
+	for _, match := range []string{"Match all", "Match User agent"} {
+		s.AddFile(override, match+"\n  AllowAgentForwarding yes\n", 0o644)
+		doctorRow(t, SSHDChecks(t.Context(), e), "host", "ssh-agent-forwarding", engine.LevelFail, "SSH agent forwarding is on for agent", "sudoedit "+override)
+	}
+	s.Fail(agentConfig)
+	doctorRow(t, SSHDChecks(t.Context(), e), "host", "ssh-agent-forwarding", engine.LevelFail, "could not check SSH agent forwarding for agent", "keelbox ssh testbox --admin, then sudo sshd -t")
 }
 
 func TestDoctorFirewall(t *testing.T) {

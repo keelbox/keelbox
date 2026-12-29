@@ -172,6 +172,32 @@ func TestDoctorSudoFileHints(t *testing.T) {
 	checkEdit()
 }
 
+func TestDoctorSudoNumericAndUnknownSubjects(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	s.gids["build"], s.groups["build"] = 1010, []string{"agent"}
+	s.OK("/usr/bin/sudo -n", "User agent may run the following commands on testbox:\n    (root) /usr/bin/id\n")
+	const path = "/etc/sudoers.d/50-team"
+	const rule = " ALL=(root) /usr/bin/id\n"
+	s.AddFile("/etc/sudoers.d/ignore", "# agent"+rule+"#comment, agent"+rule+"#1010"+rule+"%#9999"+rule, 0o440)
+	for _, who := range []string{"%#1010", "#1002", "User_Alias TEAM = #1002\nTEAM"} {
+		s.AddFile(path, who+rule, 0o440)
+		f := verifyAgentSudo(t.Context(), e)
+		if f.Level != engine.LevelFail || !strings.HasSuffix(f.Detail, "sudo visudo -f "+path) || strings.Contains(f.Detail, "/ignore") || strings.Contains(f.Detail, "gpasswd") {
+			t.Errorf("%s: %+v", who, f)
+		}
+	}
+	for _, who := range []string{"+builders", "%:builders"} {
+		s.AddFile(path, who+rule, 0o440)
+		f := verifyAgentSudo(t.Context(), e)
+		if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "could not identify the file") ||
+			!strings.Contains(f.Detail, "sudo grep -rn '=' /etc/sudoers /etc/sudoers.d") || !strings.Contains(f.Detail, "sudo visudo -f FILE") ||
+			strings.Contains(f.Detail, "visudo -f /etc/sudoers") {
+			t.Errorf("%s: %+v", who, f)
+		}
+	}
+}
+
 func TestDoctorSudoGroup(t *testing.T) {
 	s := newSim(t)
 	e := applied(t, s, "auto")
