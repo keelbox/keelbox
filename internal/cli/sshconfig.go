@@ -103,6 +103,9 @@ func sshConfigAddr(cfg *config.Config) (addr, bool) {
 	if r, _ := vmOf(cfg); r != nil {
 		return publicAddr(cfg, ""), true
 	}
+	if isCloud(cfg.Target.Provider) && noServerNoted(cfg, cfg.Box) != nil {
+		return addr{}, false
+	}
 	if cfg.Tailscale() {
 		if a, ok := tailnetAddr(cfg); ok {
 			return a, true
@@ -132,9 +135,12 @@ func writeSSHConfig() (bool, error) {
 
 // refreshSSHConfig writes the file again after cmd, when the user has one.
 func refreshSSHConfig(cmd string) {
-	if !sshConfigRefreshes[cmd] {
-		return
+	if sshConfigRefreshes[cmd] {
+		refreshExistingSSHConfig()
 	}
+}
+
+func refreshExistingSSHConfig() {
 	if _, err := os.Stat(sshConfigPath()); err != nil {
 		return
 	}

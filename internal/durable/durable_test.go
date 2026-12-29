@@ -225,3 +225,27 @@ func TestCreateFileDoesNotReplace(t *testing.T) {
 		t.Fatalf("file: %q", got)
 	}
 }
+
+func TestCreateDirect(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "box")
+	calls := record(t, file)
+	if err := CreateDirect(file, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 2 || (*calls)[0] != `file box, path holds "first"` || !strings.HasPrefix((*calls)[1], "dir ") {
+		t.Fatalf("flushes: %q", *calls)
+	}
+	if err := CreateDirect(file, []byte("next"), 0600); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "first" {
+		t.Fatalf("replaced existing file: %q", got)
+	}
+	fsync = func(*os.File) error { return syscall.EIO }
+	if err := CreateDirect(file+"2", nil, 0600); !errors.Is(err, syscall.EIO) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file + "2"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed export left a file")
+	}
+}

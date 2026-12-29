@@ -13,7 +13,7 @@ keelbox init acme.yaml --box acme --provider ssh
 - A toggle left out takes its default, not `false`.
 - `~/` resolves where keelbox runs. Under `sudo`, that is the home of the user who ran sudo.
 - Key files are read where keelbox runs and inlined before the config goes to the box.
-- Keep secret files private with `chmod 600`.
+- Name secrets only by file path. keelbox refuses files readable by the group or others. Run `chmod 600 FILE`.
 - Root keeps the applied config in `/etc/keelbox/keelbox.yaml` (mode 600) with keys inlined and `target.provider: local`.
 - An older keelbox rejects keys it does not know. Remove them before `keelbox rollback` to it.
 
@@ -23,7 +23,7 @@ keelbox init acme.yaml --box acme --provider ssh
 |---|---|---|---|
 | `version` | int | none | Required. Must be `1`. |
 | `box` | string | none | Required. Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters. Names the cloud server, the tmux status label and, unless `host.hostname` is set, the host. On AWS at least 2 characters; on Google Cloud it starts with a letter and has at most 49. |
-| `keep_on_box` | bool | `false` | Export sets this to keep omitted backup paths, exclusions, Remote Control directory and primer notes from the applied config. |
+| `keep_on_box` | bool | `false` | Keeps omitted backup paths, exclusions, primer notes and, when Remote Control is enabled, its directory from the applied config. |
 | `channel` | string | `stable` | Only `stable` exists. |
 | `agents` | list | `[claude-code, codex]` | Each of `claude-code`, `codex`, at most once. `[]` installs no agent CLI. Each is installed by its vendor's installer into the agent's home and updates itself. |
 
@@ -250,7 +250,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 
 ### Secrets already on the box
 
-[`keelbox export`](cli.md#export) sets both backup file fields and each configured channel `*_file` to `on-box`. Apply checks and keeps each non-empty, root-owned mode 600 copy. Supply local paths to replace secrets or change destinations. Export omits `access.tailscale.auth_key_file`.
+[`keelbox export`](cli.md#export) sets both backup file fields and each configured channel `*_file` to `on-box`. Apply keeps each non-empty, root-owned mode 600 copy. Reuse requires the same box name and destinations in the applied config. Supply local paths to replace secrets or change destinations. Export omits `access.tailscale.auth_key_file`.
 
 ## Notifications and scheduled doctor
 

@@ -26,7 +26,7 @@ Run `keelbox attach acme` to return, even [from a second computer](#from-a-secon
 | `Ctrl-b [` | Scroll; `q` goes back |
 | `Ctrl-b r` | Reload `~/.tmux.conf` |
 
-After `Ctrl-b` the status line lists these keys, fewer when narrow. Tabs show the windows, named after the program or, at a prompt, the directory: a blue dot marks new output, a buff dot a bell. Clicking the box name is `Ctrl-b w`.
+After `Ctrl-b` the status line lists shortcuts. Window tabs show the program or directory. A blue dot marks new output, a buff dot a bell. Click the box name for `Ctrl-b w`.
 
 To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
 
@@ -34,7 +34,7 @@ To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.
 
 New sessions explain how to start an agent and reconnect. Restored sessions skip this welcome. Turn it off with `sessions.welcome: false` and `keelbox apply acme`.
 
-The welcome and status line come from files the agent can change, so they are not a check of the box. `keelbox doctor acme` is.
+The agent can change the welcome and status line. Check the box with `keelbox doctor acme`.
 
 ## From a phone
 
@@ -58,14 +58,16 @@ Put settings after `source-file` in `~/.tmux.conf`. The options `@resurrect-save
 
 ## From a second computer
 
-1. Run `keelbox keys --mine` on the new computer. Keep the private key there. On the first, quote the public line and check the fingerprint.
+1. On the new computer, run `keelbox keys --mine`. Copy only the public line.
+2. On the first computer, paste that line in quotes. Check the fingerprint before confirming.
 
    ```sh
    keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
    ```
 
    This grants agent and admin access, including sudo. For the agent alone add `--agent-only`.
-2. Run `keelbox export acme` there. Send `acme.keelbox` directly to the new computer. It shows addresses, settings and public keys. A VM or local box needs a tailnet address.
-3. Run `keelbox import acme.keelbox`. Check the address and host key fingerprints. Join the tailnet if public SSH has closed. Run `keelbox attach acme`.
+3. On the first computer, run `keelbox export acme`. Send `acme.keelbox` directly to the new computer. A VM or local box needs a tailnet address.
+4. On the new computer, run `keelbox import acme.keelbox`. Check addresses, fingerprints and access before confirming. If needed, set `target.ssh.identity_file` to the private key here.
+5. Join the tailnet if public SSH has closed. Run `keelbox attach acme`.
 
 To withdraw access, run `keelbox keys remove acme me@laptop` from another computer. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).

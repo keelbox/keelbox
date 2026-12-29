@@ -314,9 +314,9 @@ func TestRenderADetachedApply(t *testing.T) {
 	}
 }
 
-func TestNotifyTestOnBox(t *testing.T) {
+func TestNotifyTestInstalledPaths(t *testing.T) {
 	srv, got := service(t, 200)
-	c, x := box(t, "  channels:\n    - {name: phone, type: ntfy, server: "+srv.URL+", topic_file: on-box, token_file: on-box}\n",
+	c, x := box(t, "  channels:\n    - {name: phone, type: ntfy, server: "+srv.URL+", topic_file: "+SecretPath("phone", "topic_file")+", token_file: "+SecretPath("phone", "token_file")+"}\n",
 		map[string]string{"phone.topic": "kb-secret-topic", "phone.token": "tk_topsecret"})
 	x.AddFile("on-box", "unrelated", 0600)
 	ch := c.Notify.Channels[0]

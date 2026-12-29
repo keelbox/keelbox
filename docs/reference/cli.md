@@ -834,17 +834,17 @@ Flags:
 ```
 <!-- keelbox keys --help: end -->
 
-`--json` includes full fingerprints, users, files and `managed`. Flags mark keys `missing` from the block, files `unchecked` and keys marked `removed`. See [From a second computer](../guides/sessions.md#from-a-second-computer).
+`--json` lists full fingerprints, users, files and flags (`managed`, `missing`, `unchecked`, `removed`). See [From a second computer](../guides/sessions.md#from-a-second-computer).
 
-Removal matches the key type and encoded data as written. It covers only admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the key and passwordless sudo.
+Removal matches the exact key type and encoded data for admin and agent only. With `users.lock_cloud_user: false`, the image account may retain the key and passwordless sudo.
 
 ### export
 
 <!-- keelbox export --help: begin -->
 ```text
 keelbox export BOX [FILE]: write a box file for another computer.
-Writes BOX.keelbox (mode 600) or the file you name. Use - for standard output.
-It shows addresses, settings and public keys. Secrets stay where they are.
+Writes BOX.keelbox or a new file (mode 600 where supported). Use - for stdout.
+Finish setup first. Send the file directly. It lists addresses, settings and public keys.
 A VM or this machine needs a tailnet address and arrives as provider ssh.
 
 Examples:
@@ -857,9 +857,9 @@ Examples:
 <!-- keelbox import --help: begin -->
 ```text
 keelbox import FILE: add a box from another computer.
-Shows the addresses and host key fingerprints before adding the box here.
+Check addresses, host and login keys, permissions and firewall rules first.
 Refuses an existing box or conflicting host key. Use - for standard input.
-Neither export nor import connects to the box.
+Export and import work offline. Review the config, then run keelbox plan BOX.
 
 Examples:
   keelbox import acme.keelbox

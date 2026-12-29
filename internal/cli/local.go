@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,13 +84,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		fail(stderr, err)
 		return 1
 	}
-	if cmd == "apply" {
-		if err := modules.CheckOnBoxSecrets(env); err != nil {
-			fail(stderr, err)
-			return 1
-		}
-	}
-	if err := resolveBoxSettings(x, resolved); err != nil {
+	if err := prepareBoxSettings(cmd, env); err != nil {
 		fail(stderr, err)
 		return 1
 	}
@@ -566,36 +561,49 @@ func memUsed(free string) string {
 	return "unknown"
 }
 
-// resolveBoxSettings runs on the box, including in the detached apply.
-// Only root's own applied config supplies omitted paths and free text.
-func resolveBoxSettings(x system.Executor, c *config.Config) error {
-	if !c.KeepOnBox && !c.UsesOnBoxSecrets() {
+// prepareBoxSettings checks apply before starting even a detached run.
+// Leave omitted settings unresolved until apply holds the lock.
+func prepareBoxSettings(cmd string, e *engine.Env) error {
+	switch cmd {
+	case "apply":
+		preview := *e.Cfg
+		preview.Notify.Channels = slices.Clone(preview.Notify.Channels)
+		return applyBoxSettings(&engine.Env{X: e.X, Cfg: &preview})
+	case "notify", "backup", "restore":
+		return resolveBoxSettings(e.X, e.Cfg, true)
+	default:
+		return resolveBoxSettings(e.X, e.Cfg, false)
+	}
+}
+
+func applyBoxSettings(e *engine.Env) error {
+	if err := modules.CheckOnBoxSecrets(e); err != nil {
+		return err
+	}
+	return resolveBoxSettings(e.X, e.Cfg, true)
+}
+
+// Only root's applied config supplies omitted paths and free text. Check
+// destinations for commands that install or use the secrets.
+func resolveBoxSettings(x system.Executor, c *config.Config, check bool) error {
+	var reused []provider.BoxSecret
+	for _, f := range provider.BoxSecrets(c) {
+		if f.OnBox() {
+			*f.Path = f.Installed
+			reused = append(reused, f)
+		}
+	}
+	if !c.KeepOnBox && (!check || len(reused) == 0) {
 		return nil
 	}
 	raw, err := x.ReadFile(modules.ConfigPath)
 	old, parseErr := config.Parse(raw, modules.ConfigPath)
 	if err != nil || parseErr != nil || old.Box != c.Box || old.KeepOnBox {
-		if !c.KeepOnBox {
-			// The presence of the copies is checked separately.
-			return nil
-		}
-		return fmt.Errorf("keep_on_box needs the applied config for %s. On the first computer run keelbox apply %s", c.Box, c.Box)
+		return fmt.Errorf("reusing settings or secrets needs the applied config for %s at %s. On the first computer run keelbox apply %s", c.Box, modules.ConfigPath, c.Box)
 	}
-	// An imported setting must not redirect an installed secret to
-	// another destination, including during notify test.
-	if c.Backup.CredentialsFile == config.OnBox && c.Backup.Repository != old.Backup.Repository {
-		return fmt.Errorf("backup.repository has changed. Set backup.credentials_file to a local path and run keelbox apply %s", c.Box)
-	}
-	for _, ch := range c.Notify.Channels {
-		for _, was := range old.Notify.Channels {
-			if ch.Name != was.Name || ch.Type == was.Type && ch.NtfyServer() == was.NtfyServer() && ch.ChatID == was.ChatID {
-				continue
-			}
-			for _, file := range ch.SecretFiles() {
-				if *file.Path == config.OnBox {
-					return fmt.Errorf("notify channel %s has changed destination. Set %s to a local path and run keelbox apply %s", ch.Name, file.Key, c.Box)
-				}
-			}
+	if check && len(reused) > 0 {
+		if err := checkDestinations(c, old, reused); err != nil {
+			return err
 		}
 	}
 	if !c.KeepOnBox {
@@ -609,7 +617,7 @@ func resolveBoxSettings(x system.Executor, c *config.Config) error {
 			c.Backup.Exclude = old.Backup.Exclude
 		}
 	}
-	if c.Sessions.RemoteControl.Directory == "" {
+	if c.RemoteControl() && c.Sessions.RemoteControl.Directory == "" {
 		c.Sessions.RemoteControl.Directory = old.Sessions.RemoteControl.Directory
 	}
 	if c.Primer.Notes == "" {
@@ -618,6 +626,30 @@ func resolveBoxSettings(x system.Executor, c *config.Config) error {
 	c.KeepOnBox = false
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("%w. Check the installed settings with keelbox doctor %s", err, c.Box)
+	}
+	return nil
+}
+
+// A removed channel or optional secret must not pick up a leftover file.
+func checkDestinations(c, old *config.Config, reused []provider.BoxSecret) error {
+	channels := make(map[string]*config.Channel)
+	for _, f := range provider.BoxSecrets(old) {
+		if f.Channel != nil {
+			channels[f.Installed] = f.Channel
+		}
+	}
+	for _, f := range reused {
+		where := "backup.repository"
+		if ch := f.Channel; ch != nil {
+			where = "notify channel " + ch.Name
+			was := channels[f.Installed]
+			if was != nil && was.Type == ch.Type && was.NtfyServer() == ch.NtfyServer() && was.ChatID == ch.ChatID {
+				continue
+			}
+		} else if c.Backup.Repository == old.Backup.Repository {
+			continue
+		}
+		return fmt.Errorf("%s differs from the applied settings for %s. If settings changed on another computer, run keelbox export %[3]s fresh.keelbox there. Bring the file here, then run keelbox forget %[3]s and keelbox import fresh.keelbox", where, f.Field, c.Box)
 	}
 	return nil
 }

@@ -430,7 +430,7 @@ func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
 		}
 		if len(pinned) > 0 {
 			if !samePins(pinned, keys) {
-				return nil, fmt.Errorf("host key conflict for %s. Pinned here %s. In the file %s", name, fingerprints(pinned), fingerprints(keys))
+				return nil, fmt.Errorf("host key conflict for %s. Pinned here %s. Box keys %s", name, fingerprints(pinned), fingerprints(keys))
 			}
 			continue
 		}

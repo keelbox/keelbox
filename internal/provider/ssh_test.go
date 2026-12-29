@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/notify"
 )
 
 const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"
@@ -414,7 +416,7 @@ func TestCleanKeyStages(t *testing.T) {
 
 func TestOnBoxDoesNotStageAFile(t *testing.T) {
 	t.Chdir(t.TempDir())
-	c := cfg(t, "notify:\n  channels: [{name: phone, type: ntfy, topic_file: on-box}]\n")
+	c := cfg(t, "backup: {repository: s3:https://example.org/acme, credentials_file: on-box, password_file: on-box}\nnotify:\n  channels: [{name: phone, type: ntfy, topic_file: on-box}]\n")
 	// Before on-box, the shipper sent every non-empty *_file through
 	// secretSource's check. In an empty directory that fails closed.
 	f := c.Notify.Channels[0].SecretFiles()[0]
@@ -426,7 +428,8 @@ func TestOnBoxDoesNotStageAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	shipped, files, err := ShipConfig(c)
-	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != config.OnBox {
+	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != notify.SecretPath("phone", "topic_file") ||
+		shipped.Backup.CredentialsFile != backup.CredentialsPath || shipped.Backup.PasswordFile != backup.PasswordPath || *f.Path != config.OnBox {
 		t.Fatalf("staging: %v %v", files, err)
 	}
 }

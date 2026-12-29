@@ -260,20 +260,28 @@ var openCloud = func(ctx context.Context, cfg *config.Config, o options, p *prom
 	return nil, fmt.Errorf("provider %s creates no servers", cfg.Target.Provider)
 }
 
-// openCloudKnown is openCloud for a command that needs the box's server.
-// Where the cloud's credential would have to be asked for, it first reads
-// what this computer noted about the box: one that is parked, or whose
-// server keelbox destroy deleted, has no server to reach, and the command
-// says so instead of asking for a token. With the credential at hand
-// nothing changes: the cloud is asked, and it is the authority.
-func openCloudKnown(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, ref string, out io.Writer) (cloud, error) {
-	if cl, err := openCloud(ctx, cfg, o, noPrompt(), io.Discard); err == nil {
-		return cl, nil
+// cloudTarget asks the provider without prompting first. Only SSH can
+// fall back to an imported address when the provider is unavailable.
+// A provider that reports a stopped or missing server is authoritative.
+func cloudTarget(ctx context.Context, cfg *config.Config, o options, allowSaved bool, stdout io.Writer) (cloud, *cloudServer, addr, error) {
+	ref := boxRef(cfg, o.configFile)
+	cl, err := openCloud(ctx, cfg, o, noPrompt(), io.Discard)
+	if err != nil {
+		if noted := noServerNoted(cfg, ref); noted != nil {
+			return nil, nil, addr{}, noted
+		}
+		if allowSaved {
+			if a, ok := importedAddress(cfg); ok {
+				return nil, nil, a, nil
+			}
+		}
+		cl, err = openCloud(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout)
+		if err != nil {
+			return nil, nil, addr{}, err
+		}
 	}
-	if err := noServerNoted(cfg, ref); err != nil {
-		return nil, err
-	}
-	return openCloud(ctx, cfg, o, p, out)
+	a, srv, err := cloudPublic(ctx, cl, cfg, ref)
+	return cl, srv, a, err
 }
 
 // noServerNoted is the error for a box this computer has noted as having
@@ -362,6 +370,8 @@ func providerSignInError(cfg *config.Config, err error) error {
 func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, stdin io.Reader, stdout, stderr io.Writer) int {
 	p := terminalPrompt(ctx, stdout, o.style)
 	var cl cloud
+	var srv *cloudServer
+	var public addr
 	var err error
 	switch cmd {
 	case "create", "destroy", "resize", "park", "resume":
@@ -372,10 +382,10 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		}
 		cl, err = openCloud(ctx, cfg, o, ask, stdout)
 	default:
-		if a, ok := importedAddress(cfg); ok && cmd != "apply" && cmd != "doctor" {
-			return runSSH(ctx, cmd, cfg, reach(ctx, cfg, a, stderr), o, stdout, stderr)
+		cl, srv, public, err = cloudTarget(ctx, cfg, o, cmd != "apply" && cmd != "doctor", stdout)
+		if srv != nil {
+			o.publicIP = srv.ip
 		}
-		cl, err = openCloudKnown(ctx, cfg, o, p, boxRef(cfg, o.configFile), stdout)
 	}
 	if err != nil {
 		fail(stderr, err)
@@ -393,14 +403,6 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		return cloudPark(ctx, cl, cfg, o, p, logf, stdout, stderr)
 	case "resume":
 		return cloudResume(ctx, cl, cfg, o, logf, stdout, stderr)
-	}
-	public, srv, err := cloudPublic(ctx, cl, cfg, boxRef(cfg, o.configFile))
-	if err != nil {
-		fail(stderr, err)
-		return 1
-	}
-	o.publicIP = srv.ip
-	switch cmd {
 	case "apply":
 		return applyExisting(ctx, cl, cfg, srv, public, o, logf, stdout, stderr)
 	case "doctor":
@@ -419,22 +421,14 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 var applyExisting = cloudApply
 
 func cloudApply(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, public addr, o options, logf func(string, ...any), stdout, stderr io.Writer) int {
-	// A box reusing installed secrets must pass its checks before
-	// changing even the provider firewall. For it the reconciliation
-	// below also takes care of attaching the firewall.
-	reuse := cfg.KeepOnBox || cfg.UsesOnBoxSecrets()
-	if !reuse {
-		changes, _, err := cl.firewall(ctx, srv, nil)
-		if err != nil {
-			failf(stderr, "cloud firewall: %v", err)
-			return 1
-		}
-		logChanges(logf, changes)
+	// Attach the firewall first. Even a partial apply can close public SSH.
+	changes, _, err := cl.firewall(ctx, srv, nil)
+	if err != nil {
+		failf(stderr, "cloud firewall: %v", err)
+		return 1
 	}
+	logChanges(logf, changes)
 	code, a := applyBox(ctx, cfg, public, o, stdout, stderr)
-	if reuse && code != 0 {
-		return code
-	}
 	if fcode := reconcileFirewall(context.WithoutCancel(ctx), cl, cfg, srv, a, logf, stderr); code == 0 {
 		code = fcode
 	}
@@ -462,7 +456,7 @@ func cloudDestroy(ctx context.Context, cl cloud, cfg *config.Config, o options, 
 		}
 		return busy || err != nil
 	}
-	srv, err := cl.find(ctx)
+	srv, err := findServer(ctx, cl, cfg)
 	if err != nil {
 		p, perr := cl.parked(ctx)
 		if perr != nil {
@@ -554,6 +548,19 @@ func forgetBox(cfg *config.Config, ip string) {
 	forgetRecord(cfg)
 }
 
+// A missing imported server may belong to a different cloud account.
+// Never suggest creating a second server in the current account.
+func findServer(ctx context.Context, cl cloud, cfg *config.Config) (*cloudServer, error) {
+	srv, err := cl.find(ctx)
+	if provider.NoServer(err) {
+		if st, ok := loadUpState(cfg); ok && st.Imported {
+			field, _ := cloudAccountField(cfg)
+			return nil, fmt.Errorf("no server named %s here. It may be in another account. Set %s in %s, then run keelbox doctor %s", cfg.Box, field, tildePath(boxConfigPath(cfg.Box)), cfg.Box)
+		}
+	}
+	return srv, err
+}
+
 // cloudPublic is the address to reach an existing cloud box at outside the
 // tailnet: its public IPv4, or target.ssh.host when set (its tailnet name,
 // say), which inherits the host keys pinned for the IP.
@@ -562,7 +569,7 @@ func forgetBox(cfg *config.Config, ip string) {
 // and names keelbox resume, with ref as the box. Every command that
 // connects to a cloud box comes through here, so each of them stops there.
 func cloudPublic(ctx context.Context, cl cloud, cfg *config.Config, ref string) (addr, *cloudServer, error) {
-	srv, err := cl.find(ctx)
+	srv, err := findServer(ctx, cl, cfg)
 	if err != nil {
 		if p, perr := cl.parked(ctx); perr == nil && p != nil {
 			return addr{}, nil, rememberParked(cfg, ref, p)
@@ -575,6 +582,9 @@ func cloudPublic(ctx context.Context, cl cloud, cfg *config.Config, ref string) 
 	forgetParkMark(cfg.Box)
 	forgetDestroyedMark(cfg.Box)
 	ip := addr{srv.ip, cfg.Target.SSH.Port}
+	if err := updateImportedAddress(cfg, ip); err != nil {
+		return addr{}, nil, fmt.Errorf("%w. Check the host keys on the first computer with keelbox doctor %s", err, ref)
+	}
 	name := cfg.Target.SSH.Host
 	if name == "" {
 		return ip, srv, nil

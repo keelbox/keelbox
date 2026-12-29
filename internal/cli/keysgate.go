@@ -382,7 +382,7 @@ func keepKeysYAML(gone []removedKey) string {
 // to come off, so the record is this config's keys: an apply that stops
 // partway leaves every key it may have put on the box in it.
 func applyKeepingKeys(e *engine.Env, removeKeys bool, stderr io.Writer, apply func() int) int {
-	if err := modules.CheckOnBoxSecrets(e); err != nil {
+	if err := applyBoxSettings(e); err != nil {
 		fail(stderr, err)
 		return 1
 	}

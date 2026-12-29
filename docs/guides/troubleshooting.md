@@ -132,6 +132,22 @@ keelbox apply acme
 
 Stop and compare both fingerprints with the box's console. Check the first computer has the right address with `keelbox doctor acme`. Once you have verified its keys, export again with `keelbox export acme fresh.keelbox`. Import always refuses a different pin or an existing config.
 
+### A backup or notification destination changed
+
+Apply, notification tests, backup and restore check `on-box` settings against the last applied config. If someone changed settings on another computer, run `keelbox export acme fresh.keelbox` there. Transfer the file directly. Save any local edits before replacing this computer's copy.
+
+```sh
+keelbox forget acme
+keelbox import fresh.keelbox
+keelbox plan acme
+```
+
+If keelbox cannot read the applied config or the box name differs, check the box name on both computers. Restore the applied config with `keelbox apply acme` from the computer with the original files.
+
+### The cloud cannot find an imported server
+
+Check which account owns the server. Set `target.aws.profile`, `target.digitalocean.context`, `target.hetzner.hcloud_context` or `target.gcp.project` in the imported config. Run `keelbox doctor acme` again.
+
 ### Apply says a secret is missing on the box
 
 On the computer with the original files, run `keelbox apply acme` to put root's copies back. Or replace `on-box` in the named field with the path of the original mode 600 file and run `keelbox apply acme`. Keep the original backup password to read existing snapshots.

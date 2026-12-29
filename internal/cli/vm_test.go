@@ -815,6 +815,21 @@ esac
 	if _, ok := tailnetAddr(cfg); ok {
 		t.Fatal("the host should still use the VM's local port")
 	}
+	forgetRecord(cfg)
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case "$*" in
+  *'sudo tailscale up'*) touch "$KB_SSH_STUB/joined" ;;
+  *'tailscale status --json'*) test -f "$KB_SSH_STUB/joined" || exit 1
+    echo '{"BackendState":"Running","Self":{"TailscaleIPs":["100.75.8.3"]}}' ;;
+  *) exit 1 ;;
+esac
+`, 0700)
+	var log bytes.Buffer
+	res := signInAll(t.Context(), cfg, options{configFile: boxConfigPath(cfg.Box)}, "tailscale", noPrompt(), &log, &log)
+	if r, ok := loadRecord(cfg); !contains(res.signed, "tailscale") || !ok || r.TailnetHost != "100.75.8.3" || r.TailnetPort != 22 {
+		t.Fatalf("login did not record the new VM address: %+v %+v %s", res, r, log.String())
+	}
 }
 
 // A reachable guest can still have lost its marks. No command should run

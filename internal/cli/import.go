@@ -31,7 +31,7 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	}
 	b, err := readBoxFile(in)
 	if err != nil {
-		failf(stderr, "%v. On the first computer check the name with keelbox ls", err)
+		failf(stderr, "%v. Get a fresh box file from the first computer, then run %s", err, again)
 		return 2
 	}
 	c := &b.Config
@@ -42,6 +42,7 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	for _, key := range b.pins() {
 		fmt.Fprintf(stdout, "  %s %s\n", key.Type, key.Fingerprint())
 	}
+	showLoginAccess(stdout, c)
 	if err := canImport(b.Box); err != nil {
 		fail(stderr, err)
 		return 1
@@ -85,7 +86,43 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	default:
 		fmt.Fprintf(stdout, "On the first computer run %s\n", keyRequest{Add: key}.retry(b.Box))
 	}
+	fmt.Fprintf(stdout, "Review %s, then keelbox plan %s\n", tildePath(boxConfigPath(b.Box)), b.Box)
 	return 0
+}
+
+func showLoginAccess(out io.Writer, c *config.Config) {
+	show := func(role string, acct config.Account) {
+		for _, key := range acct.SSHAuthorizedKeys {
+			fmt.Fprintf(out, "  %s login %s %s\n", role, acct.Name, keyLabel(key))
+		}
+	}
+	show("Admin", c.Users.Admin)
+	show("Agent", c.Users.Agent.Account)
+	if config.On(c.Users.Agent.Sudo, false) {
+		fmt.Fprintln(out, "  users.agent.sudo: true")
+	}
+	if c.Users.Agent.Permissions == config.PermissionsFull {
+		fmt.Fprintln(out, "  users.agent.permissions: full (passwordless sudo)")
+	}
+	if !c.LockCloudUser() {
+		fmt.Fprintln(out, "  users.lock_cloud_user: false")
+	}
+	if !c.FirewallEnabled() {
+		fmt.Fprintln(out, "  host.firewall.enabled: false")
+	}
+	if c.PublicSSHMode() == config.PublicSSHOpen {
+		fmt.Fprintln(out, "  host.firewall.public_ssh: open")
+	}
+	for _, rule := range c.Host.Firewall.Allow {
+		fmt.Fprintf(out, "  host.firewall.allow: %s from %s", firstNonEmpty(rule.Service, rule.Key()), firstNonEmpty(rule.From, "lan"))
+		if rule.Name != "" {
+			fmt.Fprintf(out, " (%s)", rule.Name)
+		}
+		fmt.Fprintln(out)
+	}
+	if names := c.Host.Firewall.LinkLocalAccounts; len(names) > 0 {
+		fmt.Fprintf(out, "  host.firewall.link_local_accounts: %s\n", strings.Join(names, ", "))
+	}
 }
 
 func (b *boxFile) tailnetOnly() bool {
@@ -119,6 +156,32 @@ func importedAddress(c *config.Config) (addr, bool) {
 	return a, true
 }
 
+// A resume elsewhere can move the box. Keep the fallback address and
+// SSH config current, carrying the pins without replacing a conflicting pin.
+func updateImportedAddress(c *config.Config, ip addr) error {
+	st, ok := loadUpState(c)
+	if !ok || !st.Imported || st.Via != c.Target.Provider || ip.host == "" || st.Address == ip.host {
+		return nil
+	}
+	ssh := provider.FromConfig(c)
+	if st.Address != "" {
+		pins, err := ssh.Pins(knownHostsName(addr{st.Address, ip.port}))
+		if err != nil {
+			return err
+		}
+		if len(pins) > 0 {
+			if err := ssh.ImportPins([]string{knownHostsName(ip)}, pins); err != nil {
+				return err
+			}
+		}
+	}
+	st.Address = ip.host
+	if err := saveUpState(c.Box, st); err == nil {
+		refreshExistingSSHConfig()
+	}
+	return nil
+}
+
 // Only the last, no-replace link registers a usable box. A retry after
 // interruption can repeat the state writes and the pin check.
 func (b *boxFile) install(again string) error {
@@ -138,7 +201,7 @@ func (b *boxFile) install(again string) error {
 	if err != nil {
 		return err
 	}
-	state, err := encodeUpState(upState{Via: c.Target.Provider, Stage: stageReady, Address: b.Address, Imported: true})
+	state, err := encodeUpState(upState{Via: c.Target.Provider, Stage: stageReady, Address: b.Address, Imported: true, Left: b.Left})
 	if err != nil {
 		return err
 	}

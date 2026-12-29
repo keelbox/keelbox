@@ -4,9 +4,9 @@
 // in it: on ext4 a new file's data can be written many seconds after its
 // name. An empty executable run by a shell prints nothing and exits 0.
 //
-// Each write goes to a temporary file in the same directory, which is
-// flushed to the disk, renamed over the target, and then the directory is
-// flushed so that the rename itself is on the disk too.
+// Except for CreateDirect, each write goes to a temporary file in the
+// same directory. We flush the file, publish it and flush the directory
+// so that the name itself is on the disk too.
 package durable
 
 import (
@@ -43,6 +43,28 @@ func CreateFile(path string, data []byte, perm fs.FileMode) error {
 		_, err := f.Write(data)
 		return err
 	}, os.Link)
+}
+
+// CreateDirect writes a new file on media that may lack hard links.
+// The name is visible while writing. Only use this for exports.
+func CreateDirect(path string, data []byte, perm fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = fsync(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = SyncDir(filepath.Dir(path))
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }
 
 // Write is WriteFile for content that fill writes to the temporary file,

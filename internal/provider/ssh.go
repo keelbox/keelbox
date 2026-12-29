@@ -20,7 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/release"
 	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/version"
@@ -395,50 +397,62 @@ func secretSource(key, path string) (string, error) {
 	return local, nil
 }
 
-// ShipConfig prepares the config for the box: key files inlined, secret
-// file paths (the Tailscale auth key, backup credentials and password)
-// re-pointed at their staged copies, and the target set to local because on
-// the box keelbox applies to itself. It returns the secret files to upload.
+// BoxSecret ties a config field to the two places root can read it.
+// Channel is nil for backup files.
+type BoxSecret struct {
+	Field             string
+	Path              *string
+	Staged, Installed string
+	Channel           *config.Channel
+}
+
+// OnBox recognises both a local on-box setting and its shipped path.
+func (f BoxSecret) OnBox() bool { return *f.Path == config.OnBox || *f.Path == f.Installed }
+
+// BoxSecrets lists the files which can be reused on a second computer.
+// The Tailscale join key has no installed copy.
+func BoxSecrets(c *config.Config) []BoxSecret {
+	var files []BoxSecret
+	if c.BackupEnabled() {
+		files = append(files,
+			BoxSecret{"backup.credentials_file", &c.Backup.CredentialsFile, RemoteBackupCredentials, backup.CredentialsPath, nil},
+			BoxSecret{"backup.password_file", &c.Backup.PasswordFile, RemoteBackupPassword, backup.PasswordPath, nil})
+	}
+	for i := range c.Notify.Channels {
+		ch := &c.Notify.Channels[i]
+		for _, f := range ch.SecretFiles() {
+			files = append(files, BoxSecret{fmt.Sprintf("notify.channels[%d].%s", i, f.Key), f.Path,
+				RemoteNotifySecret(ch.Name, f.Key), notify.SecretPath(ch.Name, f.Key), ch})
+		}
+	}
+	return files
+}
+
+// ShipConfig inlines login keys, points secrets at their staged or installed
+// copies and sets the target to local. Only staged files need uploading.
 func ShipConfig(c *config.Config) (*config.Config, []Secret, error) {
 	r, err := c.Resolve()
 	if err != nil {
 		return nil, nil, err
 	}
-	var secrets []Secret
-	stage := func(key string, p *string, remote string) error {
-		if *p == "" || (*p == config.OnBox && remote != RemoteAuthKey) {
-			return nil
-		}
-		local, err := secretSource(key, *p)
-		if err != nil {
-			return err
-		}
-		secrets = append(secrets, Secret{Local: local, Remote: remote})
-		*p = remote
-		return nil
-	}
-	for _, s := range []struct {
-		key    string
-		p      *string
-		remote string
-	}{
-		{"access.tailscale.auth_key_file", &r.Access.Tailscale.AuthKeyFile, RemoteAuthKey},
-		{"backup.credentials_file", &r.Backup.CredentialsFile, RemoteBackupCredentials},
-		{"backup.password_file", &r.Backup.PasswordFile, RemoteBackupPassword},
-	} {
-		if err := stage(s.key, s.p, s.remote); err != nil {
-			return nil, nil, err
-		}
-	}
 	// Resolve shares the slice with c: copy it before re-pointing paths.
 	r.Notify.Channels = append([]config.Channel(nil), r.Notify.Channels...)
-	for i := range r.Notify.Channels {
-		ch := &r.Notify.Channels[i]
-		for _, f := range ch.SecretFiles() {
-			if err := stage(fmt.Sprintf("notify.channels[%d].%s", i, f.Key), f.Path, RemoteNotifySecret(ch.Name, f.Key)); err != nil {
-				return nil, nil, err
-			}
+	var secrets []Secret
+	var files []BoxSecret
+	if r.Access.Tailscale.AuthKeyFile != "" {
+		files = append(files, BoxSecret{Field: "access.tailscale.auth_key_file", Path: &r.Access.Tailscale.AuthKeyFile, Staged: RemoteAuthKey})
+	}
+	for _, f := range append(files, BoxSecrets(r)...) {
+		if *f.Path == config.OnBox && f.Installed != "" {
+			*f.Path = f.Installed
+			continue
 		}
+		local, err := secretSource(f.Field, *f.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		secrets = append(secrets, Secret{Local: local, Remote: f.Staged})
+		*f.Path = f.Staged
 	}
 	r.Target = config.Target{Provider: config.ProviderLocal}
 	r.ApplyDefaults()

@@ -28,12 +28,22 @@ func cmdExport(ctx context.Context, pos []string, stdout, stderr io.Writer) int 
 		return 2
 	}
 	c, err := loadConfig(path)
-	if err != nil || boxNameRe.MatchString(pos[0]) && pos[0] != c.Box {
+	if err != nil {
+		failf(stderr, "%v. Correct %s, then run keelbox export %s", err, tildePath(path), shellWords(pos))
+		return 2
+	}
+	if boxNameRe.MatchString(pos[0]) && pos[0] != c.Box {
 		failf(stderr, "check the config and box name in %s. List boxes with keelbox ls", tildePath(path))
 		return 2
 	}
 	ref := boxRef(c, path)
-	b, err := exportBox(ctx, c)
+	raw, readErr := os.ReadFile(upStatePath(c.Box))
+	st, ok := decodeUpState(raw, readErr)
+	if !errors.Is(readErr, os.ErrNotExist) && (!ok || st.Stage != stageReady) {
+		failf(stderr, "finish setting up %s before exporting it. Run keelbox up %s", c.Box, c.Box)
+		return 1
+	}
+	b, err := exportBox(ctx, c, st)
 	if err != nil {
 		failf(stderr, "%v. Check the box on this computer with keelbox doctor %s", err, ref)
 		return 1
@@ -56,22 +66,41 @@ func cmdExport(ctx context.Context, pos []string, stdout, stderr io.Writer) int 
 		_, err = stdout.Write(data)
 		out = stderr
 	} else {
-		err = durable.CreateFile(file, data, 0600)
+		err = durable.CreateDirect(file, data, 0600)
 	}
 	if err != nil {
 		failf(stderr, "%v. Use a new file with keelbox export %s %s-copy.keelbox", err, ref, c.Box)
 		return 1
 	}
-	fmt.Fprintf(out, "%s is not secret. It shows addresses, settings and public keys. It contains no private keys, tokens or secret files. On the other computer run keelbox import %s\n", file, shellWords([]string{file}))
+	fmt.Fprintf(out, "The box file shows addresses, settings and public keys. Send it directly to the other computer and run keelbox import %s there.\n", shellWords([]string{file}))
+	if field, omitted := cloudAccountField(c); omitted {
+		fmt.Fprintf(out, "Export left out %s. Set it on the other computer if it needs a named profile or context.\n", field)
+	}
 	if c.Target.Provider != b.Config.Target.Provider {
 		fmt.Fprintf(out, "%s arrives as provider ssh over the tailnet. Only its host can start, stop, resize or delete it.\n", c.Box)
 	}
 	return 0
 }
 
+// cloudAccountField names the setting to check on the second computer
+// and reports whether export omitted a choice made on the first.
+func cloudAccountField(c *config.Config) (string, bool) {
+	switch c.Target.Provider {
+	case viaAWS:
+		return "target.aws.profile", c.Target.AWS.Profile != ""
+	case viaDO:
+		return "target.digitalocean.context", c.Target.DigitalOcean.Context != ""
+	case viaHetzner:
+		return "target.hetzner.hcloud_context", c.Target.Hetzner.HcloudContext != ""
+	case viaGCP:
+		return "target.gcp.project", false // the project travels with the box
+	}
+	return "", false
+}
+
 // exportBox only reads this computer's files. For a local box its own
 // tailscaled and public host key files are also local.
-func exportBox(ctx context.Context, cfg *config.Config) (*boxFile, error) {
+func exportBox(ctx context.Context, cfg *config.Config, st upState) (*boxFile, error) {
 	c, err := cfg.Resolve()
 	if err != nil {
 		return nil, err
@@ -81,7 +110,7 @@ func exportBox(ctx context.Context, cfg *config.Config) (*boxFile, error) {
 	if c.Backup.Paths != nil || c.Backup.Exclude != nil || c.Sessions.RemoteControl.Directory != "" || c.Primer.Notes != "" {
 		c.KeepOnBox = true
 	}
-	b := &boxFile{Version: boxFileVersion, Box: c.Box, Config: *c, Address: c.Target.SSH.Host}
+	b := &boxFile{Version: boxFileVersion, Box: c.Box, Config: *c, Address: c.Target.SSH.Host, Left: st.Left}
 	if t, ok := loadRecord(c); ok && c.Tailscale() {
 		b.Tailnet = &t
 	}
@@ -92,7 +121,7 @@ func exportBox(ctx context.Context, cfg *config.Config) (*boxFile, error) {
 		t.TailnetPort = c.Target.SSH.Port
 	}
 	if isCloud(c.Target.Provider) {
-		if st, ok := loadUpState(c); ok && st.Address != "" {
+		if st.Address != "" {
 			b.Address = st.Address
 		}
 		if mark, ok := loadParkMark(c.Box); ok {

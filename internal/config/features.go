@@ -261,19 +261,3 @@ func (c *Config) validateFeatures(add func(string, ...any)) {
 		add("backup.stale_after: %q must be a duration of at least 1h, such as 48h", b.StaleAfter)
 	}
 }
-
-// UsesOnBoxSecrets reports whether apply needs to check a copy on the
-// box before making any changes, including at the provider.
-func (c *Config) UsesOnBoxSecrets() bool {
-	if c.Backup.CredentialsFile == OnBox || c.Backup.PasswordFile == OnBox {
-		return true
-	}
-	for _, ch := range c.Notify.Channels {
-		for _, f := range ch.SecretFiles() {
-			if *f.Path == OnBox {
-				return true
-			}
-		}
-	}
-	return false
-}

@@ -269,8 +269,8 @@ var commands = []cmdDoc{
 		name: "export", args: "BOX [FILE]", group: "Use",
 		summary: "write a box file for another computer",
 		about: []string{
-			"Writes BOX.keelbox (mode 600) or the file you name. Use - for standard output.",
-			"It shows addresses, settings and public keys. Secrets stay where they are.",
+			"Writes BOX.keelbox or a new file (mode 600 where supported). Use - for stdout.",
+			"Finish setup first. Send the file directly. It lists addresses, settings and public keys.",
 			"A VM or this machine needs a tailnet address and arrives as provider ssh.",
 		},
 		examples: []example{{"keelbox export acme", "write acme.keelbox"}},
@@ -279,9 +279,9 @@ var commands = []cmdDoc{
 		name: "import", args: "FILE", group: "Use",
 		summary: "add a box from another computer",
 		about: []string{
-			"Shows the addresses and host key fingerprints before adding the box here.",
+			"Check addresses, host and login keys, permissions and firewall rules first.",
 			"Refuses an existing box or conflicting host key. Use - for standard input.",
-			"Neither export nor import connects to the box.",
+			"Export and import work offline. Review the config, then run keelbox plan BOX.",
 		},
 		examples: []example{{"keelbox import acme.keelbox", ""}},
 		flags:    []flagDoc{{"--yes", "accept the file and host keys without asking"}},

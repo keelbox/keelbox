@@ -138,7 +138,7 @@ After checking the admin files, `keys remove` asks sshd to end other connections
 
 keelbox connects with `StrictHostKeyChecking=yes` against its own `known_hosts`. It trusts a host key only when the config pins it, keelbox generated it and passed it in the server's user data, or, at a terminal, one of these vouches for it: your own `known_hosts` files already hold it for that host; the address is an untagged machine on your tailnet owned by your own Tailscale user, reached without a jump host with Tailscale routing the tailnet (not userspace networking), which Tailscale has authenticated with its node key, and keelbox fetches the key from the address it checked; or you confirm the fingerprint. On first connection without a terminal only the first two apply. The metadata service may serve user data to anything on the server, so that key is single-use: keelbox replaces it at the first connection with keys made on the server. On AWS the instance's keys before the launch script runs are refused, and on Google Cloud the guest agent is told not to replace the keys. Checked by unit tests; doctor has no check.
 
-[`keelbox import`](reference/cli.md#import) can also install pins offline. The file supplies both the addresses and their keys. Anyone who changes it can substitute both or change what a later apply does. Accept only a file you trust. Import shows the fingerprints and requires confirmation or `--yes`. It rejects conflicting pins and accepts only listed settings. Unit tests check these refusals.
+[`keelbox import`](reference/cli.md#import) can also install pins offline. The file supplies both the addresses and their keys. Anyone who changes it can substitute both or change what a later apply does. Accept only a file you trust. Import shows the host fingerprints, each login key and account, agent sudo, firewall exceptions and whether the image's default account stays unlocked. It requires confirmation or `--yes`. It rejects conflicting pins and accepts only listed settings. Review the saved config and run `keelbox plan acme` before applying. Unit tests check the preview and refusals.
 
 ### The image's default account
 
@@ -378,6 +378,10 @@ Run logs in `/var/lib/keelbox/runs/` hold no secrets; root and the `sudo` group 
 ### Secrets in transit
 
 A command from your computer uploads secrets (the Tailscale auth key, backup and channel secrets) over scp into a mode 0700 directory under `/tmp` owned by the login account, normally the admin. Root moves them to `/run/keelbox`, a root-only tmpfs, and removes the directory; if the upload fails, it is left behind. Where `/tmp` is on disk, as on Ubuntu 24.04, the secrets touch the disk. The agent cannot read the directory.
+
+A [box file](reference/cli.md#export) contains public keys, addresses and settings. It omits provider credentials, SSH identity paths and the Tailscale join key. Backup and channel files become `on-box`. No secret is uploaded for these fields.
+
+Before reusing them, apply, notification tests, backup and restore require a readable applied config for the same box. The repository must match. Each reused channel file must belong to the same named channel with the same type, ntfy server and Telegram chat ID. Apply checks again under its lock and requires each installed copy to be non-empty, mode 600 and owned by root. Unit tests check these refusals. The checks do not authenticate the file or prevent other settings granting access on a later apply.
 
 ### What keelbox's hosts learn
 

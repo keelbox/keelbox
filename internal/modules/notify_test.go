@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keelbox/keelbox/internal/backup"
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/notify"
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -150,16 +153,30 @@ func TestOnBoxKeepsInstalledSecrets(t *testing.T) {
 		}
 	}
 	s.AddFile("on-box", "unrelated", 0600)
-	e.Cfg.Backup.CredentialsFile, e.Cfg.Backup.PasswordFile = "on-box", "on-box"
-	for i := range e.Cfg.Notify.Channels {
-		for _, f := range e.Cfg.Notify.Channels[i].SecretFiles() {
-			*f.Path = "on-box"
-		}
+	for _, f := range provider.BoxSecrets(e.Cfg) {
+		*f.Path = config.OnBox
 	}
+	shipped, files, err := provider.ShipConfig(e.Cfg)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("shipping installed secrets: %v %v", files, err)
+	}
+	e.Cfg = shipped
 	if err := CheckOnBoxSecrets(e); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := engine.Apply(t.Context(), e, All()); err != nil || len(r.Changes) != 0 || before != s.content(ConfigPath) {
 		t.Fatalf("second computer changed the box: %v %v", r.Changes, err)
+	}
+	// A real change writes a fresh copy. Older keelbox rejects equal
+	// backup file names and would read on-box as a relative path.
+	e.Cfg.Backup.Schedule = "weekly"
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	raw := s.content(ConfigPath)
+	got, err := config.Parse([]byte(raw), ConfigPath)
+	if err != nil || got.Backup.Schedule != "weekly" || got.Backup.CredentialsFile != backup.CredentialsPath ||
+		got.Backup.PasswordFile != backup.PasswordPath || got.Notify.Channels[0].TokenFile != notify.SecretPath("phone", "token_file") || strings.Contains(raw, "on-box") {
+		t.Fatalf("rollback config: %v\n%s", err, raw)
 	}
 }

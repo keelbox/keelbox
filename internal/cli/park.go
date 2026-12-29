@@ -411,7 +411,7 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		fmt.Fprintln(stderr, "keelbox:", err)
 		return 1
 	}
-	srv, err := cl.find(ctx)
+	srv, err := findServer(ctx, cl, cfg)
 	if err != nil {
 		pk, perr := cl.parked(ctx)
 		switch {
@@ -607,7 +607,7 @@ func cloudResume(ctx context.Context, cl cloud, cfg *config.Config, o options, l
 	mark, _ := loadParkMark(box)
 	st, hasState := loadUpState(cfg)
 	start := time.Now()
-	srv, ferr := cl.find(ctx)
+	srv, ferr := findServer(ctx, cl, cfg)
 	// As in cloudPark: steps on a terminal, the log's lines elsewhere.
 	v := newStepView(stdout, o, logf)
 	defer v.close()

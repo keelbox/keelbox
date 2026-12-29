@@ -100,9 +100,6 @@ func resticBinaryStep() engine.Step {
 // the stage is cleared) the installed copy stands. Contents never appear in
 // a plan, an error or the logbook.
 func secretFileStep(step, key, src, dst string) engine.Step {
-	if src == config.OnBox {
-		src = dst
-	}
 	src = config.ExpandHome(src)
 	check := func(e *engine.Env) (bool, []byte, error) {
 		dstSt, err := e.X.Stat(dst)

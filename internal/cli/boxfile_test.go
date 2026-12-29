@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,10 +15,12 @@ import (
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/events"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -111,7 +114,7 @@ func exportFixture(t *testing.T, via string, parked bool) *config.Config {
 	case "hetzner":
 		c.Target.Hetzner = config.Hetzner{ServerType: "cx23", Location: "fsn1", Image: "ubuntu-24.04", SSHKeys: []string{"laptop"}, Credential: "private-store", HcloudContext: "private-ctx", Labels: map[string]string{"test": "yes"}}
 	case "aws":
-		c.Target.AWS = config.AWS{Region: "eu-west-1", Profile: "private-profile", Bundle: "medium_3_0", AvailabilityZone: "eu-west-1a", Tags: map[string]string{"test": "yes"}}
+		c.Target.AWS = config.AWS{Region: "eu-central-1", Profile: "private-profile", Bundle: "medium_3_0", AvailabilityZone: "eu-central-1a", Tags: map[string]string{"test": "yes"}}
 	case "digitalocean":
 		c.Target.DigitalOcean = config.DigitalOcean{Region: "fra1", Size: "s-2vcpu-4gb", Context: "private-do", Tags: []string{"test"}}
 	case "gcp":
@@ -290,6 +293,10 @@ func TestBoxFileHostile(t *testing.T) {
 		{"user: admin", "identity_file: ~/.ssh/id_rsa"}, {"user: admin", "proxyjump: ssh-host"},
 		{"name: agent", "ssh_authorized_key_files: [/etc/key]"}, {"name: agent", "name: ../agent"}, {"user: admin", "known_hosts: /tmp/file"},
 		{"user: admin", "proxy_jump: host"}, {"user: admin", "proxy_command: run"},
+		{"user: admin", "user: &login admin"}, {"user: admin", "user: !!str admin"},
+		{"user: admin", "!!str user: admin"}, {"user: admin", "&key user: admin"},
+		{"box: acme", "box: &name acme"},
+		{"version: 1", "version: 1\nsign_ins_left: [invented]"}, {"version: 1", "version: 1\nsign_ins_left: [gh, gh]"},
 		{"user: admin", "command: run"}, {"user: admin", "user: !!binary YQo="},
 		{"provider: ssh", "aws: {region: eu-west-1}"}, {"provider: ssh", "aws: {profile: work}"}, {"provider: ssh", "digitalocean: {context: dev}"},
 		{"provider: ssh", "hetzner: {token_file: /secret}"}, {"provider: ssh", "hetzner: {credential: x}"},
@@ -306,31 +313,33 @@ func TestBoxFileHostile(t *testing.T) {
 			t.Errorf("accepted %q", pair[1])
 		}
 	}
+	wrongPin := strings.Replace(raw, "host: 192.0.2.10", "host: 192.0.2.10\n            host_key: "+keyInfo(laptopB).Fingerprint, 1)
+	if _, err := readBoxFile(strings.NewReader(wrongPin)); err == nil || !strings.Contains(err.Error(), "target.ssh.host_key differs") {
+		t.Errorf("expected a host key mismatch: %v", err)
+	}
+	aliased := strings.Replace(raw, "box: acme", "box: &box acme", 1)
+	aliased = strings.Replace(aliased, "box: acme", "box: *box", 1)
+	if _, err := readBoxFile(strings.NewReader(aliased)); err == nil {
+		t.Error("accepted aliased box name")
+	}
 	if _, err := readBoxFile(io.MultiReader(strings.NewReader(raw), strings.NewReader(strings.Repeat(" ", maxBoxFile)))); err == nil {
 		t.Fatal("accepted oversized file")
 	}
 }
 
 func TestOnBoxApplyGate(t *testing.T) {
-	cfg := exportFixture(t, "ssh", false)
-	b, err := exportBox(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
+	c, x := shippedBox(t)
+	for _, f := range provider.BoxSecrets(c) {
+		delete(x.Files, f.Installed)
 	}
-	raw, err := b.marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := readBoxFile(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	x := system.NewFake()
-	e := &engine.Env{Cfg: &got.Config, X: x}
+	e := &engine.Env{Cfg: c, X: x}
 	var msg bytes.Buffer
 	missing := func(field string) {
 		t.Helper()
 		msg.Reset()
+		if err := prepareBoxSettings("apply", e); err == nil || !strings.Contains(err.Error(), field) {
+			t.Fatalf("preflight missed %s: %v", field, err)
+		}
 		if code := applyKeepingKeys(e, false, &msg, func() int { t.Fatal("applied"); return 0 }); code != 1 || !strings.Contains(msg.String(), field) || !strings.Contains(msg.String(), "keelbox apply acme") {
 			t.Fatal(msg.String())
 		}
@@ -348,7 +357,7 @@ func TestOnBoxApplyGate(t *testing.T) {
 			x.AddFile(notify.SecretPath(ch.Name, f.Key), "installed", 0600)
 		}
 	}
-	if err := modules.CheckOnBoxSecrets(e); err != nil {
+	if err := prepareBoxSettings("apply", e); err != nil {
 		t.Fatal(err)
 	}
 	if code := applyKeepingKeys(e, false, &msg, func() int { return 0 }); code != 0 {
@@ -436,7 +445,8 @@ func TestBoxFileAllFields(t *testing.T) {
 		writeBoxFileTest(t, home+"/"+name, "DO-NOT-COPY-"+name)
 	}
 	writeBoxFileTest(t, c.Target.SSH.IdentityFile, "-----BEGIN OPENSSH PRIVATE KEY-----")
-	b, err := exportBox(t.Context(), c)
+	st, _ := loadUpState(c)
+	b, err := exportBox(t.Context(), c, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,24 +468,24 @@ func TestBoxFileAllFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := system.NewFake()
-	if err := resolveBoxSettings(x, shipped); err == nil {
+	if err := resolveBoxSettings(x, shipped, true); err == nil {
 		t.Fatal("no installed config")
 	}
 	installed, _ := c.Resolve()
 	installed.Target = config.Target{Provider: config.ProviderLocal}
 	data, _ := installed.Marshal()
 	x.AddFile(modules.ConfigPath, string(data), 0600)
-	if err := resolveBoxSettings(x, shipped); err != nil || shipped.KeepOnBox ||
+	if err := resolveBoxSettings(x, shipped, true); err != nil || shipped.KeepOnBox ||
 		!slices.Equal(shipped.Backup.Paths, c.Backup.Paths) || !slices.Equal(shipped.Backup.Exclude, c.Backup.Exclude) ||
 		shipped.Primer.Notes != c.Primer.Notes || shipped.Sessions.RemoteControl.Directory != c.Sessions.RemoteControl.Directory {
 		t.Fatalf("installed paths and notes not retained: %v", err)
 	}
 	shipped.Notify.Channels[0].Server = "https://other.example.org"
-	if err := resolveBoxSettings(x, shipped); err == nil || !strings.Contains(err.Error(), "notify channel ping") {
+	if err := resolveBoxSettings(x, shipped, true); err == nil || !strings.Contains(err.Error(), "notify channel ping") {
 		t.Fatalf("redirecting an installed topic and token: %v", err)
 	}
 	shipped.Backup.Repository = "s3:https://other.example.org/bucket"
-	if err := resolveBoxSettings(x, shipped); err == nil || !strings.Contains(err.Error(), "backup.credentials_file") {
+	if err := resolveBoxSettings(x, shipped, true); err == nil || !strings.Contains(err.Error(), "backup.credentials_file") {
 		t.Fatalf("redirecting installed credentials: %v", err)
 	}
 	if bytes.Count(raw, []byte("_file: on-box")) != 9 {
@@ -524,5 +534,438 @@ func TestBoxFileInterruptedAndExistingSymlink(t *testing.T) {
 	}
 	if receive() != 0 || !isRegistered("acme") {
 		t.Fatal("could not retry import")
+	}
+}
+
+func shippedBox(t *testing.T) (*config.Config, *system.Fake) {
+	t.Helper()
+	src := exportFixture(t, "ssh", false)
+	code, raw, msg := run("export", src.Box, "-")
+	if code != 0 {
+		t.Fatal(msg)
+	}
+	b, err := readBoxFile(strings.NewReader(raw))
+	if err != nil || b.Config.KeepOnBox {
+		t.Fatalf("expected secrets without keep_on_box: %v", err)
+	}
+	c, files, err := provider.ShipConfig(&b.Config)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("ship: %v %v", files, err)
+	}
+	installed, err := src.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed.Target = config.Target{Provider: config.ProviderLocal}
+	x := system.NewFake()
+	saveAppliedConfig(t, x, installed)
+	x.AddFile(backup.CredentialsPath, "installed", 0600)
+	x.AddFile(backup.PasswordPath, "installed", 0600)
+	for _, ch := range c.Notify.Channels {
+		for _, f := range ch.SecretFiles() {
+			x.AddFile(notify.SecretPath(ch.Name, f.Key), "installed", 0600)
+		}
+	}
+	return c, x
+}
+
+func saveAppliedConfig(t *testing.T, x *system.Fake, c *config.Config) {
+	t.Helper()
+	data, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Parse(data, modules.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	x.AddFile(modules.ConfigPath, string(data), 0600)
+}
+
+func TestOnBoxRequiresMatchingConfig(t *testing.T) {
+	for _, tc := range []string{"missing", "unknown field", "other box", "missing channel", "missing token", "changed chat", "changed server", "changed repository", "password only"} {
+		t.Run(tc, func(t *testing.T) {
+			c, x := shippedBox(t)
+			switch tc {
+			case "missing":
+				delete(x.Files, modules.ConfigPath)
+			case "unknown field":
+				f := x.Files[modules.ConfigPath]
+				f.Data = append(f.Data, "unknown_field: true\n"...)
+			case "other box":
+				c.Box = "acme2"
+				c.Notify.Channels[0].Server = "https://other.example.org"
+			case "missing channel":
+				old := *c
+				old.Notify.Channels = old.Notify.Channels[1:]
+				saveAppliedConfig(t, x, &old)
+			case "missing token":
+				old := *c
+				old.Notify.Channels = slices.Clone(c.Notify.Channels)
+				old.Notify.Channels[0].TokenFile = ""
+				saveAppliedConfig(t, x, &old)
+			case "changed chat":
+				c.Notify.Channels[2].ChatID = "67890"
+			case "changed server":
+				c.Notify.Channels[0].Server = "https://other.example.org"
+			case "password only":
+				c.Backup.CredentialsFile = provider.RemoteBackupCredentials
+				fallthrough
+			case "changed repository":
+				c.Backup.Repository = "s3:https://other.example.org/bucket"
+			}
+			for _, cmd := range []string{"notify", "apply", "backup", "restore"} {
+				err := prepareBoxSettings(cmd, &engine.Env{Cfg: c, X: x})
+				if err == nil {
+					t.Fatalf("%s accepted reuse of installed secrets", cmd)
+				}
+				if strings.HasPrefix(tc, "changed") {
+					for _, advice := range []string{"another computer", "keelbox export acme", "keelbox forget acme", "keelbox import fresh.keelbox"} {
+						if !strings.Contains(err.Error(), advice) {
+							t.Errorf("%s: %v", cmd, err)
+						}
+					}
+				}
+			}
+			for _, cmd := range []string{"status", "doctor", "plan", "reboot"} {
+				if err := prepareBoxSettings(cmd, &engine.Env{Cfg: c, X: x}); err != nil {
+					t.Errorf("%s: %v", cmd, err)
+				}
+			}
+		})
+	}
+}
+
+func TestImportShowsAccessBeforeConfirmation(t *testing.T) {
+	for _, sudo := range []bool{false, true} {
+		c := exportFixture(t, "ssh", false)
+		c.Users.Admin.Name = "owner"
+		c.Users.Admin.SSHAuthorizedKeys = []string{laptopB}
+		c.Users.LockCloudUser = new(false)
+		fw := &c.Host.Firewall
+		fw.PublicSSH = config.PublicSSHOpen
+		fw.LinkLocalAccounts = []string{"monitor", "relay"}
+		want := []string{"owner " + keyLabel(laptopA), "owner " + keyLabel(laptopB), "agent " + keyLabel(laptopB), "agent " + keyLabel(laptopA),
+			"lock_cloud_user: false", "public_ssh: open", "link_local_accounts: monitor, relay"}
+		if sudo {
+			c.Users.Agent.Sudo = new(true)
+			fw.Enabled = new(false)
+			want = append(want, "users.agent.sudo: true", "host.firewall.enabled: false")
+		} else {
+			c.Users.Agent.Permissions = "full"
+			fw.Allow = []config.Allow{{Name: "web", Port: config.Ports(8000, 8010), Proto: "udp", From: "192.168.1.0/24"}, {Service: "unifi"}}
+			want = append(want, "users.agent.permissions: full", "8000-8010/udp from 192.168.1.0/24", "unifi from lan")
+		}
+		st, _ := loadUpState(c)
+		b, err := exportBox(t.Context(), c, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := b.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", t.TempDir())
+		var out bytes.Buffer
+		if code := cmdImport(t.Context(), options{}, []string{"-"}, bytes.NewReader(data), prompt.New(strings.NewReader("y\n"), &out, true), &out, &out); code != 0 {
+			t.Fatal(out.String())
+		}
+		before, _, asked := strings.Cut(out.String(), "Trust these keys")
+		for _, w := range want {
+			if !asked || !strings.Contains(before, w) {
+				t.Errorf("missing %q before prompt:\n%s", w, out.String())
+			}
+		}
+		if !strings.HasSuffix(strings.TrimSpace(out.String()), "Review "+tildePath(boxConfigPath("acme"))+", then keelbox plan acme") {
+			t.Error(out.String())
+		}
+	}
+}
+
+func TestOnBoxApplyReadsAgainUnderLock(t *testing.T) {
+	c, x := shippedBox(t)
+	old := *c
+	old.Notify.Channels = slices.Clone(c.Notify.Channels)
+	c.KeepOnBox = true
+	c.Notify.Channels[0].TokenFile = config.OnBox // a local apply skips ShipConfig
+	old.Primer.Notes = "before"
+	old.Agents = []string{config.AgentClaudeCode}
+	old.Sessions.RemoteControl = config.RemoteControl{Enabled: new(true), Directory: "work"}
+	saveAppliedConfig(t, x, &old)
+	e := &engine.Env{Cfg: c, X: x}
+	if err := prepareBoxSettings("apply", e); err != nil {
+		t.Fatal(err)
+	}
+	if !c.KeepOnBox || c.Primer.Notes != "" || c.Notify.Channels[0].TokenFile != config.OnBox {
+		t.Fatal("preflight changed the config before locking")
+	}
+	// Another computer changed a destination between preflight and the lock.
+	old.Backup.Repository = "s3:https://test.invalid/changed"
+	saveAppliedConfig(t, x, &old)
+	var out bytes.Buffer
+	if code := applyKeepingKeys(e, false, &out, func() int { t.Fatal("applied"); return 0 }); code != 1 || !strings.Contains(out.String(), "backup.repository") || x.Files[KeysRecord] != nil {
+		t.Fatal(out.String())
+	}
+	old.Backup.Repository = c.Backup.Repository
+	old.Primer.Notes = "after"
+	saveAppliedConfig(t, x, &old)
+	if code := applyKeepingKeys(e, false, &out, func() int {
+		if c.KeepOnBox || c.Primer.Notes != "after" || c.Sessions.RemoteControl.Directory != "" ||
+			c.Notify.Channels[0].TokenFile != notify.SecretPath("ping", "token_file") {
+			t.Errorf("stale settings or restored disabled Remote Control directory: %+v", c.Sessions.RemoteControl)
+		}
+		return 0
+	}); code != 0 {
+		t.Fatal(out.String())
+	}
+}
+
+func TestExportSetupState(t *testing.T) {
+	c := exportFixture(t, "ssh", false)
+	for _, stage := range stageOrder {
+		if stage == stageReady {
+			continue
+		}
+		if err := saveUpState(c.Box, upState{Via: viaSSH, Stage: stage}); err != nil {
+			t.Fatal(err)
+		}
+		if code, raw, msg := run("export", c.Box, "-"); code == 0 || raw != "" || !strings.HasSuffix(strings.TrimSpace(msg), "keelbox up acme") {
+			t.Errorf("%s: %d %s", stage, code, msg)
+		}
+	}
+	writeBoxFileTest(t, upStatePath(c.Box), "{")
+	if code, _, _ := run("export", c.Box, "-"); code == 0 {
+		t.Error("exported with unreadable progress")
+	}
+	forgetUpState(c.Box)
+	if code, _, msg := run("export", c.Box, "-"); code != 0 {
+		t.Fatal(msg)
+	}
+	left := []string{"gh", "tailscale"}
+	if err := saveUpState(c.Box, upState{Via: viaSSH, Stage: stageReady, Left: left}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, msg := run("export", c.Box); code != 0 {
+		t.Fatal(msg)
+	}
+	t.Setenv("HOME", t.TempDir())
+	if code, _, msg := run("import", "acme.keelbox", "--yes"); code != 0 {
+		t.Fatal(msg)
+	}
+	if st, ok := loadUpState(c); !ok || !slices.Equal(st.Left, left) {
+		t.Errorf("lost skipped sign-ins: %+v", st)
+	}
+}
+
+func TestExportDirectWriteAndDiagnostics(t *testing.T) {
+	c := exportFixture(t, "ssh", false)
+	// A full-length name fits, but adding a temporary file suffix does not.
+	name := strings.Repeat("a", 255)
+	if code, _, msg := run("export", c.Box, name); code != 0 || !exists(name) {
+		t.Fatal(msg)
+	}
+	if code, raw, msg := run("export", c.Box, "-"); code != 0 || !strings.HasPrefix(raw, "version:") ||
+		strings.Contains(msg, "not secret") || !strings.Contains(msg, "directly") {
+		t.Errorf("stdout: %d %s", code, msg)
+	}
+	writeBoxFileTest(t, c.Target.SSH.KnownHosts, "[192.0.2.10]:2222 "+keyBlob(laptopA)+"\n100.64.0.9 "+keyBlob(laptopB)+"\n")
+	if code, _, msg := run("export", c.Box, "-"); code == 0 || strings.Contains(msg, "In the file") ||
+		!strings.Contains(msg, keyInfo(laptopA).Fingerprint) || !strings.Contains(msg, keyInfo(laptopB).Fingerprint) {
+		t.Errorf("conflicting pins: %d %s", code, msg)
+	}
+	writeBoxFileTest(t, boxConfigPath(c.Box), "box: acme\nunknown_setting: true\n")
+	if code, _, msg := run("export", c.Box); code != 2 || !strings.Contains(msg, "unknown_setting") {
+		t.Errorf("config error: %d %s", code, msg)
+	}
+	writeBoxFileTest(t, "broken", "wrong: value\n")
+	if code, _, msg := run("import", "broken"); code != 2 || !strings.Contains(msg, "wrong") || strings.Contains(msg, "check the name") {
+		t.Errorf("bad file: %d %s", code, msg)
+	}
+}
+
+func TestImportedCloudAddress(t *testing.T) {
+	c := exportFixture(t, "aws", false)
+	forgetRecord(c)
+	if code, _, msg := run("export", c.Box); code != 0 {
+		t.Fatal(msg)
+	}
+	t.Setenv("HOME", t.TempDir())
+	c.Target.SSH.KnownHosts = ""
+	if err := saveRecord(c, boxRecord{TailnetHost: "100.64.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveParkMark(c.Box, parkMark{Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveDestroyedMark(c.Box, destroyedMark{At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	writeBoxFileTest(t, sshConfigPath(), "unchanged")
+	if code, _, _ := run("import", "acme.keelbox"); code == 0 {
+		t.Fatal("accepted without confirmation")
+	}
+	if data, _ := os.ReadFile(sshConfigPath()); string(data) != "unchanged" {
+		t.Fatal("failed import refreshed SSH config")
+	}
+	if code, _, msg := run("import", "acme.keelbox", "--yes"); code != 0 {
+		t.Fatal(msg)
+	}
+	c = mustLoad(t, c.Box)
+	if exists(recordPath(c)) || exists(parkMarkPath(c.Box)) || exists(destroyedMarkPath(c.Box)) {
+		t.Fatal("stale local marks survived import")
+	}
+	if data, _ := os.ReadFile(sshConfigPath()); !strings.Contains(string(data), "HostName 192.0.2.10\n  Port 2222") {
+		t.Fatalf("missing imported address: %s", data)
+	}
+	aws := fakeAWS(t)
+	aws.SignedIn = false
+	stub := stubSSH(t)
+	stub.noHostKey()
+	stub.write("ssh", `#!/bin/sh
+echo "$*" >> "$KB_SSH_STUB/log"
+exit 1
+`, 0700)
+	statusAt := func(ip string) {
+		t.Helper()
+		stub.forgetCalls()
+		_, _, msg := run("status", c.Box, "--json")
+		if !strings.Contains(stub.calls(), "admin@"+ip) {
+			t.Errorf("expected status at %s, got %q %s", ip, stub.calls(), msg)
+		}
+	}
+	statusAt("192.0.2.10")
+	for _, mark := range []string{"parked", "destroyed"} {
+		if mark == "parked" {
+			if err := saveParkMark(c.Box, parkMark{Since: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := saveDestroyedMark(c.Box, destroyedMark{At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := importedAddress(c); ok {
+			t.Errorf("kept %s fallback address", mark)
+		}
+		if _, ok := sshConfigAddr(c); ok {
+			t.Errorf("%s address used for ssh-config", mark)
+		}
+		if err := saveRecord(c, boxRecord{TailnetHost: "100.64.0.1", TailnetPort: 22}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := sshConfigAddr(c); ok {
+			t.Errorf("%s tailnet address used for ssh-config", mark)
+		}
+		forgetRecord(c)
+		stub.forgetCalls()
+		if code, _, _ := run("status", c.Box, "--json"); code == 0 || stub.calls() != "" {
+			t.Errorf("%s: attempted SSH: %s", mark, stub.calls())
+		}
+		forgetParkMark(c.Box)
+		forgetDestroyedMark(c.Box)
+	}
+	aws.SignedIn = true
+	awsBox(aws)
+	statusAt("203.0.113.7")
+	aws.Instances[c.Box].IP = "203.0.113.8"
+	sh, err := boxShell(t.Context(), c, options{}, c.Users.Agent.Name, io.Discard, io.Discard)
+	if err != nil || sh.ssh.Host != "203.0.113.8" || !sh.ssh.IsKnown() {
+		t.Errorf("shell after address change: %v %v", sh, err)
+	}
+	aws.SignedIn = false
+	statusAt("203.0.113.8")
+	if data, _ := os.ReadFile(sshConfigPath()); !strings.Contains(string(data), "HostName 203.0.113.8") {
+		t.Fatalf("ssh-config kept the old address: %s", data)
+	}
+	// Moving to a name already pinned to a different key must fail.
+	conflict := addr{"203.0.113.9", 2222}
+	if err := sshTarget(c, conflict, options{}, io.Discard, io.Discard).Pin(provider.ParseHostKeys(laptopB)); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateImportedAddress(c, conflict); err == nil {
+		t.Error("replaced conflicting pins")
+	}
+	statusAt("203.0.113.8")
+}
+
+func TestImportedProviderAccount(t *testing.T) {
+	for via, field := range map[string]string{"aws": "target.aws.profile", "hetzner": "target.hetzner.hcloud_context", "digitalocean": "target.digitalocean.context", "gcp": "target.gcp.project"} {
+		t.Run(via, func(t *testing.T) {
+			c := exportFixture(t, via, false)
+			forgetRecord(c)
+			stubSSH(t)
+			code, out, msg := run("export", "acme")
+			if code != 0 {
+				t.Fatal(msg)
+			}
+			if via != "gcp" && (!strings.Contains(out, field) || strings.Contains(out, "private-")) {
+				t.Errorf("omitted profile: %s", out)
+			}
+			t.Setenv("HOME", t.TempDir())
+			if code, _, msg := run("import", "acme.keelbox", "--yes"); code != 0 {
+				t.Fatal(msg)
+			}
+			_, store := fakeHetzner(t)
+			if err := store.Set(t.Context(), "hetzner", goodToken); err != nil {
+				t.Fatal(err)
+			}
+			fakeAWS(t)
+			fakeDO(t)
+			fakeGCP(t).Projects["my-project"] = true
+			for _, action := range []string{"doctor", "park", "resume", "resize", "destroy"} {
+				if code, _, msg := run(action, "acme"); code != 1 || !strings.Contains(msg, "another account") || !strings.Contains(msg, field) || strings.Contains(msg, "keelbox up") {
+					t.Errorf("%s: %d %s", action, code, msg)
+				}
+			}
+		})
+	}
+}
+
+type recordingFirewall struct {
+	cloud
+	calls []string
+}
+
+func (f *recordingFirewall) firewall(_ context.Context, _ *cloudServer, open *bool) ([]string, string, error) {
+	state := "attach"
+	if open != nil {
+		state = "open"
+		if !*open {
+			state = "closed"
+		}
+	}
+	f.calls = append(f.calls, state)
+	return nil, "", nil
+}
+
+func TestImportedCloudApplyReconcilesOnFailure(t *testing.T) {
+	c := setUpBox(t)
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case "$*" in
+  *'cat `+modules.PublicSSHStatusPath+`'*) echo '{"state":"closed"}' ;;
+  *) exit 1 ;;
+esac
+`, 0700)
+	for _, keep := range []bool{false, true} {
+		c.KeepOnBox = keep
+		c.Notify.Channels = nil
+		if !keep {
+			c.Notify.Channels = []config.Channel{{Name: "ping", Type: "ntfy", TopicFile: config.OnBox}}
+		}
+		fw := &recordingFirewall{}
+		code := cloudApply(t.Context(), fw, c, &cloudServer{}, publicAddr(c, ""), options{}, t.Logf, io.Discard, io.Discard)
+		if code == 0 || !slices.Equal(fw.calls, []string{"attach", "closed"}) {
+			t.Errorf("failed apply exit %d, firewall %v", code, fw.calls)
+		}
+	}
+}
+
+func TestOnBoxRejectedDetachedNotification(t *testing.T) {
+	c, x := shippedBox(t)
+	c.Notify.Channels = c.Notify.Channels[:1]
+	c.Notify.Channels[0].Server = "https://other.example.org"
+	// Even without the topic file, an attempted send would create a queue.
+	delete(x.Files, notify.SecretPath("ping", "topic_file"))
+	notifyRun(t.Context(), x, c, "test", runs.Record{Code: 1, Result: runs.ResultFailed})
+	if x.Files[events.QueueDir] != nil {
+		t.Fatal("queued a failure notification using the rejected config")
 	}
 }

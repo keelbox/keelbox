@@ -31,6 +31,7 @@ type boxFile struct {
 	Address  string        `yaml:"address,omitempty"`
 	HostKeys []string      `yaml:"host_keys"`
 	Tailnet  *boxRecord    `yaml:"tailnet,omitempty"`
+	Left     []string      `yaml:"sign_ins_left,omitempty"`
 	Parked   *parkMark     `yaml:"parked,omitempty"`
 	Config   config.Config `yaml:"config"`
 }
@@ -38,7 +39,7 @@ type boxFile struct {
 // Both directions use this allow-list. Names are YAML keys, including
 // inside lists. Only the provider label maps take arbitrary scalar keys.
 var boxFields = map[string]string{
-	"":                               "version box address host_keys tailnet parked config",
+	"":                               "version box address host_keys tailnet parked sign_ins_left config",
 	"tailnet":                        "tailnet_host tailnet_port tailnet_name reached",
 	"parked":                         "since address snapshot server",
 	"config":                         "version box channel target host users runtime agents sessions access primer previews backup notify doctor reports keep_on_box",
@@ -86,7 +87,7 @@ func boxField(list map[string]string, section, name string) bool {
 // In particular a merge, tag or alias must never supply a second value
 // behind the field check. On export only approved fields enter the result.
 func filterBox(n *yaml.Node, section string, exporting bool) error {
-	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 || n.Tag == "!!binary" ||
+	if n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 || n.Tag == "!!binary" ||
 		!plain.Safe(n.Value) || privateKey(n.Value) {
 		return errors.New("box files take plain, printable values only")
 	}
@@ -234,6 +235,12 @@ func (b *boxFile) validate() error {
 	}
 	if b.Parked != nil && (!cloud || b.Parked.Since.IsZero() || b.Parked.Address != "" && b.Parked.Address != b.Address) {
 		return errors.New("invalid parked box")
+	}
+	for i, name := range b.Left {
+		canonical, ok := signInName(name)
+		if name != "remote-control" && (!ok || name != canonical) || slices.Contains(b.Left[:i], name) {
+			return errors.New("invalid or repeated sign-in in sign_ins_left")
+		}
 	}
 	if t := b.Tailnet; t != nil {
 		if !c.Tailscale() || !boxHost(t.TailnetHost) || t.TailnetName != "" && !boxHost(t.TailnetName) || t.TailnetPort < 1 || t.TailnetPort > 65535 {

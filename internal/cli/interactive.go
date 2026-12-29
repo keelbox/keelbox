@@ -57,21 +57,12 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
-		// An imported box has an address and pins even before this
-		// computer can ask its provider. Never use a parked address.
-		if a, ok := importedAddress(cfg); ok {
-			return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, a, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
-		}
-		cl, err := openCloudKnown(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), boxRef(cfg, o.configFile), stdout)
+		_, srv, public, err := cloudTarget(ctx, cfg, o, true, stdout)
 		if err != nil {
 			return nil, err
 		}
-		public, srv, err := cloudPublic(ctx, cl, cfg, boxRef(cfg, o.configFile))
-		if err == nil && srv.stopped {
+		if srv != nil && srv.stopped {
 			return nil, fmt.Errorf("%s is stopped. Start it with keelbox resume %s", cfg.Box, boxRef(cfg, o.configFile))
-		}
-		if err != nil {
-			return nil, err
 		}
 		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, public, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
