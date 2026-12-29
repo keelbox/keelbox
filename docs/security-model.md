@@ -130,7 +130,7 @@ Public SSH closes once keelbox has logged in over the tailnet as the admin, whic
 
 The admin can grant SSH access with [keys](reference/cli.md#keys). Root records managed keys separately. The agent can edit its own files and restore access. The listing checks `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` as each owner, up to 256 KiB per file. It escapes control characters, flags missing keys and shows up to 64 extra keys per file, including those inside the block. It reports matches for removed keys even beyond that limit and counts lines it cannot parse.
 
-`keys add`, `keys remove` and `invite` copy missing managed keys from root's record into this computer's config. This can restore a key you deleted locally. A compromised root could supply a key too. For each extra key, keelbox shows the account, fingerprint, comment and removal command. Check the fingerprint before applying or sharing the config.
+`keys add` and `keys remove` copy missing managed keys from root's record into this computer's config. This can restore a key you deleted locally. A compromised root could supply a key too. For each extra key, keelbox shows the account, fingerprint, escaped comment and removal command. Check the fingerprint before applying or sharing the config.
 
 `keys remove` covers only the admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the same key and passwordless sudo. On the box, keelbox refuses to remove an admin key from SSH, tmux or screen if it cannot identify the login key. File checks match the type and encoded key as written, ignoring comments. A different encoding of an RSA key can have the same OpenSSH fingerprint and go unmatched. Embedded vertical tabs, form feeds, carriage returns or NUL bytes in a key line prevent keelbox from confirming removal. It still removes exact matches from the affected agent file.
 
@@ -152,7 +152,9 @@ Use the displayed command only on a computer you trust. Other local users may se
 
 A code holder could connect first or pose as the inviter. Invite names any registered box whose recorded tailnet address matches the connection or whose box name or short Tailscale name matches the device. Names can change and records can be stale. Check the device and boxes. Compare the SSH fingerprint on both screens. Decline if join found no invitation.
 
-Invite checks the export and tries the local config edit before asking each box to add the key. If the reply adds other keys to this computer's config, invite asks again before sending that file. Declining leaves the local edit and the grant in place. Remove unwanted keys before retrying. A grant gives admin and agent access even if import fails or you decline it.
+Invite checks the export and tries the local config edit before asking each box to add the key. The grant gives admin and agent access even if no file arrives or you decline the import.
+
+Invite lists any other managed keys on the box that this computer's config lacks. It asks before saving them here and sending the file. The file excludes edits made during the question. If you decline, run out of time or interrupt the question, invite saves only the joining key and sends no file for that box. The next invitation asks again about any keys still missing. An [apply that would remove them](guides/troubleshooting.md#apply-would-take-ssh-keys-off) stops for review.
 
 Join leaves existing registrations untouched. To confirm one, the computers must share a host key and agree on all keys of every type they have in common. Review the login keys, permissions and saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
 

@@ -851,8 +851,9 @@ Invite covers all registered boxes unless you name some. Limit 128.
 The code works once for 15 minutes. Check the Tailscale device and
 compare SSH fingerprints before granting admin and agent access.
 Invite checks each export and local config edit before adding the key.
-If it copies other keys from the box into this computer's config, it asks
-before sending that file. Declining leaves the keys and access in place.
+Invite asks before copying extra keys from the box into this computer's
+config and sending the file. If you decline, it saves only the joining key,
+sends no file for that box and asks again next time. Access remains.
 Invite allows five minutes per box and 30 minutes for all grants.
 
 Examples:

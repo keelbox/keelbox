@@ -9,11 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
-	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
@@ -34,7 +32,6 @@ type keyResult struct {
 	Removed     string
 	Notes       []string
 	AgentErrors []string
-	recovered   bool // this computer added other keys to its config
 }
 
 type keyRow struct {
@@ -233,7 +230,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	case "remove":
 		q.Remove = o.keyArg
 	}
-	r, code := applyKeyRequest(ctx, cfg, o, q, p, out, stderr, nil)
+	r, code := applyKeyRequest(ctx, cfg, o, q, p, stderr, nil)
 	if code != 0 {
 		return code
 	}
@@ -266,6 +263,21 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 		}
 		return 0
 	}
+	extra, err := editKeyConfig(o.configFile, q, r)
+	if err != nil {
+		keyEditFailure(stderr, cfg, o.configFile, r, err, q.addWarning(ref))
+		return 1
+	}
+	for _, k := range extra {
+		if _, err := fmt.Fprintf(out, "Copied %s key %s from the box to this computer's config. To revoke it, run keelbox keys remove %s %s\n",
+			k.account, keyLabel(k.key), ref, keyInfo(k.key).Fingerprint); err != nil {
+			failf(stderr, "could not show the other keys added to this config. Check with keelbox keys %s", ref)
+			return 1
+		}
+	}
+	if len(r.AgentErrors) > 0 {
+		return 1
+	}
 	switch {
 	case r.Removed != "":
 		fmt.Fprintf(out, "Removed %s from %s.\n", keyLabel(r.Removed), q.Box)
@@ -277,8 +289,9 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	return 0
 }
 
-// applyKeyRequest is shared by keys and an approved invitation.
-func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, out, stderr io.Writer, beforeSend func()) (keyResult, int) {
+// applyKeyRequest confirms the change on the box. The caller decides
+// which keys to copy into this computer's config.
+func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, stderr io.Writer, beforeSend func()) (keyResult, int) {
 	var r keyResult
 	ref := boxRef(cfg, o.configFile)
 	// An invitation gives its own warning for all outstanding requests.
@@ -345,24 +358,6 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 	}
 	for _, problem := range r.AgentErrors {
 		failf(stderr, "admin revocation finished, agent revocation incomplete. %s", problem)
-	}
-	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
-		extra, err := editKeyConfig(o.configFile, q, r)
-		if err != nil {
-			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), warning)
-			return r, 1
-		}
-		r.recovered = len(extra) > 0
-		for _, k := range extra {
-			if _, err := fmt.Fprintf(out, "Copied %s key %s from the box to this computer's config. To revoke it, run keelbox keys remove %s %s\n",
-				k.account, keyLabel(k.key), ref, keyInfo(k.key).Fingerprint); err != nil {
-				failf(stderr, "could not show the other keys added to this config. Check with keelbox keys %s", ref)
-				return r, 1
-			}
-		}
-	}
-	if len(r.AgentErrors) > 0 {
-		return r, 1
 	}
 	return r, 0
 }

@@ -63,7 +63,7 @@ Use the same Tailscale account.
 1. Run `keelbox invite` (all boxes) or `keelbox invite acme`.
 2. Run the displayed `keelbox join` command on the new computer.
 3. Check the device and boxes. Match SSH fingerprints before granting admin (sudo) and agent access.
-4. Review any extra keys before sending the file.
+4. Review extra keys before saving them locally and sharing them.
 5. Review addresses, keys and permissions within 15 minutes. Accept, then run `keelbox attach acme`.
 
 If [join fails](troubleshooting.md#join-finds-no-invitation), decline any key request.

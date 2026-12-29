@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,10 @@ import (
 	"github.com/keelbox/keelbox/internal/modules"
 	"go.yaml.in/yaml/v3"
 )
+
+func keyEditFailure(stderr io.Writer, cfg *config.Config, path string, r keyResult, err error, warning string) {
+	failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(path), err, keyEditAdvice(cfg, r), warning)
+}
 
 // Use the local comments for removals. Another computer may have
 // recorded the same key with a different label.
@@ -44,15 +49,19 @@ func keyEditAdvice(cfg *config.Config, r keyResult) string {
 	return b.String()
 }
 
-// Try the invitation's two edits without publishing them. The real reply
-// may recover other grants too, so editKeyConfig reads the file again.
+// The only addition approved before the box replies is the joining key.
+func joiningKey(key string) keyResult {
+	keys := []string{key}
+	return keyResult{Changed: true, Managed: keysOnBox{keys, keys}}
+}
+
+// Try the invitation's two edits without publishing them.
 func checkGrantConfig(path string, q keyRequest) error {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || real == modules.ConfigPath {
 		return err // root updates the applied copy
 	}
-	keys := []string{q.Add}
-	if _, err := editedKeyConfig(real, q, keyResult{Changed: true, Managed: keysOnBox{keys, keys}}); err != nil {
+	if _, err := editedKeyConfig(real, q, joiningKey(q.Add)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(real), durable.TempPrefix(real)+"*")
@@ -67,11 +76,11 @@ func checkGrantConfig(path string, q keyRequest) error {
 // addPackagesToConfig.
 func editKeyConfig(path string, q keyRequest, r keyResult) ([]accountKey, error) {
 	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, err
+	if err != nil || real == modules.ConfigPath {
+		return nil, err // root updates the applied copy
 	}
 	edit, err := editedKeyConfig(real, q, r)
-	if err != nil || edit == nil {
+	if err != nil || edit.data == nil {
 		return nil, err
 	}
 	fi, err := os.Stat(real)
@@ -85,12 +94,13 @@ func editKeyConfig(path string, q keyRequest, r keyResult) ([]accountKey, error)
 }
 
 type keyConfigEdit struct {
-	data      []byte
+	data      []byte // nil if no write is needed
+	cfg       *config.Config
 	recovered []accountKey
 }
 
 // Resolve old file references here so that copying the edited config to
-// another computer cannot change which key it means. Nil means no edit.
+// another computer cannot change which key it means.
 func editedKeyConfig(real string, q keyRequest, r keyResult) (*keyConfigEdit, error) {
 	data, err := os.ReadFile(real)
 	if err != nil {
@@ -109,7 +119,7 @@ func editedKeyConfig(real string, q keyRequest, r keyResult) (*keyConfigEdit, er
 	}
 	if !r.Changed && len(takenOff(r.Managed, k)) == 0 &&
 		(r.Removed == "" || !hasSSHKey(k.Admin, r.Removed) && !hasSSHKey(k.Agent, r.Removed)) {
-		return nil, nil
+		return &keyConfigEdit{cfg: cfg}, nil
 	}
 	if r.Removed != "" {
 		k.Admin = withoutSSHKey(k.Admin, r.Removed)
@@ -141,7 +151,7 @@ func editedKeyConfig(real string, q keyRequest, r keyResult) (*keyConfigEdit, er
 		}
 	}
 	if doc == string(data) {
-		return nil, nil
+		return &keyConfigEdit{cfg: cfg}, nil
 	}
 	next, err := config.Parse([]byte(doc), real)
 	if err != nil {
@@ -155,7 +165,7 @@ func editedKeyConfig(real string, q keyRequest, r keyResult) (*keyConfigEdit, er
 	recovered := slices.DeleteFunc(takenOff(got, local), func(k accountKey) bool {
 		return keyBlob(k.key) == keyBlob(q.Add) && (!q.AgentOnly || k.account == "users.agent")
 	})
-	return &keyConfigEdit{[]byte(doc), recovered}, nil
+	return &keyConfigEdit{[]byte(doc), next, recovered}, nil
 }
 
 func yamlPair(m *yaml.Node, key string) (*yaml.Node, *yaml.Node) {

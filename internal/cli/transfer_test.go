@@ -138,39 +138,155 @@ func TestInviteConfirmsRecoveredKeys(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("uses the non-root sudo seam")
 	}
-	for _, answer := range []string{"", "\n", "no\n", "yes\n"} {
+	for _, first := range []string{"no", "expiry", "interrupt", "eof", ""} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := exportFixture(t, "local", false)
+			// The agent already has this key here under a different comment.
+			other := keyBlob(laptopC) + " other label"
+			cfg.Users.Agent.SSHAuthorizedKeys = []string{other}
+			data, err := cfg.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := boxConfigPath("acme")
+			writeBoxFileTest(t, path, string(data))
+			x := newKeyBox(t, laptopA, laptopC)
+			x.stubKeySudo(t)
+			for i, answer := range []string{first, "yes", "repeat"} {
+				send := i > 0
+				f := &frames{}
+				f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+				f.queue(msgPresent, nil)
+				if send {
+					f.queue(msgImported, []byte("acme"))
+				}
+				f.queue(msgFinished, nil)
+				var out, errs bytes.Buffer
+				ctx, cancel := context.WithCancel(t.Context())
+				var in io.Reader = strings.NewReader(answer + "\n")
+				switch answer {
+				case "expiry", "interrupt":
+					r, w := io.Pipe()
+					defer r.Close()
+					defer w.Close()
+					in = r
+					if answer == "interrupt" {
+						time.AfterFunc(time.Minute, cancel)
+					}
+				case "eof", "repeat":
+					in = strings.NewReader("")
+				}
+				p := prompt.New(io.MultiReader(strings.NewReader("yes\n"), in), &out, true)
+				code := offerBoxes(ctx, f, "maya", []string{"acme"}, p, &out, &errs)
+				cancel()
+				if answer == "interrupt" {
+					stoppedAtQuestion.Store(false)
+					stopSaid.Store(false)
+					if code != exitInterrupted {
+						t.Fatal(code, out.String(), errs.String())
+					}
+				}
+				if answer == "expiry" && !strings.Contains(errs.String(), "time ran out") {
+					t.Fatal(errs.String())
+				}
+				notice := strings.Index(out.String(), "users.admin key "+keyLabel(laptopC)+" is on acme but missing from this computer's config")
+				remove := strings.Index(out.String(), "keelbox keys remove acme "+keyInfo(laptopC).Fingerprint)
+				ask := strings.Index(out.String(), "Send the box file with these extra keys?")
+				if answer == "repeat" {
+					if notice >= 0 || remove >= 0 || ask >= 0 {
+						t.Fatal("asked again after approval", out.String())
+					}
+				} else if notice < 0 || remove < notice || ask < remove || strings.Count(out.String(), "keelbox keys remove ") != 1 {
+					t.Fatal(answer, out.String())
+				}
+				if (code == 0) != send || strings.Contains(errs.String(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) == send {
+					t.Fatal(answer, code, out.String(), errs.String())
+				}
+				want := keysOnBox{[]string{laptopA, laptopB}, []string{other, laptopA, laptopB}}
+				if send {
+					want.Admin = append(want.Admin, laptopC)
+				}
+				local, err := config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := configKeys(local)
+				if err != nil || !sameKeys(got, want) {
+					t.Fatal(answer, got, want, err)
+				}
+				granted := []string{laptopA, laptopC, laptopB}
+				x.check(keysOnBox{granted, granted})
+				// After approval the entire file must match an export
+				// of the config just checked on disk.
+				wire := &frames{}
+				wire.queue(msgProbe, nil)
+				if send {
+					_, data, err := exportGrant(t.Context(), "acme", laptopB)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wire.queue(msgBoxUnchanged, data)
+				}
+				if answer != "interrupt" {
+					wire.queue(msgFinished, nil)
+				}
+				if !bytes.Equal(f.out.Bytes(), wire.in.Bytes()) {
+					t.Fatal(answer, "sent unexpected data")
+				}
+			}
+		})
+	}
+}
+
+type onExtraKeyQuestion func()
+
+func (f onExtraKeyQuestion) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("Send the box file")) {
+		f()
+	}
+	return len(b), nil
+}
+
+func TestInviteConfigChangeDuringReview(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	for _, answer := range []string{"yes", "no"} {
 		cfg := exportFixture(t, "local", false)
-		// The agent already has this key here under a different comment.
-		cfg.Users.Agent.SSHAuthorizedKeys = append(cfg.Users.Agent.SSHAuthorizedKeys, keyBlob(laptopC)+" other label")
-		data, err := cfg.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeBoxFileTest(t, boxConfigPath("acme"), string(data))
 		x := newKeyBox(t, laptopA, laptopC)
 		x.stubKeySudo(t)
-		f := &frames{}
-		f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
-		f.queue(msgPresent, nil)
-		send := answer == "yes\n"
-		if send {
-			f.queue(msgImported, []byte("acme"))
+		path := boxConfigPath("acme")
+		before, _ := os.ReadFile(path)
+		change := onExtraKeyQuestion(func() {
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+				t.Fatal("config changed before the answer", err)
+			}
+			if answer == "no" {
+				// The fallback write must report the joining key alone.
+				writeBoxFileTest(t, path, "")
+				return
+			}
+			cfg.Users.Admin.SSHAuthorizedKeys = []string{boxHostKey}
+			data, err := cfg.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeBoxFileTest(t, path, string(data))
+		})
+		var errs bytes.Buffer
+		p := prompt.New(strings.NewReader(answer+"\n"), change, true)
+		data, err := grantBox(t.Context(), "acme", laptopB, p, io.Discard, &errs, map[string]bool{})
+		if answer == "no" {
+			if err == nil || data != nil || !strings.Contains(errs.String(), "could not update") ||
+				!strings.Contains(errs.String(), laptopB) || strings.Contains(errs.String(), laptopC) {
+				t.Fatal(err, errs.String())
+			}
+			continue
 		}
-		f.queue(msgFinished, nil)
-		var out, errs bytes.Buffer
-		p := prompt.New(strings.NewReader("yes\n"+answer), &out, true)
-		code := offerBoxes(t.Context(), f, "maya", []string{"acme"}, p, &out, &errs)
-		fp := keyInfo(laptopC).Fingerprint
-		notice := strings.Index(out.String(), "users.admin key "+keyLabel(laptopC))
-		remove := strings.Index(out.String(), "keelbox keys remove acme "+fp)
-		ask := strings.Index(out.String(), "Send the box file with these extra keys?")
-		if notice < 0 || remove < notice || ask < remove || strings.Count(out.String(), "keelbox keys remove ") != 1 ||
-			(code == 0) != send || bytes.Contains(f.out.Bytes(), []byte(laptopC)) != send ||
-			strings.Contains(errs.String(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) == send {
-			t.Fatal(answer, code, out.String(), errs.String())
-		}
-		if !send && !bytes.Equal(f.out.Bytes(), []byte{msgProbe, 0, 0, 0, 0, msgFinished, 0, 0, 0, 0}) {
-			t.Fatal("sent file without approval")
+		local, readErr := os.ReadFile(path)
+		if err != nil || readErr != nil || !bytes.Contains(local, []byte(boxHostKey)) || bytes.Contains(data, []byte(boxHostKey)) ||
+			!bytes.Contains(data, []byte(laptopC)) || !bytes.Contains(local, []byte(laptopC)) {
+			t.Fatal("local edit lost or sent without approval", err, readErr, errs.String())
 		}
 	}
 }

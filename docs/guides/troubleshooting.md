@@ -41,9 +41,11 @@ An older keelbox is reading a box that `join` or `import` added. Run `keelbox se
 
 ### No import confirmed
 
-The key may already grant admin access, even if you declined to send a file with extra keys. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command.
+The joining key may already grant admin access. Check `keelbox keys acme`. To revoke it, run the printed `keelbox keys remove` command.
 
-Each computer has 15 minutes for its initial review. Invite allows five minutes per box, including questions about extra keys, and 30 minutes for all grants. On timeout, review the files already sent. Run the printed `keelbox invite` command for the remaining boxes, then `keelbox join` with the new code. For a parked box run `keelbox resume acme` first.
+If you decline, time out or interrupt the extra key question, invite saves only the joining key locally and sends no file for that box. It asks again on retry.
+
+Each computer has 15 minutes for initial review. Invite allows five minutes per box and 30 minutes for all grants. Review files already sent. Repeat `keelbox invite` for the remaining boxes, then `keelbox join` with the new code. For a parked box run `keelbox resume acme` first.
 
 ### Join cannot match the SSH host keys
 

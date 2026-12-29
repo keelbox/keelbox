@@ -235,59 +235,88 @@ func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, out, std
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, out, stderr, func() {
+	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, stderr, func() {
 		pending[box] = true
 	})
-	if code != 0 {
+	if code != 0 || len(result.AgentErrors) > 0 {
 		if _, possible := pending[box]; !possible {
 			return nil, fmt.Errorf("not reached. Nothing changed there. Check with keelbox status %s", box)
 		}
 		return nil, fmt.Errorf("add failed. Check with keelbox keys %s", box)
 	}
 	pending[box] = result.Changed
-	// The reply is the first time we see other grants. Ask about the
-	// finished file so a later edit cannot change what the user approves.
-	_, data, err := exportGrant(ctx, box, key)
+	data, err := reviewGrant(ctx, q, result, p, out)
 	if err != nil {
-		return nil, err
+		result = joiningKey(key)
 	}
-	if result.recovered {
-		ask := *p
-		ask.OnInterrupt(ctx.Done()).OnStop(func() { stoppedAtQuestion.Store(true) })
-		yes, err := ask.Confirm("Send the box file with these extra keys?", false)
-		if err != nil || !yes {
-			return nil, fmt.Errorf("file withheld. The joining key still has access. Check with keelbox keys %s", box)
+	// Keep intervening local edits. Even an expired or interrupted question
+	// leaves the joining key on the box, so this write has no deadline.
+	if _, writeErr := editKeyConfig(path, q, result); writeErr != nil {
+		keyEditFailure(stderr, cfg, path, result, writeErr, "")
+		return nil, fmt.Errorf("file withheld. Check with keelbox keys %s", box)
+	}
+	return data, err
+}
+
+// Export the proposed edit in memory. A local change during the question
+// must not put another key in the file the user approves.
+func reviewGrant(ctx context.Context, q keyRequest, result keyResult, p *prompt.Prompter, out io.Writer) ([]byte, error) {
+	box := q.Box
+	edit, err := editedKeyConfig(boxConfigPath(box), q, result)
+	if err != nil {
+		return nil, fmt.Errorf("cannot prepare the box file (%w). Check with keelbox keys %s", err, box)
+	}
+	for _, k := range edit.recovered {
+		if _, err := fmt.Fprintf(out, "%s key %s is on %s but missing from this computer's config. To revoke it, run keelbox keys remove %s %s\n",
+			k.account, keyLabel(k.key), box, box, keyInfo(k.key).Fingerprint); err != nil {
+			return nil, fmt.Errorf("could not show the other keys. Check with keelbox keys %s", box)
 		}
+	}
+	data, err := grantFile(ctx, edit.cfg, q.Add)
+	if err != nil || len(edit.recovered) == 0 {
+		return data, err
+	}
+	fmt.Fprintln(out, "Sending the file also adds these keys to this computer's config.")
+	ask := *p
+	ask.OnInterrupt(ctx.Done()).OnStop(func() { stoppedAtQuestion.Store(true) })
+	yes, err := ask.Confirm("Send the box file with these extra keys?", false)
+	if err != nil || !yes || ctx.Err() != nil {
+		return nil, fmt.Errorf("file withheld. The joining key still has access. Check with keelbox keys %s", box)
 	}
 	return data, nil
 }
 
 func exportGrant(ctx context.Context, box, key string) (*config.Config, []byte, error) {
-	st, ready := exportState(box)
-	if !ready {
-		return nil, nil, fmt.Errorf("finish setup with keelbox up %s, then keelbox invite %s", box, box)
-	}
-	path := boxConfigPath(box)
-	cfg, err := loadConfig(path)
+	cfg, err := loadConfig(boxConfigPath(box))
 	if err != nil || cfg.Box != box {
 		return nil, nil, errors.New("check the registered name and config with keelbox ls")
 	}
+	data, err := grantFile(ctx, cfg, key)
+	return cfg, data, err
+}
+
+func grantFile(ctx context.Context, cfg *config.Config, key string) ([]byte, error) {
+	box := cfg.Box
+	st, ready := exportState(box)
+	if !ready {
+		return nil, fmt.Errorf("finish setup with keelbox up %s, then keelbox invite %s", box, box)
+	}
 	b, err := exportBox(ctx, cfg, st)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
+		return nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
 	}
 	if b == nil {
 		if isCloud(cfg.Target.Provider) {
-			return nil, nil, fmt.Errorf("no address. Set target.ssh.host in %s, then run keelbox invite %s", tildePath(path), box)
+			return nil, fmt.Errorf("no address. Set target.ssh.host in %s, then run keelbox invite %s", tildePath(boxConfigPath(box)), box)
 		}
-		return nil, nil, fmt.Errorf("needs a tailnet address. Run keelbox login %s tailscale", box)
+		return nil, fmt.Errorf("needs a tailnet address. Run keelbox login %s tailscale", box)
 	}
 	if key != "" && (!hasSSHKey(b.Config.Users.Admin.SSHAuthorizedKeys, key) || !hasSSHKey(b.Config.Users.Agent.SSHAuthorizedKeys, key)) {
-		return nil, nil, fmt.Errorf("check the address and keys with keelbox doctor %s", box)
+		return nil, fmt.Errorf("check the address and keys with keelbox doctor %s", box)
 	}
 	data, err := b.marshal()
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
+		return nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
 	}
-	return cfg, data, nil
+	return data, nil
 }
