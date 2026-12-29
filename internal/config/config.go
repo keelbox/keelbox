@@ -45,6 +45,8 @@ type Config struct {
 	Notify       Notify               `yaml:"notify,omitempty"`
 	Doctor       Doctor               `yaml:"doctor,omitempty"`
 	Reports      Reports              `yaml:"reports,omitempty"`
+	// KeepOnBox leaves omitted box paths and primer notes with root.
+	KeepOnBox bool `yaml:"keep_on_box,omitempty"`
 }
 
 // Target says where the box runs and how keelbox reaches it.

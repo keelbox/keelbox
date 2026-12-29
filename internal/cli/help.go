@@ -266,6 +266,27 @@ var commands = []cmdDoc{
 		},
 	},
 	{
+		name: "export", args: "BOX [FILE]", group: "Use",
+		summary: "write a box file for another computer",
+		about: []string{
+			"Writes BOX.keelbox (mode 600) or the file you name. Use - for standard output.",
+			"It shows addresses, settings and public keys. Secrets stay where they are.",
+			"A VM or this machine needs a tailnet address and arrives as provider ssh.",
+		},
+		examples: []example{{"keelbox export acme", "write acme.keelbox"}},
+	},
+	{
+		name: "import", args: "FILE", group: "Use",
+		summary: "add a box from another computer",
+		about: []string{
+			"Shows the addresses and host key fingerprints before adding the box here.",
+			"Refuses an existing box or conflicting host key. Use - for standard input.",
+			"Neither export nor import connects to the box.",
+		},
+		examples: []example{{"keelbox import acme.keelbox", ""}},
+		flags:    []flagDoc{{"--yes", "accept the file and host keys without asking"}},
+	},
+	{
 		name: "ssh-config", group: "Use",
 		summary: "let ssh, scp and editors reach each box as BOX.keelbox",
 		about: []string{

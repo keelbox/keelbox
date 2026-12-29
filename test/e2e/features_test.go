@@ -1163,12 +1163,14 @@ func manualPermissionsChecks(t *testing.T, host, box, cfg string) {
 // second off again, and the first stays (ADR 0097).
 func keysChecks(t *testing.T, host, cfg string) {
 	t.Helper()
-	second := filepath.Join(workDir, "kb-e2e-second")
+	h := newUpHome(t)
+	second := filepath.Join(h.dir, ".ssh", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(second), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kb-e2e-second", "-f", second).CombinedOutput(); err != nil {
 		t.Fatalf("second key: %v %s", err, out)
 	}
-	defer os.Remove(second)
-	defer os.Remove(second + ".pub")
 	data, err := os.ReadFile(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1233,7 +1235,6 @@ func keysChecks(t *testing.T, host, cfg string) {
 		return exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-i", second, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
 			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+second+".hosts", user+"@"+host, "--", cmd)
 	}
-	defer os.Remove(second + ".hosts")
 	login := func(user, cmd string) (string, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -1262,6 +1263,9 @@ func keysChecks(t *testing.T, host, cfg string) {
 	}
 	pid := strings.TrimSpace(out)
 	defer sshRun(t, host, "agent", nil, "tmux kill-session -t =kb-keys")
+	if os.Getenv("KEELBOX_E2E_TARGET") == "lxd" {
+		secondComputerChecks(t, h, host, strings.TrimSuffix(filepath.Base(cfg), ".yaml"), other)
+	}
 	if out, err := kb(t, "apply", cfg); err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") {
 		t.Fatalf("stale apply: %v\n%s", err, out)
 	}
@@ -1319,6 +1323,62 @@ func keysChecks(t *testing.T, host, cfg string) {
 		t.Fatalf("applied removed key: %v\n%s", err, out)
 	}
 	logf(t, "PASS agent-only and admin access, removal closes live SSH, first key and tmux pane survive, stale applies refused")
+}
+
+func secondComputerChecks(t *testing.T, h *upHome, host, box, cfg string) {
+	t.Helper()
+	file := filepath.Join(h.dir, box+".keelbox")
+	if out, err := kb(t, "export", cfg, file); err != nil {
+		t.Fatalf("export: %v\n%s", err, out)
+	}
+	// OpenSSH looks up its home in passwd. Give only the second key to
+	// both clients. Leave host key checking entirely to keelbox.
+	for _, name := range []string{"ssh", "scp"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nexec \"" + path + "\" -F /dev/null -i \"$HOME/.ssh/id_ed25519\" -o IdentitiesOnly=yes -o IdentityAgent=none \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(h.dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.env = append(h.env, "PATH="+h.dir+":"+os.Getenv("PATH"), "TERM=xterm-256color")
+	if out, code := h.kb(t, "import", file, "--yes"); code != 0 || !strings.Contains(out, "keelbox attach "+box) {
+		t.Fatalf("import: %d\n%s", code, out)
+	}
+	if out, code := h.kb(t, "doctor", box); code != 0 {
+		t.Fatalf("doctor after import: %d\n%s", code, out)
+	}
+	// Keep the terminal open until the box sees the new client.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "script", "-qec", keelbox+" attach "+box+" --session kb-keys", "/dev/null")
+	cmd.Dir, cmd.Env, cmd.Stdin = workDir, h.env, r
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out, attachErr := sshRun(t, host, "agent", nil, `for i in $(seq 1 60); do
+  if [ "$(tmux display-message -p -t =kb-keys: '#{session_attached}')" = 1 ]; then
+    tmux detach-client -s kb-keys
+    exit $?
+  fi
+  sleep 0.5
+done
+exit 1`)
+	if err := cmd.Wait(); err != nil || attachErr != nil {
+		t.Fatalf("attach after import: %v, %v\n%s", err, attachErr, out)
+	}
+	if out, code := h.kb(t, "apply", box); code != 0 || !strings.Contains(out, "No changes.") {
+		t.Fatalf("apply after import: %d\n%s", code, out)
+	}
+	logf(t, "PASS second HOME imports, runs doctor, attaches and applies without changes")
 }
 
 // unattendedChecks: unattended-upgrades updates from the vendor

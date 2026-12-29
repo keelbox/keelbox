@@ -313,3 +313,18 @@ func TestRenderADetachedApply(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestNotifyTestOnBox(t *testing.T) {
+	srv, got := service(t, 200)
+	c, x := box(t, "  channels:\n    - {name: phone, type: ntfy, server: "+srv.URL+", topic_file: on-box, token_file: on-box}\n",
+		map[string]string{"phone.topic": "kb-secret-topic", "phone.token": "tk_topsecret"})
+	x.AddFile("on-box", "unrelated", 0600)
+	ch := c.Notify.Channels[0]
+	if err := Test(t.Context(), c, x, ch, opts(srv)); err != nil || len(*got) != 1 || (*got)[0].header.Get("Authorization") != "Bearer tk_topsecret" {
+		t.Fatalf("installed token was not used: %v", err)
+	}
+	delete(x.Files, SecretPath(ch.Name, "token_file"))
+	if err := Test(t.Context(), c, x, ch, opts(srv)); err == nil || !strings.Contains(err.Error(), "token_file") || len(*got) != 1 {
+		t.Fatalf("missing token: %v", err)
+	}
+}

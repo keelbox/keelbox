@@ -58,16 +58,14 @@ Put settings after `source-file` in `~/.tmux.conf`. The options `@resurrect-save
 
 ## From a second computer
 
-1. Run `keelbox keys --mine` on the new computer. Copy the public line. Keep the private key there.
-2. On the first computer, paste the line in quotes. Check the fingerprint before confirming.
+1. Run `keelbox keys --mine` on the new computer. Keep the private key there. On the first, quote the public line and check the fingerprint.
 
    ```sh
    keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
-   keelbox keys acme
    ```
 
-   This gives access to the agent and the admin with sudo. For the agent alone, add `--agent-only`.
-3. Copy the updated `~/.config/keelbox/boxes/acme.yaml` to the same path on the new computer. If set, point `target.ssh.identity_file` at its private key.
-4. Join the tailnet if public SSH has closed. Run `keelbox attach acme`. Check any host key prompt against `ssh-keygen -lf ~/.config/keelbox/known_hosts` on the first computer.
+   This grants agent and admin access, including sudo. For the agent alone add `--agent-only`.
+2. Run `keelbox export acme` there. Send `acme.keelbox` directly to the new computer. It shows addresses, settings and public keys. A VM or local box needs a tailnet address.
+3. Run `keelbox import acme.keelbox`. Check the address and host key fingerprints. Join the tailnet if public SSH has closed. Run `keelbox attach acme`.
 
 To withdraw access, run `keelbox keys remove acme me@laptop` from another computer. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).

@@ -133,3 +133,33 @@ func TestNotifyDoctorWarnsOnAFailedSend(t *testing.T) {
 		t.Errorf("doctor: %v", got)
 	}
 }
+
+func TestOnBoxKeepsInstalledSecrets(t *testing.T) {
+	s := newSim(t)
+	stageNotify(s)
+	s.AddFile("/run/keelbox/backup.credentials", credsSecret, 0600)
+	s.AddFile("/run/keelbox/backup.password", passSecret, 0600)
+	e := simEnv(t, s, testConfig(t, backupYAML+notifyConfig))
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	before := s.content(ConfigPath)
+	for p := range s.Files {
+		if strings.HasPrefix(p, "/run/keelbox/notify.") || strings.HasPrefix(p, "/run/keelbox/backup.") {
+			delete(s.Files, p)
+		}
+	}
+	s.AddFile("on-box", "unrelated", 0600)
+	e.Cfg.Backup.CredentialsFile, e.Cfg.Backup.PasswordFile = "on-box", "on-box"
+	for i := range e.Cfg.Notify.Channels {
+		for _, f := range e.Cfg.Notify.Channels[i].SecretFiles() {
+			*f.Path = "on-box"
+		}
+	}
+	if err := CheckOnBoxSecrets(e); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := engine.Apply(t.Context(), e, All()); err != nil || len(r.Changes) != 0 || before != s.content(ConfigPath) {
+		t.Fatalf("second computer changed the box: %v %v", r.Changes, err)
+	}
+}

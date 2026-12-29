@@ -34,7 +34,7 @@ func sshConfigInclude() string { return "Include " + sshQuote(sshConfigPath()) }
 // again, when it exists: those that create, move, park or remove a box, or
 // learn its tailnet address.
 var sshConfigRefreshes = map[string]bool{
-	"up": true, "create": true, "apply": true, "resume": true, "park": true, "resize": true, "start": true, "destroy": true, "forget": true,
+	"import": true, "up": true, "create": true, "apply": true, "resume": true, "park": true, "resize": true, "start": true, "destroy": true, "forget": true,
 }
 
 // sshQuote quotes a value for ssh_config when it has a space.
@@ -107,6 +107,9 @@ func sshConfigAddr(cfg *config.Config) (addr, bool) {
 		if a, ok := tailnetAddr(cfg); ok {
 			return a, true
 		}
+	}
+	if isCloud(cfg.Target.Provider) {
+		return importedAddress(cfg)
 	}
 	if cfg.Target.Provider == config.ProviderSSH && cfg.Target.SSH.Host != "" {
 		return addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, true

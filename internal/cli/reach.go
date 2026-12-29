@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/modules"
 )
 
@@ -24,10 +25,10 @@ import (
 
 // boxRecord is what this laptop knows about reaching a box over the tailnet.
 type boxRecord struct {
-	TailnetHost string    `json:"tailnet_host"`
-	TailnetPort int       `json:"tailnet_port"`
-	TailnetName string    `json:"tailnet_name,omitempty"`
-	Reached     time.Time `json:"reached"`
+	TailnetHost string    `json:"tailnet_host" yaml:"tailnet_host"`
+	TailnetPort int       `json:"tailnet_port" yaml:"tailnet_port"`
+	TailnetName string    `json:"tailnet_name,omitempty" yaml:"tailnet_name,omitempty"`
+	Reached     time.Time `json:"reached" yaml:"reached"`
 }
 
 func recordPath(cfg *config.Config) string {
@@ -55,7 +56,7 @@ func saveRecord(cfg *config.Config, r boxRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, append(data, '\n'), 0o600)
+	return durable.WriteFile(p, append(data, '\n'), 0o600)
 }
 
 func forgetRecord(cfg *config.Config) { _ = os.Remove(recordPath(cfg)) }
@@ -144,13 +145,16 @@ func pickTailnetIP(ips []string) string {
 // proof the box needs to close public SSH. Otherwise public SSH stays open
 // and it says why. A failure to reach the tailnet is not an error.
 func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o options, stdout, stderr io.Writer) (int, addr) {
-	if !cfg.Tailscale() || cfg.PublicSSHMode() == config.PublicSSHOpen {
+	vm := cfg.Target.Provider == config.ProviderVM
+	if !cfg.Tailscale() || !vm && cfg.PublicSSHMode() == config.PublicSSHOpen {
 		return 0, public
 	}
 	// Reached over the tailnet already (target.ssh.host is the tailnet
 	// name, say): that apply was the proof.
-	if st, err := boxPublicSSH(ctx, cfg, public); err == nil && st.State == "closed" {
-		return 0, public
+	if !vm {
+		if st, err := boxPublicSSH(ctx, cfg, public); err == nil && st.State == "closed" {
+			return 0, public
+		}
 	}
 	open := func(why string) (int, addr) {
 		say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
@@ -161,10 +165,14 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	pub := sshTarget(cfg, public, admin, io.Discard, io.Discard)
 	out, err := pub.Output(ctx, "tailscale status --json 2>/dev/null || true")
 	self := modules.ParseTailnetSelf(out)
-	if cfg.Target.Provider == config.ProviderVM {
+	if vm {
 		// Nothing outside the host leads to a VM's sshd: there is nothing to
 		// close, and only the tailnet is news.
-		if err == nil && self.BackendState != "Running" && !o.inUp {
+		if rec := selfRecord(self, cfg.Target.SSH.Port); rec != nil {
+			if err := saveRecord(cfg, *rec); err != nil {
+				notef(stderr, "could not record the VM's tailnet address. Try keelbox login %s tailscale", cfg.Box)
+			}
+		} else if err == nil && self.BackendState != "Running" && !o.inUp {
 			say(stdout, o.style, o.style.Bang(), fmt.Sprintf("%s is not on your tailnet yet, so only this computer reaches it: keelbox login %s tailscale", cfg.Box, cfg.Box))
 		}
 		return 0, public

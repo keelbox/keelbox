@@ -36,9 +36,22 @@ func WriteFile(path string, data []byte, perm fs.FileMode) error {
 	})
 }
 
+// CreateFile publishes a complete file only if path is still unused.
+// A hard link, unlike a rename, fails if another writer got there first.
+func CreateFile(path string, data []byte, perm fs.FileMode) error {
+	return write(path, perm, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	}, os.Link)
+}
+
 // Write is WriteFile for content that fill writes to the temporary file,
 // which fill may also give an owner. The mode is set before fill runs.
 func Write(path string, perm fs.FileMode, fill func(*os.File) error) error {
+	return write(path, perm, fill, os.Rename)
+}
+
+func write(path string, perm fs.FileMode, fill func(*os.File) error, publish func(string, string) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), TempPrefix(path)+"*")
 	if err != nil {
 		return err
@@ -57,7 +70,7 @@ func Write(path string, perm fs.FileMode, fill func(*os.File) error) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := publish(tmp.Name(), path); err != nil {
 		return err
 	}
 	return confirm(path)

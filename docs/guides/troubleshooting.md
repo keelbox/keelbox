@@ -128,6 +128,14 @@ Give the server IPv4 internet access (in your provider's console, or on its netw
 keelbox apply acme
 ```
 
+### Import reports a host key conflict
+
+Stop and compare both fingerprints with the box's console. Check the first computer has the right address with `keelbox doctor acme`. Once you have verified its keys, export again with `keelbox export acme fresh.keelbox`. Import always refuses a different pin or an existing config.
+
+### Apply says a secret is missing on the box
+
+On the computer with the original files, run `keelbox apply acme` to put root's copies back. Or replace `on-box` in the named field with the path of the original mode 600 file and run `keelbox apply acme`. Keep the original backup password to read existing snapshots.
+
 ### Apply would take SSH keys off
 
 A config on another computer may lack a key or read a different `.pub` file. Run `keelbox keys acme`. Copy the latest config from the computer that added the key, or add the lines apply prints and run `keelbox apply acme`. To retire a key, use its fingerprint or unique comment.

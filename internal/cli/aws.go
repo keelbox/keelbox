@@ -33,7 +33,7 @@ func openAWS(ctx context.Context, cfg *config.Config) (*awsCloud, error) {
 	}
 	cl := awsClient(cfg.Target.AWS.Profile, cfg.Target.AWS.Region)
 	if _, err := cl.Identity(ctx); err != nil {
-		return nil, fmt.Errorf("%w; then run the command again", err)
+		return nil, providerSignInError(cfg, err)
 	}
 	return &awsCloud{cl: cl, cfg: cfg}, nil
 }

@@ -83,6 +83,16 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		fail(stderr, err)
 		return 1
 	}
+	if cmd == "apply" {
+		if err := modules.CheckOnBoxSecrets(env); err != nil {
+			fail(stderr, err)
+			return 1
+		}
+	}
+	if err := resolveBoxSettings(x, resolved); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	// /proc/self/exe opens the binary that is running, whatever happens to
 	// the path it was started from, which may be in a user's home.
 	env.Self = "/proc/self/exe"
@@ -554,4 +564,60 @@ func memUsed(free string) string {
 		}
 	}
 	return "unknown"
+}
+
+// resolveBoxSettings runs on the box, including in the detached apply.
+// Only root's own applied config supplies omitted paths and free text.
+func resolveBoxSettings(x system.Executor, c *config.Config) error {
+	if !c.KeepOnBox && !c.UsesOnBoxSecrets() {
+		return nil
+	}
+	raw, err := x.ReadFile(modules.ConfigPath)
+	old, parseErr := config.Parse(raw, modules.ConfigPath)
+	if err != nil || parseErr != nil || old.Box != c.Box || old.KeepOnBox {
+		if !c.KeepOnBox {
+			// The presence of the copies is checked separately.
+			return nil
+		}
+		return fmt.Errorf("keep_on_box needs the applied config for %s. On the first computer run keelbox apply %s", c.Box, c.Box)
+	}
+	// An imported setting must not redirect an installed secret to
+	// another destination, including during notify test.
+	if c.Backup.CredentialsFile == config.OnBox && c.Backup.Repository != old.Backup.Repository {
+		return fmt.Errorf("backup.repository has changed. Set backup.credentials_file to a local path and run keelbox apply %s", c.Box)
+	}
+	for _, ch := range c.Notify.Channels {
+		for _, was := range old.Notify.Channels {
+			if ch.Name != was.Name || ch.Type == was.Type && ch.NtfyServer() == was.NtfyServer() && ch.ChatID == was.ChatID {
+				continue
+			}
+			for _, file := range ch.SecretFiles() {
+				if *file.Path == config.OnBox {
+					return fmt.Errorf("notify channel %s has changed destination. Set %s to a local path and run keelbox apply %s", ch.Name, file.Key, c.Box)
+				}
+			}
+		}
+	}
+	if !c.KeepOnBox {
+		return nil
+	}
+	if c.BackupEnabled() {
+		if c.Backup.Paths == nil {
+			c.Backup.Paths = old.Backup.Paths
+		}
+		if c.Backup.Exclude == nil {
+			c.Backup.Exclude = old.Backup.Exclude
+		}
+	}
+	if c.Sessions.RemoteControl.Directory == "" {
+		c.Sessions.RemoteControl.Directory = old.Sessions.RemoteControl.Directory
+	}
+	if c.Primer.Notes == "" {
+		c.Primer.Notes = old.Primer.Notes
+	}
+	c.KeepOnBox = false
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("%w. Check the installed settings with keelbox doctor %s", err, c.Box)
+	}
+	return nil
 }

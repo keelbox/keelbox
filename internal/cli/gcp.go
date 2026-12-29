@@ -33,7 +33,7 @@ func openGCP(ctx context.Context, cfg *config.Config) (*gcpCloud, error) {
 	}
 	cl := gcpClient(cfg.Target.GCP.Project)
 	if _, err := cl.Account(ctx); err != nil {
-		return nil, fmt.Errorf("%w; then run the command again", err)
+		return nil, providerSignInError(cfg, err)
 	}
 	return &gcpCloud{cl: cl, cfg: cfg}, nil
 }

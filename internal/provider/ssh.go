@@ -382,6 +382,19 @@ func localBinaryFix(v, arch, beside string, unreadable bool) string {
 		release.AssetName(arch), tag, tag, beside)
 }
 
+// secretSource is the path and permission check for files to stage.
+func secretSource(key, path string) (string, error) {
+	local := config.ExpandHome(path)
+	fi, err := os.Stat(local)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", key, err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s %s is readable by others (mode %o); chmod 600 it", key, path, fi.Mode().Perm())
+	}
+	return local, nil
+}
+
 // ShipConfig prepares the config for the box: key files inlined, secret
 // file paths (the Tailscale auth key, backup credentials and password)
 // re-pointed at their staged copies, and the target set to local because on
@@ -393,16 +406,12 @@ func ShipConfig(c *config.Config) (*config.Config, []Secret, error) {
 	}
 	var secrets []Secret
 	stage := func(key string, p *string, remote string) error {
-		if *p == "" {
+		if *p == "" || (*p == config.OnBox && remote != RemoteAuthKey) {
 			return nil
 		}
-		local := config.ExpandHome(*p)
-		fi, err := os.Stat(local)
+		local, err := secretSource(key, *p)
 		if err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-		if fi.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("%s %s is readable by others (mode %o); chmod 600 it", key, *p, fi.Mode().Perm())
+			return err
 		}
 		secrets = append(secrets, Secret{Local: local, Remote: remote})
 		*p = remote

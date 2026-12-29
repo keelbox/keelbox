@@ -285,7 +285,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		cmd = args[0]
 	}
 	code = stoppedExit(cmd, code, stderr)
-	refreshSSHConfig(cmd)
+	if cmd != "import" || code == 0 {
+		refreshSSHConfig(cmd)
+	}
 	check.finish(stderr)
 	return code
 }
@@ -419,6 +421,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		m, _ := manifest.ForChannel("stable")
 		fmt.Fprintf(stdout, "keelbox %s (release %s, %s, %s/%s)\n", version.String(), m.Release, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
+	case "export":
+		return cmdExport(ctx, pos, stdout, stderr)
+	case "import":
+		return cmdImport(ctx, o, pos, os.Stdin, terminalPrompt(ctx, stdout, style), stdout, stderr)
 	case "init":
 		return cmdInit(o, pos, stdout, stderr)
 	case "self-update":

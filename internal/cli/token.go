@@ -59,6 +59,9 @@ func newHetznerClient(token string) *hetzner.Client {
 
 // errNoToken explains how to give keelbox a token when it cannot ask.
 func errNoToken(cfg *config.Config, ref string) error {
+	if st, ok := loadUpState(cfg); ok && st.Imported {
+		return fmt.Errorf("no Hetzner token for %s here. Set target.hetzner.token_file to a mode 600 file, or set target.hetzner.hcloud_context to %s and run hcloud context create %s", cfg.Box, cfg.Box, cfg.Box)
+	}
 	return fmt.Errorf("no Hetzner API token for %s (credential %q is not in the credential store), and no terminal to ask on. "+
 		"Store one, in a terminal: keelbox up %s; or for CI set target.hetzner.token_file to a mode 600 file", cfg.Box, cfg.Target.Hetzner.Credential, ref)
 }

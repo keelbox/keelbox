@@ -33,11 +33,11 @@ func (Logbook) Name() string                { return "logbook" }
 func (Logbook) Enabled(*config.Config) bool { return true }
 
 func (Logbook) Steps(e *engine.Env) []engine.Step {
-	data, _ := e.Cfg.Marshal()
+	data := appliedCopy(e)
 	return []engine.Step{
 		engine.DirStep("logbook-dir", logbook.Dir, 0o755, "root", "root"),
 		engine.DirStep("config-dir", "/etc/keelbox", 0o755, "root", "root"),
-		engine.FileStep("config-copy", engine.File{Path: ConfigPath, Content: append([]byte("# Applied by keelbox; edit the source config and re-apply.\n"), data...), Mode: 0o600}),
+		engine.FileStep("config-copy", engine.File{Path: ConfigPath, Content: data, Mode: 0o600}),
 		binaryStep(),
 	}
 }

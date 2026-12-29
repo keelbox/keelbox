@@ -20,6 +20,10 @@ type Previews struct {
 	Ports string `yaml:"ports,omitempty"`
 }
 
+// OnBox asks for the installed copy of a backup or channel secret.
+// It is never a path relative to the directory running keelbox.
+const OnBox = "on-box"
+
 // Backup sends restic snapshots to S3-compatible storage
 // (docs/adr/0020-backups.md). Configured when repository is set.
 type Backup struct {
@@ -222,7 +226,7 @@ func (c *Config) validateFeatures(add func(string, ...any)) {
 	if b.PasswordFile == "" {
 		add("backup.password_file: required, the restic repository password file (mode 600)")
 	}
-	if b.CredentialsFile != "" && b.CredentialsFile == b.PasswordFile {
+	if b.CredentialsFile != "" && b.CredentialsFile != OnBox && b.CredentialsFile == b.PasswordFile {
 		add("backup.password_file: must differ from backup.credentials_file")
 	}
 	if !scheduleRe.MatchString(b.Schedule) {
@@ -256,4 +260,20 @@ func (c *Config) validateFeatures(add func(string, ...any)) {
 	if dur, err := time.ParseDuration(b.StaleAfter); err != nil || dur < time.Hour {
 		add("backup.stale_after: %q must be a duration of at least 1h, such as 48h", b.StaleAfter)
 	}
+}
+
+// UsesOnBoxSecrets reports whether apply needs to check a copy on the
+// box before making any changes, including at the provider.
+func (c *Config) UsesOnBoxSecrets() bool {
+	if c.Backup.CredentialsFile == OnBox || c.Backup.PasswordFile == OnBox {
+		return true
+	}
+	for _, ch := range c.Notify.Channels {
+		for _, f := range ch.SecretFiles() {
+			if *f.Path == OnBox {
+				return true
+			}
+		}
+	}
+	return false
 }

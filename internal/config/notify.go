@@ -199,9 +199,15 @@ func checkServer(s string) error {
 // plain http: only loopback and the tailnet, whose traffic WireGuard
 // already encrypts.
 func PlainHTTPAllowed(host string) bool {
-	if strings.HasSuffix(host, ".ts.net") || host == "localhost" {
+	if host == "localhost" || TailnetAddress(host) {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)
-	return err == nil && (ip.IsLoopback() || tailnetV4.Contains(ip) || tailnetV6.Contains(ip))
+	return err == nil && ip.IsLoopback()
+}
+
+// TailnetAddress recognises a Tailscale address or DNS name.
+func TailnetAddress(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return strings.HasSuffix(host, ".ts.net") || err == nil && (tailnetV4.Contains(ip) || tailnetV6.Contains(ip))
 }

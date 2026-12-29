@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/runlock"
 )
 
@@ -349,13 +351,106 @@ func (s *SSH) CopyPinsFrom(name string) error {
 	if name == s.pinName() {
 		return nil
 	}
-	out, err := exec.Command("ssh-keygen", "-F", name, "-f", s.knownHosts()).Output()
-	if err != nil {
-		return nil
-	}
-	keys := ParseHostKeys(string(out))
+	keys, _ := s.Pins(name)
 	if len(keys) == 0 {
 		return nil
 	}
 	return s.Pin(keys)
+}
+
+// Pins reads a name the same way as CopyPinsFrom, including hashed names.
+// An unreadable file must not look like an address with no pins on import.
+func (s *SSH) Pins(name string) ([]HostKey, error) {
+	kh := s.knownHosts()
+	if _, err := os.Stat(kh); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	out, err := exec.Command("ssh-keygen", "-F", name, "-f", kh).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read SSH host keys for %s: %w", name, err)
+	}
+	// The first field is always the host, even if its name starts "ssh-".
+	var keys []HostKey
+	for line := range strings.SplitSeq(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if len(f) < 3 || !isKeyType(f[1]) {
+			return nil, fmt.Errorf("unrecognised SSH host key entry for %s", name)
+		}
+		keys = append(keys, HostKey{Type: f[1], Blob: f[2]})
+	}
+	return keys, nil
+}
+
+// ImportPins adds keys for all the box's addresses in one replacement.
+// Hold the same lock as Pin from the conflict check through publication.
+// Unlike CopyPins this must never replace an existing trust decision.
+func (s *SSH) ImportPins(names []string, keys []HostKey) error {
+	kh := s.knownHosts()
+	lock, err := runlock.Own(kh+".lock", 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	add, err := s.newPins(names, keys)
+	if err != nil || len(add) == 0 {
+		return err
+	}
+	old, err := os.ReadFile(kh)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		old = append(old, '\n')
+	}
+	return durable.WriteFile(kh, append(old, add...), 0600)
+}
+
+// CheckPins reports conflicts before asking the user or writing state.
+// ImportPins repeats this under the known_hosts lock.
+func (s *SSH) CheckPins(names []string, keys []HostKey) error {
+	_, err := s.newPins(names, keys)
+	return err
+}
+
+func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
+	var add bytes.Buffer
+	for _, name := range names {
+		pinned, err := s.Pins(name)
+		if err != nil {
+			return nil, err
+		}
+		if len(pinned) > 0 {
+			if !samePins(pinned, keys) {
+				return nil, fmt.Errorf("host key conflict for %s. Pinned here %s. In the file %s", name, fingerprints(pinned), fingerprints(keys))
+			}
+			continue
+		}
+		for _, k := range keys {
+			fmt.Fprintf(&add, "%s %s %s\n", name, k.Type, k.Blob)
+		}
+	}
+	return add.Bytes(), nil
+}
+
+func samePins(a, b []HostKey) bool {
+	old := make(map[HostKey]bool)
+	for _, k := range a {
+		old[k] = true
+	}
+	for _, k := range b {
+		if !old[k] {
+			return false
+		}
+		delete(old, k)
+	}
+	return len(old) == 0
 }

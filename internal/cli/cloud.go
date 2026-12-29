@@ -351,15 +351,30 @@ func bootstrapUser(provider string) string {
 	return "root"
 }
 
+// On an imported box leave the provider's sign-in command last.
+func providerSignInError(cfg *config.Config, err error) error {
+	if st, ok := loadUpState(cfg); ok && st.Imported {
+		return err
+	}
+	return fmt.Errorf("%w; then run the command again", err)
+}
+
 func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, stdin io.Reader, stdout, stderr io.Writer) int {
 	p := terminalPrompt(ctx, stdout, o.style)
 	var cl cloud
 	var err error
 	switch cmd {
 	case "create", "destroy", "resize", "park", "resume":
-		// These are about the server itself: the cloud is asked.
-		cl, err = openCloud(ctx, cfg, o, p, stdout)
+		// These are about the server itself: the provider is always asked.
+		ask := p
+		if st, ok := loadUpState(cfg); ok && st.Imported && cmd != "create" {
+			ask = noPrompt()
+		}
+		cl, err = openCloud(ctx, cfg, o, ask, stdout)
 	default:
+		if a, ok := importedAddress(cfg); ok && cmd != "apply" && cmd != "doctor" {
+			return runSSH(ctx, cmd, cfg, reach(ctx, cfg, a, stderr), o, stdout, stderr)
+		}
 		cl, err = openCloudKnown(ctx, cfg, o, p, boxRef(cfg, o.configFile), stdout)
 	}
 	if err != nil {
@@ -404,15 +419,22 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 var applyExisting = cloudApply
 
 func cloudApply(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, public addr, o options, logf func(string, ...any), stdout, stderr io.Writer) int {
-	// Before the apply only make sure the firewall exists and is
-	// attached; whether it admits SSH follows the box afterwards.
-	if changes, _, err := cl.firewall(ctx, srv, nil); err != nil {
-		failf(stderr, "cloud firewall: %v", err)
-		return 1
-	} else {
+	// A box reusing installed secrets must pass its checks before
+	// changing even the provider firewall. For it the reconciliation
+	// below also takes care of attaching the firewall.
+	reuse := cfg.KeepOnBox || cfg.UsesOnBoxSecrets()
+	if !reuse {
+		changes, _, err := cl.firewall(ctx, srv, nil)
+		if err != nil {
+			failf(stderr, "cloud firewall: %v", err)
+			return 1
+		}
 		logChanges(logf, changes)
 	}
 	code, a := applyBox(ctx, cfg, public, o, stdout, stderr)
+	if reuse && code != 0 {
+		return code
+	}
 	if fcode := reconcileFirewall(context.WithoutCancel(ctx), cl, cfg, srv, a, logf, stderr); code == 0 {
 		code = fcode
 	}

@@ -785,7 +785,12 @@ func TestVMTailnetHint(t *testing.T) {
 	cfg := vmBox(t, "devbox")
 	wantRun(t, 0, "", "create", "devbox")
 	bin := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *'tailscale status'*) echo \"{\\\"BackendState\\\":\\\"$STATE\\\"}\";; *) exit 1;; esac\n"
+	script := `#!/bin/sh
+case "$*" in
+  *'tailscale status'*) printf '{"BackendState":"%s","Self":{"DNSName":"devbox.tail.ts.net.","TailscaleIPs":["100.75.8.2"]}}' "$STATE" ;;
+  *) exit 1 ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program for this test to run
 		t.Fatal(err)
 	}
@@ -803,6 +808,12 @@ func TestVMTailnetHint(t *testing.T) {
 		if got := out.String(); strings.Contains(got, "public SSH") || !strings.Contains(got, c.want) || c.want == "" && got != "" {
 			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
 		}
+	}
+	if r, ok := loadRecord(cfg); !ok || r.TailnetHost != "100.75.8.2" || r.TailnetName != "devbox.tail.ts.net" || r.TailnetPort != 22 {
+		t.Fatalf("VM address for export: %+v", r)
+	}
+	if _, ok := tailnetAddr(cfg); ok {
+		t.Fatal("the host should still use the VM's local port")
 	}
 }
 

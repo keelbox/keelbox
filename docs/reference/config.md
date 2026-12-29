@@ -4,18 +4,17 @@
 keelbox init acme.yaml --box acme --provider ssh
 ```
 
-One YAML file describes one box. `keelbox init` writes a commented file; `keelbox up` writes the same file, with your answers, to `~/.config/keelbox/boxes/<box>.yaml`. After you edit it, run `keelbox apply acme`.
+`keelbox up` writes your answers to `~/.config/keelbox/boxes/<box>.yaml`. After editing, run `keelbox apply acme`.
 
 ## Rules for the whole file
 
 - `version: 1` is required. Only a change that breaks old files bumps it.
-- An unknown key is an error, such as `unknown field "hostnme" in Host`.
-- Every problem is reported at once, each with its key path, and the command exits 2.
+- Unknown keys and other errors are reported together with their key paths (exit 2).
 - A toggle left out takes its default, not `false`.
 - `~/` resolves where keelbox runs. Under `sudo`, that is the home of the user who ran sudo.
 - Key files are read where keelbox runs and inlined before the config goes to the box.
-- A secret is named by file path only. A file that group or others can read is refused: `chmod 600`.
-- On the box the applied config is `/etc/keelbox/keelbox.yaml`, mode 600, root's, with keys inlined, `target.provider: local` and secret paths pointing at the copies on the box.
+- Keep secret files private with `chmod 600`.
+- Root keeps the applied config in `/etc/keelbox/keelbox.yaml` (mode 600) with keys inlined and `target.provider: local`.
 - An older keelbox rejects keys it does not know. Remove them before `keelbox rollback` to it.
 
 ## Top level
@@ -24,6 +23,7 @@ One YAML file describes one box. `keelbox init` writes a commented file; `keelbo
 |---|---|---|---|
 | `version` | int | none | Required. Must be `1`. |
 | `box` | string | none | Required. Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters. Names the cloud server, the tmux status label and, unless `host.hostname` is set, the host. On AWS at least 2 characters; on Google Cloud it starts with a letter and has at most 49. |
+| `keep_on_box` | bool | `false` | Export sets this to keep omitted backup paths, exclusions, Remote Control directory and primer notes from the applied config. |
 | `channel` | string | `stable` | Only `stable` exists. |
 | `agents` | list | `[claude-code, codex]` | Each of `claude-code`, `codex`, at most once. `[]` installs no agent CLI. Each is installed by its vendor's installer into the agent's home and updates itself. |
 
@@ -239,7 +239,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 |---|---|---|---|
 | `backup.repository` | string | none | A restic S3 repository on Backblaze B2, Cloudflare R2, AWS S3 or MinIO: `s3:https://HOST[:PORT]/BUCKET[/PREFIX]`, such as `s3:https://s3.eu-central-003.backblazeb2.com/my-bucket/acme` on B2. `s3:http://` is accepted. No credentials in the URL. The first backup creates the bucket if it can. |
 | `backup.credentials_file` | path | none | Required. A mode 600 AWS-style credentials file with a `[default]` profile holding `aws_access_key_id` and `aws_secret_access_key`. Copied root-only to `/etc/keelbox/backup/s3.credentials`. With provider `local` it must be in a directory only root can change. |
-| `backup.password_file` | path | none | Required. The restic repository password, mode 600, copied to `/etc/keelbox/backup/restic.password`. Without it no snapshot can be read: keep a copy off the box. Must differ from `credentials_file`; the same directory rule holds with provider `local`. |
+| `backup.password_file` | path | none | Required. The restic repository password, mode 600, copied to `/etc/keelbox/backup/restic.password`. Without it no snapshot can be read: keep a copy off the box. Use different files. The same directory rule holds with provider `local`. |
 | `backup.schedule` | string | `daily` | A systemd `OnCalendar` expression for `keelbox-backup.timer`, such as `hourly` or `*-*-* 03:00`. A run missed while the box was off happens at the next boot. |
 | `backup.keep.daily` | int | `7` | `restic forget --keep-daily`, per path. `0` leaves the rule out. |
 | `backup.keep.weekly` | int | `4` | `--keep-weekly`. |
@@ -247,6 +247,10 @@ Backups are off until `backup.repository` is set; any other backup key without i
 | `backup.paths` | list | the agent's home | Absolute, clean paths, not `/`, no commas. A path in the agent's or admin's home is read and restored as that account; any other as root. |
 | `backup.exclude` | list | `node_modules`, `.cache`, `.npm`, `.pnpm-store`, `.local/share/pnpm`, `.local/share/mise`, `.local/share/claude/versions`, `.codex/packages`, `.local/share/docker`, `.local/share/containers`, `.rustup`, `.cargo/registry`, `go/pkg/mod`, `keelbox-restore` | tar `--exclude` patterns, matched against any part of a path. The defaults leave out what apply reinstalls. Setting the list replaces the defaults: to back up the agent CLIs too, repeat it without `.local/share/claude/versions` and `.codex/packages`. A pattern cannot start with `-`. Directories with a `CACHEDIR.TAG` are always left out. |
 | `backup.stale_after` | duration | `48h` | doctor fails when the last successful backup is older. At least `1h`. |
+
+### Secrets already on the box
+
+[`keelbox export`](cli.md#export) sets both backup file fields and each configured channel `*_file` to `on-box`. Apply checks and keeps each non-empty, root-owned mode 600 copy. Supply local paths to replace secrets or change destinations. Export omits `access.tailscale.auth_key_file`.
 
 ## Notifications and scheduled doctor
 
@@ -263,6 +267,8 @@ Nothing is sent until a channel is listed. Setting one up: [notifications](../gu
 | `notify.agent_text` | bool | `false` | Add the agent CLI's own notification text, at most 200 characters, which can name commands and files. Without it an agent event carries the box name, the CLI, the kind, the reason, the project directory's name and the time. |
 
 ### Channels
+
+With [`on-box`](#secrets-already-on-the-box), `keelbox notify test` uses the installed copy.
 
 | Type | Field | Required | Rules |
 |---|---|---|---|

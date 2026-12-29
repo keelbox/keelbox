@@ -67,7 +67,7 @@ func configured(x system.Executor, ch config.Channel) func(key string) ([]byte, 
 		paths[s.Key] = config.ExpandHome(s.Path)
 	}
 	return func(key string) ([]byte, error) {
-		if p := paths[key]; p != "" {
+		if p := paths[key]; p != "" && p != config.OnBox {
 			if st, err := x.Stat(p); err == nil && st.Exists && !st.IsDir && !st.IsSymlink && st.Mode&0o077 == 0 {
 				if data, err := x.ReadFile(p); err == nil {
 					return data, nil

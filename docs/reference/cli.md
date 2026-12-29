@@ -34,6 +34,8 @@ Use:
   attach [box]              open the agent's tmux session
   ssh [box] [-- command]    open a shell on the box as the agent, or run one command
   keys [box]                list, add or remove SSH keys on a box
+  export BOX [FILE]         write a box file for another computer
+  import FILE               add a box from another computer
   ssh-config                let ssh, scp and editors reach each box as BOX.keelbox
   sessions [box]            list the agent's tmux sessions
   skills [box]              copy skills from this computer to the agent on the box
@@ -836,6 +838,37 @@ Flags:
 
 Removal matches the key type and encoded data as written. It covers only admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the key and passwordless sudo.
 
+### export
+
+<!-- keelbox export --help: begin -->
+```text
+keelbox export BOX [FILE]: write a box file for another computer.
+Writes BOX.keelbox (mode 600) or the file you name. Use - for standard output.
+It shows addresses, settings and public keys. Secrets stay where they are.
+A VM or this machine needs a tailnet address and arrives as provider ssh.
+
+Examples:
+  keelbox export acme  write acme.keelbox
+```
+<!-- keelbox export --help: end -->
+
+### import
+
+<!-- keelbox import --help: begin -->
+```text
+keelbox import FILE: add a box from another computer.
+Shows the addresses and host key fingerprints before adding the box here.
+Refuses an existing box or conflicting host key. Use - for standard input.
+Neither export nor import connects to the box.
+
+Examples:
+  keelbox import acme.keelbox
+
+Flags:
+  --yes  accept the file and host keys without asking
+```
+<!-- keelbox import --help: end -->
+
 ### ssh-config
 
 <!-- keelbox ssh-config --help: begin -->
@@ -1226,7 +1259,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--mine` | `keys` | Print this computer's public key. |
 | `--agent-only` | `keys` | Add only for the agent. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `import` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |

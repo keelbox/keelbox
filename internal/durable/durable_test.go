@@ -207,3 +207,21 @@ func TestUmasked(t *testing.T) {
 		t.Errorf("0666 under 022: %o", got)
 	}
 }
+
+func TestCreateFileDoesNotReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "box")
+	calls := record(t, path)
+	if err := CreateFile(path, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 2 || !strings.HasSuffix((*calls)[0], `path holds ""`) || !strings.HasSuffix((*calls)[1], `path holds "one"`) {
+		t.Fatal(*calls)
+	}
+	if err := CreateFile(path, []byte("two"), 0600); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "one" || len(entries(t, dir)) != 1 {
+		t.Fatalf("file: %q", got)
+	}
+}

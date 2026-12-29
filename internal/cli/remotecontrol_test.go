@@ -116,6 +116,7 @@ case " $* " in
       rm -f "$d/unit-up"
     fi ;;
   *" is-active "*) [ -f "$d/unit-up" ]; exit $? ;;
+  *" show -p WorkingDirectory "*) echo "$HOME/work" ;;
   *" show "*)
     if [ -f "$d/unit-up" ]; then
       restarts=0
@@ -543,5 +544,20 @@ esac
 	}
 	if got := stub.shown(); got != "Error: from the journal\n" || strings.Contains(buf.String(), "still needs both answers") {
 		t.Errorf("on the terminal: %q, output:\n%s", got, buf.String())
+	}
+}
+
+func TestRemoteControlKeepsInstalledDirectory(t *testing.T) {
+	cfg, sh, stub := rcBox(t, 0, 0, "")
+	cfg.KeepOnBox = true
+	cfg.Agents = []string{config.AgentClaudeCode}
+	cfg.Sessions.RemoteControl.Enabled = new(true)
+	stub.write("answered", "", 0600)
+	var buf bytes.Buffer
+	if !remoteControlLogin(t.Context(), cfg, sh, nil, signInView{}, &buf, &buf) {
+		t.Fatal(buf.String())
+	}
+	if dirs := stub.asked("python3"); len(dirs) == 0 || dirs[0] != "work 0" || cfg.Sessions.RemoteControl.Directory != "" {
+		t.Errorf("directory checks: %q", dirs)
 	}
 }

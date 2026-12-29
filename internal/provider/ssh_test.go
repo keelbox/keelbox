@@ -411,3 +411,22 @@ func TestCleanKeyStages(t *testing.T) {
 		t.Fatalf("kept %v: %v", files, err)
 	}
 }
+
+func TestOnBoxDoesNotStageAFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c := cfg(t, "notify:\n  channels: [{name: phone, type: ntfy, topic_file: on-box}]\n")
+	// Before on-box, the shipper sent every non-empty *_file through
+	// secretSource's check. In an empty directory that fails closed.
+	f := c.Notify.Channels[0].SecretFiles()[0]
+	if _, err := secretSource(f.Key, *f.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("older path check: %v", err)
+	}
+	// A file with this name must not be touched, even if it exists.
+	if err := os.WriteFile("on-box", []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shipped, files, err := ShipConfig(c)
+	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != config.OnBox {
+		t.Fatalf("staging: %v %v", files, err)
+	}
+}
