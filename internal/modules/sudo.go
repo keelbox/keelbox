@@ -303,7 +303,7 @@ func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 	}
 	if len(edits) == 0 {
 		return fix + "Doctor could not identify the file. Search for the rule with " +
-			adminCommand(e, "sudo grep -rn '=' /etc/sudoers /etc/sudoers.d") + ", then edit the file you find with sudo visudo -f FILE"
+			adminCommand(e, "sudo grep -rnsE '=|^[@#]include' /etc/sudoers /etc/sudoers-rs /etc/sudoers.d") + ", then edit the file you find with sudo visudo -f FILE"
 	}
 	for i, p := range edits {
 		edits[i] = "sudo visudo -f " + commandPath(p)

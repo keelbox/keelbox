@@ -191,7 +191,7 @@ func TestDoctorSudoNumericAndUnknownSubjects(t *testing.T) {
 		s.AddFile(path, who+rule, 0o440)
 		f := verifyAgentSudo(t.Context(), e)
 		if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "could not identify the file") ||
-			!strings.Contains(f.Detail, "sudo grep -rn '=' /etc/sudoers /etc/sudoers.d") || !strings.Contains(f.Detail, "sudo visudo -f FILE") ||
+			!strings.Contains(f.Detail, "sudo grep -rnsE '=|^[@#]include' /etc/sudoers /etc/sudoers-rs /etc/sudoers.d") || !strings.Contains(f.Detail, "sudo visudo -f FILE") ||
 			strings.Contains(f.Detail, "visudo -f /etc/sudoers") {
 			t.Errorf("%s: %+v", who, f)
 		}
