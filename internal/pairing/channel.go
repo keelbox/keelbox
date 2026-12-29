@@ -28,27 +28,38 @@ var (
 
 // The certificates establish two ephemeral TLS endpoints. Only CPace
 // authenticates them, using this connection's exporter as the session ID.
-func channel(ctx context.Context, raw net.Conn, server bool) (*tls.Conn, []byte, error) {
+func channelConfig(server bool) (*tls.Config, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cert := &x509.Certificate{NotBefore: time.Now(), NotAfter: time.Now().Add(lifetime)}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, priv)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		SessionTicketsDisabled: true,
 		Certificates:           []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
 	}
-	var c *tls.Conn
 	if server {
 		cfg.ClientAuth = tls.RequireAnyClientCert
-		c = tls.Server(raw, cfg)
 	} else {
 		cfg.InsecureSkipVerify = true // #nosec G402 -- exporter authenticated by CPace before any application data.
+	}
+	return cfg, nil
+}
+
+func channel(ctx context.Context, raw net.Conn, server bool) (*tls.Conn, []byte, error) {
+	cfg, err := channelConfig(server)
+	if err != nil {
+		return nil, nil, err
+	}
+	var c *tls.Conn
+	if server {
+		c = tls.Server(raw, cfg)
+	} else {
 		c = tls.Client(raw, cfg)
 	}
 	if err := c.HandshakeContext(ctx); err != nil {
@@ -59,6 +70,24 @@ func channel(ctx context.Context, raw net.Conn, server bool) (*tls.Conn, []byte,
 	return c, sid, err
 }
 
+// Bind whois to the TLS endpoints (draft-21 §10.1.1). Each side uses
+// its own view of the connection, in fixed-width joiner, inviter order.
+func channelID(raw net.Conn, server bool) ([]byte, error) {
+	a, b := raw.LocalAddr(), raw.RemoteAddr()
+	if server {
+		a, b = b, a
+	}
+	ci := []byte("keelbox-pair-v1")
+	for _, addr := range []net.Addr{a, b} {
+		tcp, ok := addr.(*net.TCPAddr)
+		if !ok || tcp.IP.To4() == nil {
+			return nil, errors.New("expected an IPv4 connection")
+		}
+		ci = append(ci, tcp.IP.To4()...)
+	}
+	return ci, nil
+}
+
 // authenticate returns an open channel only after both confirmations.
 // On failure the caller closes raw, without waiting on a TLS close alert.
 func authenticate(ctx context.Context, raw net.Conn, server bool, code string) (net.Conn, bool, error) {
@@ -67,15 +96,19 @@ func authenticate(ctx context.Context, raw net.Conn, server bool, code string) (
 	if err := raw.SetDeadline(time.Now().Add(handshakeLimit)); err != nil {
 		return nil, false, err
 	}
+	ci, err := channelID(raw, server)
+	if err != nil {
+		return nil, false, err
+	}
 	c, sid, err := channel(ctx, raw, server)
 	if err != nil {
 		return nil, false, err
 	}
 	var spent bool
 	if server {
-		spent, err = cpace.Respond(c, code, sid)
+		spent, err = cpace.Respond(c, code, sid, ci)
 	} else {
-		err = cpace.Initiate(c, code, sid)
+		err = cpace.Initiate(c, code, sid, ci)
 	}
 	if err != nil {
 		return nil, spent, err
@@ -85,8 +118,8 @@ func authenticate(ctx context.Context, raw net.Conn, server bool, code string) (
 
 // Invite listens only on Self's Tailscale IPv4 address. The code goes
 // straight to the terminal, after the bind succeeds.
-func (n *Network) Invite(ctx context.Context, show func(string)) (net.Conn, string, error) {
-	ln, err := net.Listen("tcp4", net.JoinHostPort(n.self.String(), port))
+func (n *Network) Invite(ctx context.Context, show func(string), wrong func(string, int)) (net.Conn, string, error) {
+	ln, err := listenTCP("tcp4", net.JoinHostPort(n.self.String(), port))
 	if err != nil {
 		return nil, "", err
 	}
@@ -94,10 +127,10 @@ func (n *Network) Invite(ctx context.Context, show func(string)) (net.Conn, stri
 	ctx, cancel := context.WithTimeout(ctx, lifetime)
 	defer cancel()
 	show(code[:3] + "-" + code[3:])
-	return accept(ctx, ln, n.whois, code)
+	return accept(ctx, ln, n.whois, code, wrong)
 }
 
-func accept(ctx context.Context, ln net.Listener, whois func(context.Context, net.Addr) string, code string) (net.Conn, string, error) {
+func accept(ctx context.Context, ln net.Listener, whois func(context.Context, net.Addr) string, code string, wrong func(string, int)) (net.Conn, string, error) {
 	defer func() { _ = ln.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
@@ -119,6 +152,7 @@ func accept(ctx context.Context, ln net.Listener, whois func(context.Context, ne
 			}
 			if spent {
 				failures++
+				wrong(name, 3-failures)
 			}
 		}
 		_ = raw.Close()

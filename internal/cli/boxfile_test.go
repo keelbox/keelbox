@@ -85,6 +85,9 @@ func writeBoxFileTest(t *testing.T, path, data string) {
 func exportFixture(t *testing.T, via string, parked bool) *config.Config {
 	t.Helper()
 	home := isolate(t)
+	self := tailnetSelf
+	tailnetSelf = func(context.Context) modules.TailnetSelf { return modules.TailnetSelf{} }
+	t.Cleanup(func() { tailnetSelf = self })
 	writeBoxFileTest(t, home+"/original.pub", laptopA+"\n")
 	c := &config.Config{Version: 1, Box: "acme", Agents: []string{}}
 	c.Users.Admin.SSHAuthorizedKeyFiles = []string{"~/original.pub"}

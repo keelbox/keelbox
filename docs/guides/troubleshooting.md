@@ -33,11 +33,13 @@ sudo tail -n 5 /var/lib/keelbox/logbook.jsonl | jq .
 
 ### Join finds no invitation
 
-Check `tailscale status` on both computers. Use the same account, untagged devices and IPv4. Allow TCP port 42763 between them. An invitation ends after one use, three failed attempts or 15 minutes. Run `keelbox invite acme` again and use the new code, or [transfer by hand](sessions.md#by-hand).
+If the first computer asks to add a key, decline. Someone else may have used the code. Check `tailscale status` on both computers. Use the same account, untagged devices and IPv4. Allow TCP port 42763 between them. An invitation ends after one use, three failed attempts or 15 minutes. Run `keelbox invite acme` again and use the new code, or [transfer by hand](sessions.md#by-hand).
 
 ### No import confirmed
 
-The key may already grant admin access. Check `keelbox keys acme`. Repeat `keelbox invite acme` and `keelbox join` to finish. Existing registrations stay unchanged. To withdraw access instead, run the printed `keelbox keys remove` command. For a parked box run `keelbox resume acme` first.
+The key may already grant admin access. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command. If an existing registration has different host keys, check both against the box's console before retrying. Matching keys leave the registration in place and confirm access.
+
+Each review lasts 15 minutes. After a timeout or interruption, repeat `keelbox invite acme` and `keelbox join`. If export failed before the grant or the box was never reached, no key was added there. For a parked box run `keelbox resume acme` first.
 
 ### Public SSH stays open
 

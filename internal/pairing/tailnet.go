@@ -15,6 +15,11 @@ import (
 
 const port = "42763"
 
+var (
+	listenTCP = net.Listen
+	dialTCP   = (*net.Dialer).DialContext
+)
+
 type node struct {
 	UserID             int64
 	Online, ShareeNode bool
@@ -103,5 +108,5 @@ func (n *Network) whois(ctx context.Context, remote net.Addr) string {
 
 func (n *Network) dial(ctx context.Context, ip netip.Addr) (net.Conn, error) {
 	d := net.Dialer{Timeout: 3 * time.Second, LocalAddr: &net.TCPAddr{IP: n.self.AsSlice()}}
-	return d.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port))
+	return dialTCP(&d, ctx, "tcp4", net.JoinHostPort(ip.String(), port))
 }

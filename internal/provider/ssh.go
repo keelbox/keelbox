@@ -485,7 +485,8 @@ const cleanKeyStages = "sudo -n find /var/lib/keelbox/stage -maxdepth 1 -type f 
 // RunKeys uses a private stage so a concurrent apply cannot lose its
 // binary, config or staged secrets, even before the lock is taken.
 // Only the binary and a request containing public data cross the wire.
-func (s *SSH) RunKeys(ctx context.Context, request string) error {
+// beforeSend records a possible change after setup, just before the request.
+func (s *SSH) RunKeys(ctx context.Context, request string, beforeSend func()) error {
 	return s.withBinary(ctx, func(bin string) error {
 		stage, err := s.Output(ctx, "mktemp -d")
 		if err != nil {
@@ -498,6 +499,10 @@ func (s *SSH) RunKeys(ctx context.Context, request string) error {
 		if err := s.upload(ctx, bin, stage+"/keelbox"); err != nil {
 			return setupErr(err)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		beforeSend()
 		return s.Stream(ctx, fmt.Sprintf(`set -e
 s=%s
 sudo -n install -d -m 0700 %s

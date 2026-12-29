@@ -110,6 +110,11 @@ func cloudAccountField(c *config.Config) (string, bool) {
 	return "", false
 }
 
+// tailnetSelf asks this computer's own tailscaled. Tests replace it.
+var tailnetSelf = func(ctx context.Context) modules.TailnetSelf {
+	return modules.ReadTailnetSelf(ctx, &system.Real{})
+}
+
 // exportBox only reads this computer's files. For a local box its own
 // tailscaled and public host key files are also local.
 func exportBox(ctx context.Context, cfg *config.Config, st upState) (*boxFile, error) {
@@ -137,7 +142,7 @@ func exportBox(ctx context.Context, cfg *config.Config, st upState) (*boxFile, e
 		}
 	}
 	if c.Target.Provider == config.ProviderLocal && c.Tailscale() && b.Tailnet == nil {
-		b.Tailnet = selfRecord(modules.ReadTailnetSelf(ctx, &system.Real{}), c.Target.SSH.Port)
+		b.Tailnet = selfRecord(tailnetSelf(ctx), c.Target.SSH.Port)
 	}
 	if c.Target.Provider == config.ProviderLocal || c.Target.Provider == config.ProviderVM {
 		if b.Tailnet == nil {

@@ -232,7 +232,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	case "remove":
 		q.Remove = o.keyArg
 	}
-	r, code := applyKeyRequest(ctx, cfg, o, q, p, stderr)
+	r, code := applyKeyRequest(ctx, cfg, o, q, p, stderr, nil)
 	if code != 0 {
 		return code
 	}
@@ -277,9 +277,15 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 }
 
 // applyKeyRequest is shared by keys and an approved invitation.
-func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, stderr io.Writer) (keyResult, int) {
+func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, stderr io.Writer, beforeSend func()) (keyResult, int) {
 	var r keyResult
 	ref := boxRef(cfg, o.configFile)
+	// An invitation gives its own warning for all outstanding requests.
+	var warning string
+	if beforeSend == nil {
+		beforeSend = func() {}
+		warning = q.addWarning(ref)
+	}
 	// Keep prompts and host key notices out of the JSON.
 	sh, err := boxShell(ctx, cfg, o, cfg.Users.Admin.Name, stderr, stderr)
 	if err != nil {
@@ -290,16 +296,17 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 	var result bytes.Buffer
 	if sh.ssh != nil {
 		sh.ssh.Stdout = &result
-		if err := sh.ssh.RunKeys(ctx, string(data)); err != nil {
+		if err := sh.ssh.RunKeys(ctx, string(data), beforeSend); err != nil {
 			failure := sshFailure(ctx, err, cfg, sh.ssh, o, "keys")
 			// Only the command after upload returns ssh's exit error.
 			var ee *exec.ExitError
 			if q.Add != "" && errors.As(err, &ee) && (ee.ExitCode() == 255 || ee.ExitCode() < 0) {
-				failure = fmt.Errorf("%w%s", failure, q.addWarning(ref))
+				failure = fmt.Errorf("%w%s", failure, warning)
 			}
 			return r, exitCode(failure, stderr)
 		}
 	} else if os.Geteuid() == 0 {
+		beforeSend()
 		if code := keysHereAsRoot(ctx, string(data), &result, stderr); code != 0 {
 			return r, code
 		}
@@ -313,6 +320,7 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 		if !p.Interactive() {
 			args = append([]string{"-n"}, args...)
 		}
+		beforeSend()
 		if code := sudoRun(args, &result, stderr); code != 0 {
 			if code == 1 && !p.Interactive() && sudoNeedsPassword() {
 				failf(stderr, "sudo asks for a password. In a terminal run %s", q.retry(ref))
@@ -321,7 +329,7 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 		}
 	}
 	if json.Unmarshal(result.Bytes(), &r) != nil {
-		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning(ref))
+		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, warning)
 		return r, 1
 	}
 	for _, note := range r.Notes {
@@ -331,7 +339,7 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 		return r, 0
 	}
 	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
-		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning(ref))
+		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, warning)
 		return r, 1
 	}
 	for _, problem := range r.AgentErrors {
@@ -339,7 +347,7 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 	}
 	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
 		if err := editKeyConfig(o.configFile, q, r); err != nil {
-			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning(ref))
+			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), warning)
 			return r, 1
 		}
 	}

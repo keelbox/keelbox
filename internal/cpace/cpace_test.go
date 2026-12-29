@@ -90,6 +90,31 @@ func TestX25519SHA512(t *testing.T) {
 	}
 }
 
+// Independent Python calculation from draft-21 §10.4, using the B.1
+// public shares, shared point and session ID with keelbox's role names.
+//
+//	from hashlib import sha512
+//	import hmac
+//	sid = bytes.fromhex("7e4b4791d6a8ef019b936c79fb7f2c57")
+//	K = bytes.fromhex("5b067effbdc0b2a0e1d907b21ebb25cfedb96a852179a847c37e43ee71322c6b")
+//	Ya = bytes.fromhex("1d13c89278cdadd826f6d8d7f887701430f8380ddc17611cdd6dc989ce0c9f32")
+//	Yb = bytes.fromhex("248cccf6d5cdc3646f0ad593f9e6cef4e69d4945f8372e623512ecea32185623")
+//	def lv(x): return bytes([len(x)]) + x  # all inputs shorter than 128
+//	a, b = lv(Ya) + lv(b"join"), lv(Yb) + lv(b"invite")
+//	isk = sha512(lv(b"CPace255_ISK") + lv(sid) + lv(K) + a + b).digest()
+//	key = sha512(b"CPaceMac" + sid + isk).digest()
+//	print(key.hex(), *(hmac.digest(key, m, sha512).hex() for m in (a, b)), sep="\n")
+func TestConfirmationVector(t *testing.T) {
+	sid := unhex("7e4b4791d6a8ef019b936c79fb7f2c57")
+	k := unhex("5b067effbdc0b2a0e1d907b21ebb25cfedb96a852179a847c37e43ee71322c6b")
+	a := unhex("1d13c89278cdadd826f6d8d7f887701430f8380ddc17611cdd6dc989ce0c9f32")
+	b := unhex("248cccf6d5cdc3646f0ad593f9e6cef4e69d4945f8372e623512ecea32185623")
+	key, ta, tb := confirmations(sid, k, a, b)
+	check(t, key, "e76b1971443b2c0235f3c0ecd3b0828a8b6d746e9a63abfdaa777b4feac55520c6d4988abc3e2fe66bed224e91c78e1563d6ba8203d9b403de248b50e4c66100")
+	check(t, ta, "7225187149941ea57dd1ec493cbe5b7df956d8bae4857c7a8d3a8c0715932bd9b0459af2c3e671312ae8336be373bdca7bd5a92731f45864e645d246278dc19d")
+	check(t, tb, "a178826179ee28a9c07209f1ca3e85b7296d804e0b8809bbc24188c633a9114a31a2c77ed2b95f47f7311d98e9cb7632d1da29a131cd519ad514cb24bbdba5f9")
+}
+
 // B.1.10 includes non-canonical inputs that should succeed as well.
 func TestLowOrder(t *testing.T) {
 	key := scalar(t, "af46e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449aff")
@@ -120,11 +145,11 @@ func TestLowOrder(t *testing.T) {
 			io.Reader
 			io.Writer
 		}{bytes.NewReader(unhex(v.u)), &w}
-		if _, err := Respond(rw, "ABC123", nil); err == nil || w.Len() != 0 {
+		if _, err := Respond(rw, "ABC123", nil, nil); err == nil || w.Len() != 0 {
 			t.Errorf("responder accepted u%x", i)
 		}
 		rw.Reader = bytes.NewReader(unhex(v.u))
-		if err := Initiate(rw, "ABC123", nil); err == nil || w.Len() != 32 {
+		if err := Initiate(rw, "ABC123", nil, nil); err == nil || w.Len() != 32 {
 			t.Errorf("initiator accepted u%x", i)
 		}
 	}
@@ -140,13 +165,13 @@ func FuzzExchange(f *testing.F) {
 			io.Reader
 			io.Writer
 		}{bytes.NewReader(b), &out}
-		spent, err := Respond(rw, "ABC123", nil)
+		spent, err := Respond(rw, "ABC123", nil, nil)
 		if spent != (len(b) >= 32) || err == nil || out.Len() > 96 {
 			t.Fatal("unexpected confirmation")
 		}
 		out.Reset()
 		rw.Reader = bytes.NewReader(b)
-		if err := Initiate(rw, "ABC123", nil); err == nil || out.Len() != 32 {
+		if err := Initiate(rw, "ABC123", nil, nil); err == nil || out.Len() != 32 {
 			t.Fatal("released tag")
 		}
 	})

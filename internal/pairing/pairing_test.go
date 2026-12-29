@@ -52,7 +52,7 @@ func TestDiscoverAndWhois(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in
  "status --json") echo "$STATUS" ;;
- "whois --json 100.64.0.2:4000") printf %s "$WHO" ;;
+ "whois --json 100.64.0.2:4000"|"whois --json 100.64.0.1:4000"|"whois --json 192.0.2.1:4000") printf %s "$WHO" ;;
  *) echo '{}' ;;
 esac
 `
@@ -86,11 +86,103 @@ esac
 	if got := n.whois(t.Context(), addr); got != "maya-air" {
 		t.Fatal(got)
 	}
-	for _, bad := range []string{"invalid", strings.ReplaceAll(good, "42", "99"), strings.Replace(good, "42", "99", 1), strings.Replace(good, "maya", `\u001b`, 1), strings.Replace(good, "maya", strings.Repeat("a", 64), 1), strings.Replace(good, `"Name":`, `"Tags":["tag:x"],"Name":`, 1)} {
+	// The stand-in returns a valid identity for these too. The address
+	// check must reject them even if whois would vouch for them.
+	for _, source := range []string{"100.64.0.1:4000", "192.0.2.1:4000"} {
+		if n.whois(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort(source))) != "" {
+			t.Errorf("accepted source %s", source)
+		}
+	}
+	for _, bad := range []string{
+		"invalid",
+		strings.Replace(good, `"User":42`, `"User":99`, 1),
+		strings.Replace(good, `"ID":42`, `"ID":99`, 1),
+		strings.Replace(good, `"Name":`, `"Sharer":8,"Name":`, 1),
+		strings.Replace(good, `"Name":`, `"Tags":["tag:x"],"Name":`, 1),
+		strings.Replace(good, "maya", `\u001b`, 1),
+		strings.Replace(good, "maya", strings.Repeat("a", 64), 1),
+	} {
 		t.Setenv("WHO", bad)
 		if n.whois(t.Context(), addr) != "" {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestTailnetSockets(t *testing.T) {
+	listen, dial := listenTCP, dialTCP
+	t.Cleanup(func() { listenTCP, dialTCP = listen, dial })
+	n := &Network{self: netip.MustParseAddr("100.64.0.1")}
+	var bound, source, dest string
+	listenTCP = func(network, addr string) (net.Listener, error) {
+		bound = network + " " + addr
+		return nil, net.ErrClosed
+	}
+	dialTCP = func(d *net.Dialer, _ context.Context, network, addr string) (net.Conn, error) {
+		if d.LocalAddr != nil {
+			source = d.LocalAddr.String()
+		}
+		dest = network + " " + addr
+		return nil, net.ErrClosed
+	}
+	_, _, _ = n.Invite(t.Context(), nil, nil)
+	_, _ = n.dial(t.Context(), netip.MustParseAddr("100.64.0.2"))
+	if bound != "tcp4 100.64.0.1:42763" || source != "100.64.0.1:0" || dest != "tcp4 100.64.0.2:42763" {
+		t.Fatal(bound, source, dest)
+	}
+}
+
+func TestChannelConfig(t *testing.T) {
+	for _, server := range []bool{true, false} {
+		cfg, err := channelConfig(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MinVersion != tls.VersionTLS13 || cfg.MaxVersion != tls.VersionTLS13 || !cfg.SessionTicketsDisabled {
+			t.Fatalf("server=%v TLS range %x-%x, tickets disabled=%v", server, cfg.MinVersion, cfg.MaxVersion, cfg.SessionTicketsDisabled)
+		}
+	}
+}
+
+type addressed struct {
+	net.Conn
+	local, remote *net.TCPAddr
+}
+
+func (c addressed) LocalAddr() net.Addr  { return c.local }
+func (c addressed) RemoteAddr() net.Addr { return c.remote }
+
+func tcpPipe() (addressed, addressed) {
+	client, server := net.Pipe()
+	a := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 1), Port: 4000}
+	b := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 2), Port: 42763}
+	return addressed{client, a, b}, addressed{server, b, a}
+}
+
+func TestChannelAddresses(t *testing.T) {
+	for _, change := range []string{"neither", "joiner", "inviter"} {
+		t.Run(change, func(t *testing.T) {
+			client, server := tcpPipe()
+			defer server.Close()
+			ci, err := channelID(client, false)
+			if err != nil || string(ci) != "keelbox-pair-v1\x64\x40\x00\x01\x64\x40\x00\x02" {
+				t.Fatalf("channel ID %x: %v", ci, err)
+			}
+			other := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 3)}
+			switch change {
+			case "joiner":
+				server.remote = other
+			case "inviter":
+				server.local = other
+			}
+			done := make(chan error, 1)
+			go func() { done <- try(t.Context(), client, testCode) }()
+			_, spent, err := authenticate(t.Context(), server, true, testCode)
+			clientErr := <-done
+			if !spent || (err == nil) != (change == "neither") || (clientErr == nil) != (change == "neither") {
+				t.Fatal(spent, err, clientErr)
+			}
+		})
 	}
 }
 
@@ -99,6 +191,7 @@ type pipes struct {
 	queue chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	left  []int
 }
 
 func (l *pipes) Accept() (net.Conn, error) {
@@ -112,7 +205,7 @@ func (l *pipes) Accept() (net.Conn, error) {
 func (l *pipes) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
 func (l *pipes) Addr() net.Addr { return nil }
 func (l *pipes) connect() net.Conn {
-	client, server := net.Pipe()
+	client, server := tcpPipe()
 	l.queue <- server
 	return client
 }
@@ -122,7 +215,12 @@ func startInvite(t *testing.T, ctx context.Context, who func(context.Context, ne
 	l := &pipes{queue: make(chan net.Conn, 5), done: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		c, name, err := accept(ctx, l, who, testCode)
+		c, name, err := accept(ctx, l, who, testCode, func(name string, left int) {
+			if name != "maya" {
+				t.Errorf("unexpected device %q", name)
+			}
+			l.left = append(l.left, left)
+		})
 		if err == nil {
 			raw := c.(*tls.Conn)
 			if name != "maya" || raw.ConnectionState().Version != tls.VersionTLS13 || len(raw.ConnectionState().PeerCertificates) != 1 {
@@ -141,29 +239,29 @@ func try(ctx context.Context, raw net.Conn, code string) error {
 	return err
 }
 
+func TestWhoisRefusal(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	l, done := startInvite(t, ctx, func(context.Context, net.Addr) string { return "" })
+	// Use the right code. A wrong code would also fail without whois.
+	if err := try(ctx, l.connect(), testCode); err == nil {
+		t.Fatal("joined despite whois refusal")
+	}
+	cancel()
+	if err := <-done; err == nil || len(l.left) != 0 {
+		t.Fatal(err, l.left)
+	}
+}
+
 func TestThreeGuesses(t *testing.T) {
-	var calls int
-	l, done := startInvite(t, t.Context(), func(context.Context, net.Addr) string {
-		calls++
-		if calls == 1 {
-			return ""
-		} // different user
-		return "maya"
-	})
-	for i := range 4 {
+	l, done := startInvite(t, t.Context(), owner)
+	for range 3 {
 		if err := try(t.Context(), l.connect(), "ABCDEF"); err == nil {
 			t.Fatal("wrong code accepted")
 		}
-		if i < 3 {
-			select {
-			case <-l.done:
-				t.Fatal("closed early")
-			default:
-			}
-		}
 	}
-	if err := <-done; !errors.Is(err, ErrGuesses) {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, ErrGuesses) || !slices.Equal(l.left, []int{2, 1, 0}) {
+		t.Fatal(err, l.left)
 	}
 }
 
@@ -183,8 +281,8 @@ func TestCutAfterShareCostsAGuess(t *testing.T) {
 		}
 		raw.Close() // never send a confirmation
 	}
-	if err := <-done; !errors.Is(err, ErrGuesses) {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, ErrGuesses) || !slices.Equal(l.left, []int{2, 1, 0}) {
+		t.Fatal(err, l.left)
 	}
 }
 
@@ -230,8 +328,8 @@ func TestOneAtATimeAndExpiry(t *testing.T) {
 func TestRelayBetweenTLSConnections(t *testing.T) {
 	// A relay terminates both TLS sessions and forwards the complete PAKE
 	// response unchanged. The joiner must reject it before sending its tag.
-	client, left := net.Pipe()
-	right, server := net.Pipe()
+	client, left := tcpPipe()
+	right, server := tcpPipe()
 	defer left.Close()
 	defer right.Close()
 	result := make(chan error, 2)
@@ -277,7 +375,7 @@ func TestGarbageStallReflection(t *testing.T) {
 			peers = append(peers, netip.AddrFrom4([4]byte{100, 64, 0, byte(i)}))
 		}
 		dial := func(ctx context.Context, ip netip.Addr) (net.Conn, error) {
-			raw, listener := net.Pipe()
+			raw, listener := tcpPipe()
 			i := ip.As4()[3]
 			attempts[i].Add(1)
 			go func() {
@@ -325,7 +423,7 @@ func TestGarbageStallReflection(t *testing.T) {
 func TestReplay(t *testing.T) {
 	var transcript bytes.Buffer
 	for round := range 2 {
-		client, server := net.Pipe()
+		client, server := tcpPipe()
 		done := make(chan error, 1)
 		go func() { done <- try(t.Context(), client, testCode) }()
 		c, sid, err := channel(t.Context(), server, true)
@@ -337,7 +435,8 @@ func TestReplay(t *testing.T) {
 				io.Reader
 				io.Writer
 			}{c, io.MultiWriter(c, &transcript)}
-			if _, err := cpace.Respond(rw, testCode, sid); err != nil {
+			ci, _ := channelID(server, true)
+			if _, err := cpace.Respond(rw, testCode, sid, ci); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-done; err != nil {
@@ -369,7 +468,7 @@ func TestFindInvitationAmidStalls(t *testing.T) {
 			if ip == ips[1] {
 				return l.connect(), nil
 			}
-			client, server := net.Pipe()
+			client, server := tcpPipe()
 			go func() { defer server.Close(); io.Copy(io.Discard, server) }()
 			return client, nil
 		}

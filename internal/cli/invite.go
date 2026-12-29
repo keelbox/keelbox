@@ -9,7 +9,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/pairing"
 	"github.com/keelbox/keelbox/internal/prompt"
 )
@@ -17,7 +19,7 @@ import (
 func cmdInvite(ctx context.Context, pos []string, p *prompt.Prompter, out, stderr io.Writer) int {
 	var boxes []string
 	for _, box := range pos {
-		if !boxNameRe.MatchString(box) {
+		if !isRegistered(box) {
 			failf(stderr, "give registered box names. List them with keelbox ls")
 			return 2
 		}
@@ -28,17 +30,17 @@ func cmdInvite(ctx context.Context, pos []string, p *prompt.Prompter, out, stder
 	if len(boxes) == 0 {
 		boxes = registeredBoxes()
 	}
-	n := pairing.Discover(ctx)
-	if n == nil {
-		return manualTransfer(stderr, boxes)
-	}
 	if len(boxes) == 0 {
-		failf(stderr, "no registered boxes here. On the first computer run keelbox invite")
+		failf(stderr, "no registered boxes here. Set one up with keelbox up or add existing boxes with keelbox join")
 		return 2
 	}
 	if len(boxes) > maxInviteBoxes {
 		failf(stderr, "name up to %d boxes at a time with keelbox invite %s", maxInviteBoxes, boxes[0])
 		return 2
+	}
+	n := pairing.Discover(ctx)
+	if n == nil {
+		return manualTransfer(stderr, boxes)
 	}
 	again := strings.TrimSpace("keelbox invite " + strings.Join(pos, " "))
 	if f, ok := out.(*os.File); !p.Interactive() || ok && !prompt.IsTerminal(f) {
@@ -47,6 +49,8 @@ func cmdInvite(ctx context.Context, pos []string, p *prompt.Prompter, out, stder
 	}
 	c, name, err := n.Invite(ctx, func(code string) {
 		fmt.Fprintf(out, "On the other computer run\n  keelbox join %s\nWorks once, for 15 minutes. Waiting...\n", code)
+	}, func(name string, left int) {
+		fmt.Fprintf(out, "Wrong code from %s. %s left.\n", name, plural(left, "try", "tries"))
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -59,8 +63,9 @@ func cmdInvite(ctx context.Context, pos []string, p *prompt.Prompter, out, stder
 	return offerBoxes(ctx, c, name, boxes, p, out, stderr)
 }
 
-func offerBoxes(ctx context.Context, c net.Conn, tailName string, boxes []string, p *prompt.Prompter, out, stderr io.Writer) int {
-	kind, data, err := readFrame(c, transferWait)
+func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []string, p *prompt.Prompter, out, stderr io.Writer) int {
+	c := transfer{Conn: conn}
+	kind, data, err := c.read(transferIO)
 	if err != nil || kind != msgRequestAccess {
 		fail(stderr, errTransfer)
 		return 1
@@ -71,19 +76,25 @@ func offerBoxes(ctx context.Context, c net.Conn, tailName string, boxes []string
 		return 1
 	}
 	fp := keyInfo(req.key).Fingerprint
-	fmt.Fprintf(out, "%s (%s, Tailscale: %s) wants admin and agent access to %s. SSH key %s\n", req.name, req.system, tailName, plural(len(boxes), "box", "boxes"), fp)
-	yes, err := p.Confirm("Add it?", false)
+	fmt.Fprintf(out, "Tailscale device %s\n", tailName)
+	if isRegistered(strings.ToLower(tailName)) {
+		fmt.Fprintln(out, "Stop. This is a registered box. Decline if you are adding a laptop.")
+	}
+	if !strings.EqualFold(req.name, tailName) {
+		fmt.Fprintf(out, "Warning! It calls itself %s (%s). Trust the Tailscale name above.\n", req.name, req.system)
+	}
+	fmt.Fprintf(out, "Admin and agent access to %s\nSSH key %s\n", strings.Join(boxes, ", "), fp)
+	fmt.Fprintln(out, "Decline unless this fingerprint matches the one on the other computer.")
+	yes, err := confirmTransfer(ctx, p, "Add this key?")
 	if err != nil {
 		fail(stderr, err)
 		return 1
 	}
 	if !yes {
-		_ = sendFrame(c, msgDeclined, nil)
+		_ = c.send(msgDeclined, nil)
 		fmt.Fprintln(out, nothingChanged)
 		return exitDeclined
 	}
-	// Record a grant before the first write that might make it effective.
-	// Even losing the remote command's reply must leave a revocation command.
 	pending := map[string]bool{} // value says whether this add may have changed the box
 	defer func() {
 		for _, box := range boxes {
@@ -94,40 +105,49 @@ func offerBoxes(ctx context.Context, c net.Conn, tailName string, boxes []string
 	}()
 	code := 0
 	sent := map[string]bool{}
+	c.until = time.Now().Add(transferWait)
+	batch, cancel := context.WithDeadline(ctx, c.until)
+	defer cancel()
 	for _, box := range boxes {
 		// Check that the joiner is still here after the prompt and between
 		// boxes. A lost connection during a write still needs the warning.
-		if sendFrame(c, msgProbe, nil) != nil {
+		if c.send(msgProbe, nil) != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
-		if k, _, err := readFrame(c, transferIO); err != nil || k != msgPresent || ctx.Err() != nil {
+		if k, _, err := c.read(transferIO); err != nil || k != msgPresent || batch.Err() != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
-		data, err := grantBox(ctx, box, req.key, p, stderr, pending)
+		data, err := grantBox(batch, box, req.key, p, stderr, pending)
+		if stoppedAtQuestion.Load() {
+			stopSaid.Store(len(pending) != 0)
+			return exitInterrupted
+		}
 		if err != nil {
 			fmt.Fprintf(out, "  %-10s %v\n", box, err)
 			code = 1
 			continue
 		}
-		status := "key already present"
+		kind, status := msgBoxUnchanged, "key already present"
 		if pending[box] {
-			status = "added"
+			kind, status = msgBoxData, "added"
 		}
 		fmt.Fprintf(out, "  %-10s %s\n", box, status)
-		if sendFrame(c, msgBoxData, data) != nil {
+		if c.send(kind, data) != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
 		sent[box] = true
 	}
-	if sendFrame(c, msgFinished, nil) != nil {
+	if c.send(msgFinished, nil) != nil {
 		fail(stderr, errTransfer)
 		return 1
 	}
+	// Allow one review and one batch of imports, including the receipts.
+	c.until = time.Now().Add(reviewWait + transferWait + transferIO)
 	for {
-		kind, b, err := readFrame(c, transferWait)
+		kind, b, err := c.read(time.Until(c.until))
 		if err != nil {
 			fail(stderr, err)
 			return 1
@@ -136,16 +156,16 @@ func offerBoxes(ctx context.Context, c net.Conn, tailName string, boxes []string
 			break
 		}
 		box := string(b)
-		if kind != msgImported && kind != msgExisting || !sent[box] {
+		if kind != msgImported && kind != msgExisting && kind != msgMatched || !sent[box] {
 			fail(stderr, errTransfer)
 			return 1
 		}
 		delete(sent, box)
-		// A retry after a lost receipt may have nothing to do on either
-		// end. An existing registration alone never confirms a new grant.
-		if kind == msgImported || !pending[box] {
-			delete(pending, box)
+		if kind == msgExisting {
+			fmt.Fprintf(stderr, "%s already registered there. Could not match the SSH host keys.\n", box)
+			continue
 		}
+		delete(pending, box)
 	}
 	if len(pending) > 0 {
 		return 1
@@ -158,38 +178,54 @@ func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr i
 	if _, parked := loadParkMark(box); parked {
 		return nil, fmt.Errorf("parked. Run keelbox resume %s, then keelbox invite %s", box, box)
 	}
-	if _, ready := exportState(box); !ready {
-		return nil, fmt.Errorf("finish setup with keelbox up %s, then keelbox invite %s", box, box)
+	// Exercise the full export, including validation of the filtered file,
+	// before an add can give the other computer admin access.
+	cfg, _, err := exportGrant(ctx, box, "")
+	if err != nil {
+		return nil, err
+	}
+	q := keyRequest{Box: box, Add: key}
+	result, code := applyKeyRequest(ctx, cfg, options{configFile: boxConfigPath(box)}, q, p, stderr, func() {
+		pending[box] = true
+	})
+	if code != 0 {
+		if _, possible := pending[box]; !possible {
+			return nil, fmt.Errorf("not reached. Nothing changed there. Check with keelbox status %s", box)
+		}
+		return nil, fmt.Errorf("add failed. Check with keelbox keys %s", box)
+	}
+	pending[box] = result.Changed
+	// Read back the edited config, including any grants recovered from the box.
+	_, data, err := exportGrant(ctx, box, key)
+	return data, err
+}
+
+func exportGrant(ctx context.Context, box, key string) (*config.Config, []byte, error) {
+	st, ready := exportState(box)
+	if !ready {
+		return nil, nil, fmt.Errorf("finish setup with keelbox up %s, then keelbox invite %s", box, box)
 	}
 	path := boxConfigPath(box)
 	cfg, err := loadConfig(path)
 	if err != nil || cfg.Box != box {
-		return nil, errors.New("check the registered name and config with keelbox ls")
-	}
-	q := keyRequest{Box: box, Add: key}
-	pending[box] = true
-	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, stderr)
-	if code != 0 {
-		return nil, fmt.Errorf("add failed. Check with keelbox keys %s", box)
-	}
-	pending[box] = result.Changed
-	// keys has edited the source config. Export that copy, including any
-	// other grants recovered from the box, using the same filter as export.
-	cfg, err = loadConfig(path)
-	st, ready := exportState(box)
-	if err != nil || cfg.Box != box || !ready {
-		return nil, fmt.Errorf("config changed. Check with keelbox keys %s", box)
+		return nil, nil, errors.New("check the registered name and config with keelbox ls")
 	}
 	b, err := exportBox(ctx, cfg, st)
 	if err != nil {
-		return nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
+		return nil, nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
 	}
-	if b == nil || !hasSSHKey(b.Config.Users.Admin.SSHAuthorizedKeys, key) || !hasSSHKey(b.Config.Users.Agent.SSHAuthorizedKeys, key) {
-		return nil, fmt.Errorf("check the address and keys with keelbox doctor %s", box)
+	if b == nil {
+		if isCloud(cfg.Target.Provider) {
+			return nil, nil, fmt.Errorf("no address. Set target.ssh.host in %s, then run keelbox invite %s", tildePath(path), box)
+		}
+		return nil, nil, fmt.Errorf("needs a tailnet address. Run keelbox login %s tailscale", box)
+	}
+	if key != "" && (!hasSSHKey(b.Config.Users.Admin.SSHAuthorizedKeys, key) || !hasSSHKey(b.Config.Users.Agent.SSHAuthorizedKeys, key)) {
+		return nil, nil, fmt.Errorf("check the address and keys with keelbox doctor %s", box)
 	}
 	data, err := b.marshal()
 	if err != nil {
-		return nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
+		return nil, nil, fmt.Errorf("%w. Check with keelbox doctor %s", err, box)
 	}
-	return data, nil
+	return cfg, data, nil
 }

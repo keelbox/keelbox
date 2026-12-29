@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -24,12 +25,13 @@ import (
 type frames struct {
 	net.Conn
 	in, out bytes.Buffer
+	reads   []time.Time
 }
 
-func (f *frames) Read(b []byte) (int, error)     { return f.in.Read(b) }
-func (f *frames) Write(b []byte) (int, error)    { return f.out.Write(b) }
-func (*frames) SetReadDeadline(time.Time) error  { return nil }
-func (*frames) SetWriteDeadline(time.Time) error { return nil }
+func (f *frames) Read(b []byte) (int, error)        { return f.in.Read(b) }
+func (f *frames) Write(b []byte) (int, error)       { return f.out.Write(b) }
+func (f *frames) SetReadDeadline(d time.Time) error { f.reads = append(f.reads, d); return nil }
+func (*frames) SetWriteDeadline(time.Time) error    { return nil }
 func (f *frames) queue(k byte, data []byte) {
 	b := binary.BigEndian.AppendUint32([]byte{k}, uint32(len(data)))
 	f.in.Write(append(b, data...))
@@ -63,7 +65,7 @@ func TestInviteJoin(t *testing.T) {
 		return code, out.String(), f.out.Bytes()
 	}
 	code, out, _ := invite("\n", []string{"acme"}, 0)
-	if code != exitDeclined || len(x.UserWrites) != 0 || !strings.Contains(out, "maya-air (darwin, Tailscale: maya-tail)") || !strings.Contains(out, keyInfo(laptopB).Fingerprint) {
+	if code != exitDeclined || len(x.UserWrites) != 0 || !strings.HasPrefix(out, "Tailscale device maya-tail\nWarning! It calls itself maya-air (darwin). Trust the Tailscale name") || !strings.Contains(out, keyInfo(laptopB).Fingerprint) {
 		t.Fatal(code, out)
 	}
 	code, out, _ = invite("yes\n", []string{"acme"}, 0)
@@ -75,7 +77,7 @@ func TestInviteJoin(t *testing.T) {
 	x.check(keysOnBox{keys, keys})
 	writes := len(x.UserWrites)
 	code, out, files := invite("y\n", []string{"lab", "missing", "acme"}, msgImported)
-	if code == 0 || !strings.Contains(out, "keelbox resume lab, then keelbox invite lab") || !strings.Contains(out, "key already present") || strings.Contains(out, remove) || strings.Count(out, "Add it?") != 1 || len(x.UserWrites) != writes {
+	if code == 0 || !strings.Contains(out, "keelbox resume lab, then keelbox invite lab") || !strings.Contains(out, "key already present") || strings.Contains(out, remove) || strings.Count(out, "Add this key?") != 1 || len(x.UserWrites) != writes {
 		t.Fatal("retry", code, out)
 	}
 	if bytes.Contains(files, []byte(first)) {
@@ -101,7 +103,7 @@ func TestInviteJoin(t *testing.T) {
 	ack := &frames{}
 	ack.in.Write(join.out.Bytes())
 	for _, kind := range []byte{msgPresent, msgPresent, msgPresent, msgImported, msgFinished} {
-		got, b, err := readFrame(ack, transferIO)
+		got, b, err := (transfer{Conn: ack}).read(transferIO)
 		if err != nil || got != kind || got == msgImported && string(b) != "acme" {
 			t.Fatal(got, string(b), err)
 		}
@@ -110,10 +112,12 @@ func TestInviteJoin(t *testing.T) {
 	// skip from a refused or interrupted import.
 	retry := &frames{}
 	retry.in.Write(files)
-	if code := receiveBoxes(t.Context(), retry, laptopB, false, noPrompt(), io.Discard, io.Discard); code != 0 || !bytes.Contains(retry.out.Bytes(), append([]byte{msgExisting, 0, 0, 0, 4}, []byte("acme")...)) {
+	output.Reset()
+	if code := receiveBoxes(t.Context(), retry, laptopB, false, noPrompt(), &output, &output); code != 0 ||
+		!strings.Contains(output.String(), "already here, key already present") || !bytes.Contains(retry.out.Bytes(), append([]byte{msgMatched, 0, 0, 0, 4}, []byte("acme")...)) {
 		t.Fatal("repeat missed prior registration")
 	}
-	code, out, _ = invite("y\n", []string{"acme"}, msgExisting)
+	code, out, _ = invite("y\n", []string{"acme"}, msgMatched)
 	if code != 0 || !strings.HasSuffix(out, "Done.\n") {
 		t.Fatal(code, out)
 	}
@@ -122,6 +126,8 @@ func TestInviteJoin(t *testing.T) {
 func TestJoinChecksEachBox(t *testing.T) {
 	c := exportFixture(t, "ssh", false)
 	c.Users.Agent.Sudo = new(true)
+	c.Users.Admin.SSHAuthorizedKeys = []string{laptopB}
+	c.Target.SSH.User = "operator"
 	c.Access.Tailscale.Enabled = new(false)
 	c.Access.Tailscale.AuthKeyFile = ""
 	c.Host.Firewall.Enabled = new(false)
@@ -156,7 +162,7 @@ func TestJoinChecksEachBox(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	code, out := runBatch(batch(t, "acme", "lab"), false, "n\n")
-	if code != exitDeclined || len(registeredBoxes()) != 0 || strings.Count(out, "Trust these") != 1 {
+	if code != exitDeclined || len(registeredBoxes()) != 0 || strings.Count(out, "Trust these") != 1 || !strings.Contains(out, "15 minutes to review") {
 		t.Fatal(code, out)
 	}
 	writeBoxFileTest(t, boxConfigPath("old"), "keep me")
@@ -188,6 +194,12 @@ func TestJoinChecksEachBox(t *testing.T) {
 	if code != 0 || strings.Contains(out, "Trust these") || len(registeredBoxes()) != 2 {
 		t.Fatal(code, out)
 	}
+	for _, want := range []string{"SSH user operator, agent permissions full", "Admin login admin " + keyLabel(laptopB),
+		"Admin login admin (this computer) " + keyLabel(laptopA), "Agent login agent (this computer) " + keyLabel(laptopA)} {
+		if strings.Count(out, want) != 2 {
+			t.Errorf("--yes missing %q in %s", want, out)
+		}
+	}
 }
 
 func TestJoinNoTailnetOrBadCode(t *testing.T) {
@@ -196,8 +208,15 @@ func TestJoinNoTailnetOrBadCode(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\nprintf %s \"$FAKE_STATUS\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_STATUS", `{"BackendState":"Stopped"}`)
+	if code, _, msg := run("invite"); code != 2 || !strings.Contains(msg, "keelbox up") || !strings.Contains(msg, "keelbox join") {
+		t.Fatal(code, msg)
+	}
+	writeBoxFileTest(t, boxConfigPath("acme"), "")
+	if code, out, msg := run("invite", "acme", "missing"); code != 2 || out != "" || !strings.Contains(msg, "keelbox ls") {
+		t.Fatal(code, out, msg)
+	}
 	for _, args := range [][]string{{"invite", "acme"}, {"join", "K7Q-2M9", "--yes"}} {
 		code, out, msg := run(args...)
 		if code == 0 || strings.Contains(out+msg, "K7Q") {
@@ -218,12 +237,13 @@ func TestJoinNoTailnetOrBadCode(t *testing.T) {
 			t.Fatal(code, out, msg)
 		}
 	}
+	writeBoxFileTest(t, home+"/.ssh/id_ed25519.pub", laptopB)
 	var b bytes.Buffer
 	if code := cmdJoin(t.Context(), options{}, nil, prompt.New(strings.NewReader("k7q2m9\n"), &b, true), &b, &b); code != 1 || strings.Contains(b.String(), "k7q") || !strings.Contains(b.String(), "input hidden") {
 		t.Fatal(code, b.String())
 	}
-	if files, _ := os.ReadDir(home); len(files) != 0 {
-		t.Fatal(files)
+	if fp, miss, decline := strings.Index(b.String(), keyInfo(laptopB).Fingerprint), strings.Index(b.String(), "no invitation matched"), strings.Index(b.String(), "decline it"); fp < 0 || miss < fp || decline < miss {
+		t.Fatal(b.String())
 	}
 }
 
@@ -238,7 +258,7 @@ func TestTransferRejectsMalformed(t *testing.T) {
 	for _, kind := range []byte{msgRequestAccess, msgBoxData, msgPresent, msgImported, 255} {
 		f := &frames{}
 		f.in.Write(binary.BigEndian.AppendUint32([]byte{kind}, uint32(frameLimit(kind)+1)))
-		if _, _, err := readFrame(f, transferIO); err == nil {
+		if _, _, err := (transfer{Conn: f}).read(transferIO); err == nil {
 			t.Fatal("oversize accepted")
 		}
 	}
@@ -256,11 +276,11 @@ func TestTransferCancellationAndDeadline(t *testing.T) {
 		defer other.Close()
 		defer closeOnStop(ctx, c)()
 		start := time.Now()
-		if _, _, err := readFrame(c, transferIO); err == nil || time.Since(start) != transferIO {
+		if _, _, err := (transfer{Conn: c}).read(transferIO); err == nil || time.Since(start) != transferIO {
 			t.Fatal("read not bounded")
 		}
 		cancel()
-		if _, _, err := readFrame(c, transferWait); err == nil || time.Since(start) != transferIO {
+		if _, _, err := (transfer{Conn: c}).read(transferWait); err == nil || time.Since(start) != transferIO {
 			t.Fatal("cancellation did not close connection")
 		}
 	})
@@ -273,7 +293,7 @@ func FuzzTransfer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		c := &frames{}
 		c.in.Write(b)
-		k, data, err := readFrame(c, transferIO)
+		k, data, err := (transfer{Conn: c}).read(transferIO)
 		if err != nil {
 			return
 		}
@@ -283,8 +303,335 @@ func FuzzTransfer(f *testing.F) {
 		if k == msgRequestAccess {
 			_, _ = parseAccess(data)
 		}
-		if k == msgBoxData {
+		if k == msgBoxData || k == msgBoxUnchanged {
 			_, _, _ = readImport(bytes.NewReader(data))
+		}
+	})
+}
+
+func TestInviteScreen(t *testing.T) {
+	isolate(t)
+	writeBoxFileTest(t, boxConfigPath("worker"), "")
+	f := &frames{}
+	f.queue(msgRequestAccess, []byte("worker\nlinux\n"+laptopB))
+	var out bytes.Buffer
+	p := prompt.New(strings.NewReader("\n"), &out, true)
+	code := offerBoxes(t.Context(), f, "worker", []string{"acme", "lab"}, p, &out, &out)
+	if code != exitDeclined || strings.Count(out.String(), "worker") != 1 || !strings.Contains(out.String(), "Stop. This is a registered box") ||
+		!strings.Contains(out.String(), "access to acme, lab") || !strings.Contains(out.String(), "fingerprint matches") {
+		t.Fatal(code, out.String())
+	}
+}
+
+func TestInviteBeforeGrant(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	for _, tc := range []struct{ name, via, want string }{
+		{"vm", "vm", "needs a tailnet address"},
+		{"local", "local", "needs a tailnet address"},
+		{"cloud", "hetzner", "no address"},
+		{"pins", "ssh", "no pinned SSH host keys"},
+		{"record", "local", "invalid tailnet record"},
+		{"setup", "local", "finish setup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := exportFixture(t, tc.via, false)
+			x := newKeyBox(t, laptopA)
+			x.stubKeySudo(t)
+			switch tc.name {
+			case "vm", "local", "cloud":
+				forgetRecord(cfg)
+				if err := os.Remove(upStatePath("acme")); err != nil {
+					t.Fatal(err)
+				}
+			case "pins":
+				writeBoxFileTest(t, cfg.Target.SSH.KnownHosts, "")
+			case "record":
+				if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetName: "bad name", TailnetPort: 22}); err != nil {
+					t.Fatal(err)
+				}
+			case "setup":
+				if err := saveUpState("acme", upState{Via: tc.via, Stage: stageApplied}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := map[string]bool{}
+			data, err := grantBox(t.Context(), "acme", laptopB, noPrompt(), io.Discard, pending)
+			if data != nil || err == nil || !strings.Contains(err.Error(), tc.want) || len(x.UserWrites) != 0 || len(pending) != 0 {
+				t.Fatal(err, pending, x.UserWrites)
+			}
+		})
+	}
+}
+
+func TestInviteAndJoinRequireBothLogins(t *testing.T) {
+	for _, missing := range []string{"admin", "agent"} {
+		t.Run(missing, func(t *testing.T) {
+			cfg := exportFixture(t, "ssh", false)
+			if missing == "agent" {
+				cfg.Users.Admin.SSHAuthorizedKeys = []string{laptopB}
+				cfg.Users.Agent.SSHAuthorizedKeys = nil
+			}
+			raw, err := cfg.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeBoxFileTest(t, boxConfigPath(cfg.Box), string(raw))
+			_, file, err := exportGrant(t.Context(), cfg.Box, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, data, err := exportGrant(t.Context(), cfg.Box, laptopB); err == nil || data != nil {
+				t.Error("exported without the new key for", missing)
+			}
+			t.Setenv("HOME", t.TempDir())
+			f := &frames{}
+			f.queue(msgProbe, nil)
+			f.queue(msgBoxData, file)
+			f.queue(msgFinished, nil)
+			var out bytes.Buffer
+			if code := receiveBoxes(t.Context(), f, laptopB, true, noPrompt(), &out, &out); code == 0 || isRegistered(cfg.Box) || !strings.Contains(out.String(), "invalid or repeated") {
+				t.Error("imported without this computer's key for", missing, out.String())
+			}
+		})
+	}
+}
+
+func TestInvitePendingBeforeWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	exportFixture(t, "local", false)
+	pending := map[string]bool{}
+	old := sudoRun
+	t.Cleanup(func() { sudoRun = old })
+	sudoRun = func(_ []string, _, _ io.Writer) int {
+		if !pending["acme"] {
+			t.Error("no grant recorded when the request arrived")
+		}
+		return 1 // reply lost
+	}
+	_, err := grantBox(t.Context(), "acme", laptopB, prompt.New(nil, io.Discard, true), io.Discard, pending)
+	if err == nil || !pending["acme"] {
+		t.Fatal(err, pending)
+	}
+}
+
+func TestInviteSSHFailure(t *testing.T) {
+	cfg := exportFixture(t, "ssh", false)
+	forgetRecord(cfg)
+	portAnswers(t, nil)
+	stub := stubSSH(t)
+	stub.write("scp", "#!/bin/sh\nexit 0\n", 0755)
+	stub.write("session", `#!/bin/sh
+case "$1" in
+  "uname -m") echo x86_64 ;;
+  "mktemp -d") echo /tmp/stage ;;
+  *__keys*) exit 255 ;;
+  *) exit 97 ;;
+esac
+`, 0755)
+	for _, sent := range []bool{true, false} {
+		if !sent {
+			stub.fails("admin", 255, timedOut)
+		}
+		f := &frames{}
+		f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+		f.queue(msgPresent, nil)
+		f.queue(msgFinished, nil)
+		var out bytes.Buffer
+		code := offerBoxes(t.Context(), f, "maya", []string{"acme"}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
+		if code != 1 || strings.Contains(out.String(), "not reached. Nothing changed there") == sent ||
+			strings.Count(out.String(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) != map[bool]int{true: 1}[sent] {
+			t.Fatal(sent, code, out.String())
+		}
+	}
+}
+
+func TestInviteReceipts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	for _, tc := range []struct {
+		name    string
+		receipt byte
+		want    string
+	}{
+		{"different", msgExisting, "Could not match the SSH host keys"},
+		{"same", msgMatched, "Done."},
+		{"unsent", msgImported, errTransfer.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exportFixture(t, "local", false)
+			x := newKeyBox(t, laptopA)
+			x.stubKeySudo(t)
+			f := &frames{}
+			f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+			f.queue(msgPresent, nil)
+			if tc.name == "unsent" {
+				f.queue(msgImported, []byte("other"))
+			}
+			f.queue(tc.receipt, []byte("acme"))
+			f.queue(msgFinished, nil)
+			var out bytes.Buffer
+			code := offerBoxes(t.Context(), f, "maya", []string{"acme"}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
+			if tc.name == "same" {
+				// The matched receipt must not restart the wait for the final frame.
+				if len(f.reads) != 4 || time.Until(f.reads[2]) < reviewWait || !f.reads[2].Equal(f.reads[3]) {
+					t.Fatal(f.reads)
+				}
+			}
+			if (code == 0) != (tc.name == "same") || !strings.Contains(out.String(), tc.want) ||
+				strings.Contains(out.String(), "keelbox keys remove acme") == (tc.name == "same") {
+				t.Fatal(code, out.String())
+			}
+		})
+	}
+}
+
+func TestJoinExistingPins(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		cfg := exportFixture(t, "ssh", false)
+		_, file, err := exportGrant(t.Context(), cfg.Box, laptopA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Local registration with a different address, and no local login
+		// entry for this computer, as on a third laptop.
+		local := exportFixture(t, "vm", false)
+		writeBoxFileTest(t, config.ExpandHome("~/original.pub"), laptopB)
+		if !same {
+			writeBoxFileTest(t, local.Target.SSH.KnownHosts, "100.64.0.9 "+keyBlob(laptopB)+"\n")
+		}
+		before, _ := os.ReadFile(boxConfigPath(cfg.Box))
+		f := &frames{}
+		f.queue(msgProbe, nil)
+		f.queue(msgBoxData, file)
+		f.queue(msgFinished, nil)
+		var out bytes.Buffer
+		code := receiveBoxes(t.Context(), f, laptopA, false, noPrompt(), &out, &out)
+		after, _ := os.ReadFile(boxConfigPath(cfg.Box))
+		if (code == 0) != same || !bytes.Equal(before, after) || strings.Contains(out.String(), "already here, key added") != same ||
+			strings.Contains(out.String(), "Could not match the SSH host keys") == same {
+			t.Fatal(same, code, out.String())
+		}
+		ack := &frames{}
+		ack.in.Write(f.out.Bytes())
+		for _, k := range []byte{msgPresent, map[bool]byte{true: msgMatched, false: msgExisting}[same], msgFinished} {
+			if got, _, err := (transfer{Conn: ack}).read(transferIO); err != nil || got != k {
+				t.Fatal(got, k, err)
+			}
+		}
+	}
+}
+
+func TestJoinBounds(t *testing.T) {
+	cfg := exportFixture(t, "ssh", false)
+	_, file, err := exportGrant(t.Context(), cfg.Box, laptopA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	for _, probes := range []int{0, 129} {
+		f := &frames{}
+		for range probes {
+			f.queue(msgProbe, nil)
+		}
+		f.queue(msgBoxData, file)
+		f.queue(msgFinished, nil)
+		var out bytes.Buffer
+		if code := receiveBoxes(t.Context(), f, laptopA, true, noPrompt(), &out, &out); code == 0 || isRegistered(cfg.Box) ||
+			!strings.Contains(out.String(), errTransfer.Error()) || f.out.Len() != min(probes, 128)*5 {
+			t.Fatal(probes, code, out.String(), f.out.Len())
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	for i := range 129 {
+		writeBoxFileTest(t, boxConfigPath(fmt.Sprintf("box%d", i)), "")
+	}
+	if code, _, msg := run("invite"); code != 2 || !strings.Contains(msg, "up to 128 boxes") {
+		t.Fatal(code, msg)
+	}
+}
+
+func TestInviteStopAfterGrant(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	cfg := exportFixture(t, "local", false)
+	cfg.Box = "lab"
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeBoxFileTest(t, boxConfigPath("lab"), string(data))
+	if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
+		t.Fatal(err)
+	}
+	x := newKeyBox(t, laptopA)
+	x.stubKeySudo(t)
+	t.Cleanup(func() { stoppedAtQuestion.Store(false); stopSaid.Store(false) })
+	var out bytes.Buffer
+	runKeys := sudoRun
+	sudoRun = func(args []string, result, stderr io.Writer) int {
+		if len(x.UserWrites) == 0 {
+			return runKeys(args, result, stderr)
+		}
+		// Model Ctrl-C at a later host-key question.
+		stoppedAtQuestion.Store(true)
+		return 1
+	}
+	f := &frames{}
+	f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+	f.queue(msgPresent, nil)
+	f.queue(msgPresent, nil)
+	code := offerBoxes(t.Context(), f, "maya", []string{"acme", "lab"}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
+	if code = stoppedExit("invite", code, &out); code != exitInterrupted || !strings.Contains(out.String(), "keelbox keys remove acme ") || strings.Contains(strings.ToLower(out.String()), "nothing changed") {
+		t.Fatal(code, out.String())
+	}
+}
+
+func TestTransferReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, delay := range []time.Duration{6 * time.Minute, 16 * time.Minute} {
+			r, w := io.Pipe()
+			timer := time.AfterFunc(delay, func() { _, _ = io.WriteString(w, "yes\n"); _ = w.Close() })
+			start := time.Now()
+			yes, err := confirmTransfer(t.Context(), prompt.New(r, io.Discard, true), "Accept?")
+			timer.Stop()
+			_ = r.Close()
+			if yes != (delay < 15*time.Minute) || (err == nil) != yes || time.Since(start) != min(delay, 15*time.Minute) || stoppedAtQuestion.Load() {
+				t.Fatal(delay, yes, err, time.Since(start))
+			}
+		}
+	})
+}
+
+func TestJoinBatchDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer server.Close()
+		defer client.Close()
+		start := time.Now()
+		go func() {
+			c := transfer{Conn: server}
+			for i := range 2 {
+				if i > 0 {
+					time.Sleep(3 * time.Minute)
+				}
+				if err := c.send(msgProbe, nil); err != nil {
+					t.Error(err)
+					return
+				}
+				if k, _, err := c.read(transferIO); err != nil || k != msgPresent {
+					t.Error(k, err)
+					return
+				}
+			}
+		}()
+		if code := receiveBoxes(t.Context(), client, laptopA, true, noPrompt(), io.Discard, io.Discard); code != 1 || time.Since(start) != transferWait+transferIO {
+			t.Fatal(code, time.Since(start))
 		}
 	})
 }

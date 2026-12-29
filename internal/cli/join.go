@@ -8,9 +8,11 @@ import (
 	"net"
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/pairing"
 	"github.com/keelbox/keelbox/internal/prompt"
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 func cmdJoin(ctx context.Context, o options, pos []string, p *prompt.Prompter, out, stderr io.Writer) int {
@@ -42,15 +44,6 @@ func cmdJoin(ctx context.Context, o options, pos []string, p *prompt.Prompter, o
 		failf(stderr, "enter the six characters from the other computer. Run keelbox join")
 		return 2
 	}
-	c, err := n.Join(ctx, code)
-	if err != nil {
-		if ctx.Err() != nil {
-			return exitInterrupted
-		}
-		failf(stderr, "%v. Run keelbox invite on the first computer, then keelbox join", err)
-		return 1
-	}
-	defer closeOnStop(ctx, c)()
 	key := myKey("")
 	if key == "" {
 		if !p.Interactive() {
@@ -70,11 +63,21 @@ func cmdJoin(ctx context.Context, o options, pos []string, p *prompt.Prompter, o
 		failf(stderr, "check this computer's public key with keelbox keys --mine")
 		return 1
 	}
-	if err := sendFrame(c, msgRequestAccess, req); err != nil {
+	fmt.Fprintf(out, "This computer's SSH key %s\n", keyInfo(key).Fingerprint)
+	c, err := n.Join(ctx, code)
+	if err != nil {
+		if ctx.Err() != nil {
+			return exitInterrupted
+		}
+		failf(stderr, "%v. If the first computer now asks to add a key, decline it. Run keelbox invite on the first computer, then keelbox join", err)
+		return 1
+	}
+	defer closeOnStop(ctx, c)()
+	if err := (transfer{Conn: c}).send(msgRequestAccess, req); err != nil {
 		fail(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(out, "SSH key %s. Waiting for approval on the first computer...\n", keyInfo(key).Fingerprint)
+	fmt.Fprintln(out, "Waiting for approval on the first computer...")
 	return receiveBoxes(ctx, c, key, o.yes, p, out, stderr)
 }
 
@@ -83,14 +86,32 @@ type offeredBox struct {
 	data []byte
 }
 
-func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prompt.Prompter, out, stderr io.Writer) int {
+// Read the pins of the registered box under its own addresses. An empty
+// known_hosts entry for an incoming address is not evidence of a match.
+func (b *boxFile) matchesRegistration(ctx context.Context) bool {
+	cfg, err := loadConfig(boxConfigPath(b.Box))
+	st, ready := exportState(b.Box)
+	if err != nil || cfg.Box != b.Box || !ready {
+		return false
+	}
+	local, err := exportBox(ctx, cfg, st)
+	return err == nil && local != nil && provider.SamePins(local.pins(), b.pins())
+}
+
+func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *prompt.Prompter, out, stderr io.Writer) int {
 	var offers []offeredBox
-	var seen, existing []string
+	var seen []string
+	type receipt struct {
+		box  string
+		kind byte
+	}
+	var existing []receipt
+	c := transfer{Conn: conn, until: time.Now().Add(reviewWait + transferIO)}
 	code := 0
 	checks := 0
 	files := 0
 	for {
-		k, b, err := readFrame(c, transferWait)
+		k, b, err := c.read(time.Until(c.until))
 		if err != nil {
 			fail(stderr, err)
 			return 1
@@ -103,13 +124,16 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 			fmt.Fprintln(out, "The invitation was declined. Run keelbox invite again on the first computer.")
 			return exitDeclined
 		case msgProbe:
+			if checks == 0 {
+				c.until = time.Now().Add(transferWait + transferIO)
+			}
 			checks++
-			if checks > maxInviteBoxes || sendFrame(c, msgPresent, nil) != nil {
+			if checks > maxInviteBoxes || c.send(msgPresent, nil) != nil {
 				fail(stderr, errTransfer)
 				return 1
 			}
 			continue
-		case msgBoxData:
+		case msgBoxData, msgBoxUnchanged:
 			files++
 			if files > checks {
 				fail(stderr, errTransfer)
@@ -128,11 +152,23 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 		}
 		seen = append(seen, file.Box)
 		if isRegistered(file.Box) {
-			existing = append(existing, file.Box)
-			fmt.Fprintf(out, "%s already registered here. Left unchanged.\n", file.Box)
+			kind := msgExisting
+			if file.matchesRegistration(ctx) {
+				kind = msgMatched
+				status := "key added"
+				if k == msgBoxUnchanged {
+					status = "key already present"
+				}
+				fmt.Fprintf(out, "%s already here, %s. Kept local settings.\n", file.Box, status)
+			} else {
+				code = 1
+				fmt.Fprintf(stderr, "%s already registered here. Could not match the SSH host keys. Check with keelbox doctor %s\n", file.Box, file.Box)
+			}
+			existing = append(existing, receipt{file.Box, kind})
 			continue
 		}
 		file.showImport(out)
+		showLoginAccess(out, &file.Config, key)
 		if err := file.checkImport("keelbox join"); err != nil {
 			fail(stderr, err)
 			code = 1
@@ -141,8 +177,10 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 		fmt.Fprintf(out, "  After import, see the full config with cat %s\n", tildePath(boxConfigPath(file.Box)))
 		offers = append(offers, offeredBox{file, data})
 	}
-	for _, box := range existing {
-		if sendFrame(c, msgExisting, []byte(box)) != nil {
+	// Send existing registrations together before starting the review.
+	c.until = time.Now().Add(transferIO)
+	for _, r := range existing {
+		if c.send(r.kind, []byte(r.box)) != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
@@ -151,10 +189,12 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 		failf(stderr, "no boxes available. Check the first computer and run keelbox invite again")
 		code = 1
 	}
+	c.until = time.Now().Add(reviewWait + transferWait)
 	if len(offers) > 0 && !yes {
-		ok, err := p.Confirm("Trust these host keys and add the boxes?", false)
+		fmt.Fprintln(out, "You have 15 minutes to review these boxes.")
+		ok, err := confirmTransfer(ctx, p, "Trust these host keys and add the boxes?")
 		if !ok {
-			_ = sendFrame(c, msgFinished, nil)
+			_ = c.send(msgFinished, nil)
 			fmt.Fprintln(out, "Nothing imported. The SSH key may already have access.")
 			if stoppedAtQuestion.Load() {
 				stopSaid.Store(true)
@@ -167,10 +207,15 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 			return exitDeclined
 		}
 	}
+	c.until = c.deadline(transferWait)
 	var first string
 	for _, offer := range offers {
 		if ctx.Err() != nil {
 			return exitInterrupted
+		}
+		if !time.Now().Before(c.until) {
+			fail(stderr, errTransfer)
+			return 1
 		}
 		b := offer.file
 		if err := b.install("keelbox join", offer.data); err != nil {
@@ -183,12 +228,12 @@ func receiveBoxes(ctx context.Context, c net.Conn, key string, yes bool, p *prom
 			defer refreshExistingSSHConfig()
 		}
 		fmt.Fprintf(out, "Imported %s.\n", b.Box)
-		if sendFrame(c, msgImported, []byte(b.Box)) != nil {
+		if c.send(msgImported, []byte(b.Box)) != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
 	}
-	if sendFrame(c, msgFinished, nil) != nil {
+	if c.send(msgFinished, nil) != nil {
 		fail(stderr, errTransfer)
 		return 1
 	}

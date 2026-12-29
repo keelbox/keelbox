@@ -846,8 +846,10 @@ Removal matches the exact key type and encoded data for admin and agent only. Wi
 ```text
 keelbox invite [BOX...]: give another computer access to your boxes.
 Run on the first computer. Both computers need the same Tailscale account.
-Invite covers all registered boxes unless you name some. Check the other
-computer before granting admin and agent access. The code lasts 15 minutes.
+Invite covers all registered boxes unless you name some. Limit 128.
+The code works once for 15 minutes. Check the Tailscale device and
+compare SSH fingerprints before granting admin and agent access.
+Each box must export successfully before its key list changes.
 
 Examples:
   keelbox invite           all boxes
@@ -863,8 +865,10 @@ Examples:
 ```text
 keelbox join [CODE]: add boxes with a code from keelbox invite.
 Run on the new computer. Omit the code to enter it out of shell history.
-Check the addresses, host keys and access warnings before accepting.
-Boxes already registered here stay as they are.
+If no invitation matches, decline any key request on the first computer.
+You have 15 minutes to check addresses, host keys, SSH logins and
+permissions. Existing registrations stay unchanged. Their host keys
+must match to confirm access.
 
 Examples:
   keelbox join K7Q-2M9  use the code from the first computer

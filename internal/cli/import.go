@@ -36,7 +36,8 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	}
 	c := &b.Config
 	b.showImport(stdout)
-	showLoginAccess(stdout, c)
+	key := myKey("")
+	showLoginAccess(stdout, c, key)
 	fmt.Fprintf(stdout, "\nConfig to save in %s\n%s\n", tildePath(boxConfigPath(b.Box)), data)
 	if err := b.checkImport(again); err != nil {
 		fail(stderr, err)
@@ -68,7 +69,6 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	if b.Parked != nil {
 		fmt.Fprintf(stdout, "Bring it back with keelbox resume %s\n", b.Box)
 	}
-	key := myKey("")
 	switch {
 	case key == "":
 		fmt.Fprintln(stdout, "No public key here. Run ssh-keygen -t ed25519 then keelbox keys --mine")
@@ -140,10 +140,15 @@ func showAccessWarnings(out io.Writer, c *config.Config) {
 	}
 }
 
-func showLoginAccess(out io.Writer, c *config.Config) {
+func showLoginAccess(out io.Writer, c *config.Config, mine string) {
+	fmt.Fprintf(out, "  SSH user %s, agent permissions %s\n", c.Target.SSH.User, c.AgentPermissions())
 	show := func(role string, acct config.Account) {
 		for _, key := range acct.SSHAuthorizedKeys {
-			fmt.Fprintf(out, "  %s login %s %s\n", role, acct.Name, keyLabel(key))
+			mark := ""
+			if mine != "" && keyBlob(key) == keyBlob(mine) {
+				mark = " (this computer)"
+			}
+			fmt.Fprintf(out, "  %s login %s%s %s\n", role, acct.Name, mark, keyLabel(key))
 		}
 	}
 	show("Admin", c.Users.Admin)

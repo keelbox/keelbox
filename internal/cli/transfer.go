@@ -9,13 +9,16 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/prompt"
 )
 
 // Only authenticated connections enter this protocol. Limit both the
 // individual frames and the number of boxes held for one confirmation.
 const (
 	maxInviteBoxes = 128
-	transferWait   = 5 * time.Minute // user input or SSH work
+	reviewWait     = 15 * time.Minute
+	transferWait   = 5 * time.Minute // the whole batch
 	transferIO     = 30 * time.Second
 )
 
@@ -27,7 +30,9 @@ const (
 	msgBoxData
 	msgFinished
 	msgImported
-	msgExisting
+	msgExisting     // registered, but host keys could not be matched
+	msgMatched      // registered with the same host keys
+	msgBoxUnchanged // box file for a key that was already present
 )
 
 var errTransfer = errors.New("incomplete or invalid transfer. Run keelbox invite again, then keelbox join")
@@ -36,9 +41,9 @@ func frameLimit(kind byte) int {
 	switch kind {
 	case msgRequestAccess:
 		return maxKey + 128
-	case msgBoxData:
+	case msgBoxData, msgBoxUnchanged:
 		return maxBoxFile
-	case msgImported, msgExisting:
+	case msgImported, msgExisting, msgMatched:
 		return 63
 	case msgDeclined, msgProbe, msgPresent, msgFinished:
 		return 0
@@ -46,12 +51,26 @@ func frameLimit(kind byte) int {
 	return -1
 }
 
-func sendFrame(c net.Conn, kind byte, data []byte) error {
+// A short I/O timeout can shorten a phase, never extend it.
+type transfer struct {
+	net.Conn
+	until time.Time
+}
+
+func (c transfer) deadline(wait time.Duration) time.Time {
+	end := time.Now().Add(wait)
+	if !c.until.IsZero() && c.until.Before(end) {
+		return c.until
+	}
+	return end
+}
+
+func (c transfer) send(kind byte, data []byte) error {
 	size := len(data)
 	if size > maxBoxFile {
 		return errTransfer
 	}
-	if size > frameLimit(kind) || c.SetWriteDeadline(time.Now().Add(transferIO)) != nil {
+	if size > frameLimit(kind) || c.SetWriteDeadline(c.deadline(transferIO)) != nil {
 		return errTransfer
 	}
 	b := binary.BigEndian.AppendUint32([]byte{kind}, uint32(size))
@@ -61,8 +80,8 @@ func sendFrame(c net.Conn, kind byte, data []byte) error {
 	return nil
 }
 
-func readFrame(c net.Conn, wait time.Duration) (byte, []byte, error) {
-	if c.SetReadDeadline(time.Now().Add(wait)) != nil {
+func (c transfer) read(wait time.Duration) (byte, []byte, error) {
+	if c.SetReadDeadline(c.deadline(wait)) != nil {
 		return 0, nil, errTransfer
 	}
 	var h [5]byte
@@ -78,6 +97,20 @@ func readFrame(c net.Conn, wait time.Duration) (byte, []byte, error) {
 		return 0, nil, errTransfer
 	}
 	return h[0], b, nil
+}
+
+// Expiry must also end a question left open at the terminal. A timeout
+// is a transfer error, distinct from the user's Ctrl-C.
+func confirmTransfer(ctx context.Context, p *prompt.Prompter, question string) (bool, error) {
+	review, cancel := context.WithTimeout(ctx, reviewWait)
+	defer cancel()
+	q := *p
+	q.OnInterrupt(review.Done()).OnStop(func() { stoppedAtQuestion.Store(ctx.Err() != nil) })
+	yes, err := q.Confirm(question, false)
+	if errors.Is(review.Err(), context.DeadlineExceeded) {
+		return false, errors.New("the 15-minute review expired. Run keelbox invite again, then keelbox join")
+	}
+	return yes, err
 }
 
 type accessRequest struct{ name, system, key string }

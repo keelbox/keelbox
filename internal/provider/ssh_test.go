@@ -257,10 +257,19 @@ esac
 
 func TestRunKeysOwnStage(t *testing.T) {
 	s := stagedSSH(t, `echo "$*" >> "$STUB_DIR/uploads"`)
-	if err := s.RunKeys(t.Context(), `{"Box":"acme","Remove":"Sam's laptop"}`); err != nil {
-		t.Fatal(err)
-	}
 	dir := filepath.Dir(s.Binary)
+	called := false
+	if err := s.RunKeys(t.Context(), `{"Box":"acme","Remove":"Sam's laptop"}`, func() {
+		called = true
+		if _, err := os.Stat(filepath.Join(dir, "uploads")); err != nil {
+			t.Fatal("marked before upload")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "script")); !os.IsNotExist(err) {
+			t.Fatal("marked after request")
+		}
+	}); err != nil || !called {
+		t.Fatal(err, called)
+	}
 	uploads, err := os.ReadFile(filepath.Join(dir, "uploads"))
 	if err != nil || strings.Count(string(uploads), "\n") != 1 || !strings.Contains(string(uploads), s.Binary+" admin@192.0.2.1:/tmp/tmp.abc/keelbox") {
 		t.Fatalf("uploads: %v %s", err, uploads)

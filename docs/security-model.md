@@ -142,13 +142,15 @@ keelbox connects with `StrictHostKeyChecking=yes` against its own `known_hosts`.
 
 ### Invitations to another computer
 
-[`keelbox invite`](reference/cli.md#invite) listens on this computer's Tailscale IPv4 address, TCP 42763, while waiting. It checks the connection with `tailscale whois`. Both devices must belong to the same user and have no tags. One invitation covers up to 128 boxes. An agent on a box may meet that test. It can stall connections or end an invitation by spending all three guesses.
+[`keelbox invite`](reference/cli.md#invite) listens on this computer's Tailscale IPv4 address, TCP 42763. Join connects from its own Tailscale address. Both devices must belong to the same user and be untagged and unshared. Invite checks the source address and port with `tailscale whois`. An agent on a box may qualify. It can stall connections or spend all three guesses. Each failed attempt after a full first share costs a guess, even on disconnect.
 
-The six characters give 30 random bits. CPace checks the code against each TLS 1.3 connection before either computer sends names, SSH keys or settings. Relaying messages between two TLS connections fails confirmation. A false listener gets one guess per join run. The exchange gives it no offline password check. The generator calculation takes variable time, so timings may disclose information about the code. Unit tests check the protocol vectors, relay rejection and attempt limits.
+The six characters give 30 random bits. Before names, SSH keys or settings travel, CPace checks the code against the TLS 1.3 connection and both IPv4 addresses. Relaying between TLS connections or changing an endpoint address breaks confirmation. Each answering device gets one attempt per join run. The generator calculation takes variable time. The peer knows the TLS exporter, so any information leaked by timing could help it check guesses offline. We judge the measured variation small against network jitter for a short-lived code with limited guesses.
 
 Use the displayed command only on a computer you trust. Other local users may see the code in process arguments or shell history. The code expires after one use or 15 minutes. Run `keelbox join` without arguments for hidden input.
 
-Check the claimed name against the Tailscale name and compare the SSH fingerprint on both screens. A yes grants admin and agent access even if import fails or you decline it. Join checks files and pins as import does. Review the saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
+A code holder could connect first or pose as the inviter. Check the Tailscale device and box names. Compare the SSH fingerprint on both screens. Decline if join found no invitation. A yes grants admin and agent access even if import fails or you decline it. Review the login keys, permissions and saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
+
+Unit tests check socket addresses, whois refusals, TLS version and ticket settings, CPace and confirmation vectors, relay rejection, attempt limits and expiry. They check the 128-box limit, review timeout, export before key changes, both accounts' keys, receipt checks and warnings for unconfirmed grants. These tests use simulated devices.
 
 ### The image's default account
 

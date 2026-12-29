@@ -2,9 +2,11 @@
 // confirmation of draft-irtf-cfrg-cpace-21 for keelbox invitations only.
 //
 // The Elligator 2 map uses variable-time math/big, a deviation from §10.10.
-// A tailnet peer might infer information about the code-dependent generator
-// from timings. We accept this for a random, single-use, 15-minute code
-// with few attempts and a different TLS exporter on every connection.
+// The TLS peer knows the exporter and can predict each candidate's map.
+// A fresh exporter prevents averaging the same input, but any leaked bits
+// would give an offline test. We judge the measured code-dependent spread
+// (about 0.2 µs in 17 µs here) small against network jitter for one sample
+// per charged guess or answering device and a random 15-minute code.
 // Do not use this with lasting passwords or against local observers.
 package cpace
 
@@ -90,27 +92,27 @@ var errConfirmation = errors.New("invitation confirmation failed")
 // Initiate authenticates the inviter before releasing the joiner's tag.
 // sid is unique to the TLS connection. Wait for the inviter to acknowledge
 // verification before the caller sends anything about the computer.
-func Initiate(rw io.ReadWriter, code string, sid []byte) error {
-	return exchange(rw, code, sid, nil)
+func Initiate(rw io.ReadWriter, code string, sid, ci []byte) error {
+	return exchange(rw, code, sid, ci, nil)
 }
 
 // Respond charges a guess as soon as a full initiator share arrives, before
 // mapping the code or writing even part of the response.
-func Respond(rw io.ReadWriter, code string, sid []byte) (spent bool, err error) {
+func Respond(rw io.ReadWriter, code string, sid, ci []byte) (spent bool, err error) {
 	a := make([]byte, 32)
 	if _, err := io.ReadFull(rw, a); err != nil {
 		return false, err
 	}
-	return true, exchange(rw, code, sid, a)
+	return true, exchange(rw, code, sid, ci, a)
 }
 
-func exchange(rw io.ReadWriter, code string, sid, a []byte) error {
+func exchange(rw io.ReadWriter, code string, sid, ci, a []byte) error {
 	initiator := a == nil
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return err
 	}
-	our, err := multiply(key, calculateGenerator([]byte(code), []byte("keelbox-pair-v1"), sid))
+	our, err := multiply(key, calculateGenerator([]byte(code), ci, sid))
 	if err != nil {
 		return err
 	}
@@ -132,11 +134,7 @@ func exchange(rw io.ReadWriter, code string, sid, a []byte) error {
 	if err != nil {
 		return err
 	}
-	// The role identifiers are fixed associated data, implicit on the wire.
-	ma, mb := lv(a, []byte("join")), lv(b, []byte("invite"))
-	isk := intermediate(sid, k, ma, mb)
-	macKey := sha512.Sum512(append(append([]byte("CPaceMac"), sid...), isk[:]...))
-	ta, tb := tag(macKey[:], ma), tag(macKey[:], mb)
+	_, ta, tb := confirmations(sid, k, a, b)
 	var got [sha512.Size]byte
 	if !initiator {
 		if _, err := rw.Write(append(b, tb...)); err != nil {
@@ -158,4 +156,13 @@ func exchange(rw io.ReadWriter, code string, sid, a []byte) error {
 		return errConfirmation
 	}
 	return nil
+}
+
+// Explicit key confirmation from §10.4, initiator first.
+func confirmations(sid, k, a, b []byte) (key, ta, tb []byte) {
+	// The role identifiers are fixed associated data, implicit on the wire.
+	ma, mb := lv(a, []byte("join")), lv(b, []byte("invite"))
+	isk := intermediate(sid, k, ma, mb)
+	macKey := sha512.Sum512(append(append([]byte("CPaceMac"), sid...), isk[:]...))
+	return macKey[:], tag(macKey[:], ma), tag(macKey[:], mb)
 }

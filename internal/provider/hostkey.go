@@ -439,7 +439,7 @@ func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
 			return nil, err
 		}
 		if len(pinned) > 0 {
-			if !samePins(pinned, keys) {
+			if !SamePins(pinned, keys) {
 				return nil, &PinConflict{name, pinned, keys}
 			}
 			continue
@@ -451,7 +451,8 @@ func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
 	return add.Bytes(), nil
 }
 
-func samePins(a, b []HostKey) bool {
+// SamePins compares host keys independently of their order. b must be unique.
+func SamePins(a, b []HostKey) bool {
 	old := make(map[HostKey]bool)
 	for _, k := range a {
 		old[k] = true
