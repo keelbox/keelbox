@@ -347,7 +347,7 @@ func (b Block) Split(existing string) (before, body, after string, found bool) {
 		line, rest, _ := strings.Cut(existing[i:], "\n")
 		next := len(existing) - len(rest)
 		line = strings.TrimRight(line, " \t\r")
-		if line == begin {
+		if start < 0 && line == begin {
 			start, content = i, next
 		}
 		if start >= 0 && line == end {

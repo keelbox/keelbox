@@ -127,6 +127,10 @@ func TestKeysAgentOnlyChecksAdminAccess(t *testing.T) {
 	if _, err := x.run(q); err == nil || !strings.Contains(err.Error(), "already opens the admin") || len(x.UserWrites) != 0 {
 		t.Fatal(err)
 	}
+	file.Data = []byte(strings.Replace(laptopB, "AAAAC3Nz", "AAAAC3Nz\v", 1))
+	if _, err := x.run(q); err == nil || !strings.Contains(err.Error(), "embedded whitespace") || len(x.UserWrites) != 0 {
+		t.Fatal(err)
+	}
 }
 
 func TestKeysRefusals(t *testing.T) {
@@ -258,6 +262,65 @@ func TestKeysHostileFile(t *testing.T) {
 	if k, _, _ := lastKeys(x); hasSSHKey(k.Agent, laptopB) {
 		t.Fatal("trusted a planted key")
 	}
+	if !bytes.Contains(x.Files[path].Data, []byte("\n"+fake+"\n")) {
+		t.Fatal("lost the hand-added line inside the block")
+	}
+}
+
+func TestKeysCommentDisplay(t *testing.T) {
+	x := newKeyBox(t, laptopA)
+	path := x.client(t)
+	comment := "(this computer)" + strings.Repeat("x", 180)
+	file := x.Files["/home/agent/.ssh/authorized_keys"]
+	file.Data = append(file.Data, []byte(keyBlob(laptopB)+" "+comment+"\n")...)
+	want := "(not put there by keelbox)  " + comment[:160] + "...\n"
+	if code, out, errs := run("keys", path); code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("exit %d: %s%s", code, out, errs)
+	}
+}
+
+func TestKeysEmbeddedWhitespace(t *testing.T) {
+	for _, space := range []string{"\v", "\f", "\r"} {
+		x := newKeyBox(t, laptopA, laptopB)
+		path := x.client(t)
+		line := "restrict " + strings.Replace(laptopB, "AAAAC3Nz", "AAAAC3Nz"+space, 1) + "\r\n"
+		file := x.Files["/home/agent/.ssh/authorized_keys"]
+		file.Data = append(file.Data, []byte(line)...)
+		if code, out, errs := run("keys", path); code != 0 || !strings.Contains(errs, "could not parse 1 line") || strings.Contains(out, "(not put there by keelbox)") {
+			t.Errorf("list %q: %d %s%s", space, code, out, errs)
+		}
+		if code, out, errs := run("keys", "remove", path, "laptop-b"); code != 1 || strings.Contains(out, "Removed") || !strings.Contains(errs, "agent revocation incomplete") {
+			t.Errorf("remove %q: %d %s%s", space, code, out, errs)
+		}
+	}
+}
+
+func TestKeysBeforeWrite(t *testing.T) {
+	const admin = "/home/admin/.ssh/authorized_keys"
+	for _, tc := range []struct {
+		name string
+		q    keyRequest
+		want string
+	}{
+		{"wrong box", keyRequest{Box: "other", Add: laptopB}, "keelbox status other"},
+		{"too large", keyRequest{Box: "acme", Add: laptopB}, "would be too large"},
+		{"symlink", keyRequest{Box: "acme", Remove: "laptop-b"}, "symbolic link"},
+	} {
+		x := newKeyBox(t, laptopA, laptopB)
+		switch tc.name {
+		case "too large":
+			x.Files[admin].Data = bytes.Repeat([]byte("#"), maxAuthorizedKeys)
+		case "symlink":
+			x.Files[admin].Target = "/home/admin/keys"
+		}
+		_, err := runKeys(t.Context(), x, tc.q, x.lock, "")
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "may already open") ||
+			len(x.UserWrites) != 0 || x.Files[KeysRecord] != nil || x.Files[removedKeysPath] != nil {
+			t.Errorf("%s: %v, writes %v", tc.name, err, x.UserWrites)
+		} else if tc.name == "symlink" && (!strings.Contains(err.Error(), "sudo -u admin ") || !strings.Contains(err.Error(), "keelbox keys remove acme laptop-b")) {
+			t.Errorf("missing repair: %v", err)
+		}
+	}
 }
 
 // Simulate loss of power after each successful rename, including the
@@ -291,7 +354,8 @@ func TestKeysCutAfterEveryWrite(t *testing.T) {
 	for cut := 1; cut <= 4; cut++ {
 		t.Run(fmt.Sprint(cut), func(t *testing.T) {
 			x := &cutKeys{newKeyBox(t, laptopA), cut}
-			if _, err := runKeys(t.Context(), x, keyRequest{Box: "acme", Add: laptopB}, x.lock, ""); err == nil || x.left != 0 {
+			if _, err := runKeys(t.Context(), x, keyRequest{Box: "acme", Add: laptopB}, x.lock, ""); err == nil || x.left != 0 ||
+				!strings.Contains(err.Error(), "may already open the admin") || !strings.Contains(err.Error(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) {
 				t.Fatalf("cut %d: %v", cut, err)
 			}
 			for _, user := range []string{"admin", "agent"} {
@@ -345,6 +409,14 @@ func TestKeysRecoveryRespectsLaterRemoval(t *testing.T) {
 	data, _ := x.ReadFile(modules.ConfigPath)
 	cfg, err := config.Parse(data, "copy")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the record has B. Neither rollback nor another add may restore it.
+	var log bytes.Buffer
+	if _, ok := rollbackConfig(x, cfg, false, &log); ok || !strings.Contains(log.String(), "was removed from acme") || x.Files[RollbackConfig] != nil {
+		t.Fatal(log.String())
+	}
+	if _, err := x.run(keyRequest{Add: laptopA}); err == nil || !strings.Contains(err.Error(), "finish the interrupted removal first with keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) {
 		t.Fatal(err)
 	}
 	if keysGate(&engine.Env{X: x, Cfg: cfg}, false, io.Discard) {
@@ -432,6 +504,13 @@ func TestKeysCLI(t *testing.T) {
 	if code, out, errs := run("keys", "add", path, pub); code != 2 || !strings.Contains(errs, "--yes") || !strings.Contains(out, keyInfo(laptopA).Fingerprint) {
 		t.Fatalf("confirmation: %d %s%s", code, out, errs)
 	}
+	if code, _, errs := run("keys", "add", path, pub, "--agent-only"); code != 1 || !strings.Contains(errs, "this config already gives that key admin access") {
+		t.Fatalf("local admin key: %d %s", code, errs)
+	}
+	// Valid base64 and a recognised type, but not an OpenSSH key.
+	if _, err := publicLine("ssh-ed25519 AAAA"); !errors.Is(err, errPublicKey) {
+		t.Fatalf("ssh-keygen check: %v", err)
+	}
 	x.stubKeySudo(t)
 	var buf bytes.Buffer
 	c, _ := config.Parse(data, path)
@@ -498,8 +577,69 @@ func TestKeysIdentifyLiveConnections(t *testing.T) {
 	}
 	x.Files["/home/agent/.ssh/authorized_keys"].Special = true
 	r, err := runKeys(t.Context(), x, keyRequest{Box: "acme", Remove: "laptop-b"}, x.lock, e.SSHConnection)
-	if err != nil || len(r.AgentErrors) != 1 || !slices.Equal(signalled, []int{800002}) || !strings.Contains(strings.Join(r.Notes, " "), "close 1 connection") {
+	if err != nil || len(r.AgentErrors) != 1 || !slices.Equal(signalled, []int{800002, 800002}) || !strings.Contains(strings.Join(r.Notes, " "), "close 1 connection") {
 		t.Fatalf("remove: %+v %v, signals %v", r, err, signalled)
+	}
+}
+
+func TestKeysRemoveChecksConnectionsAroundAgentEdit(t *testing.T) {
+	x := newKeyBox(t, laptopA, laptopB)
+	fp := keyInfo(laptopB).Fingerprint
+	ps := fmt.Sprintf("%d 1 0 keelbox\n800001 1 0 sshd\n", os.Getpid())
+	x.OK("ps -eo", ps+"800003 1 0 sshd\n") // unreadable monitor on the first pass
+	var journal strings.Builder
+	for _, pid := range []string{"800001", "800002"} {
+		fmt.Fprintf(&journal, `{"_PID":"%s","__MONOTONIC_TIMESTAMP":"2000000","MESSAGE":"Accepted publickey for agent from 192.0.2.1 port 1234 ssh2: ED25519 %s"}`+"\n", pid, fp)
+		x.AddFile("/proc/"+pid+"/cmdline", "sshd: agent [priv]", 0600)
+		x.AddFile("/proc/"+pid+"/stat", strings.Repeat("1 ", 21)+"100", 0600)
+	}
+	x.OK("journalctl -b", journal.String())
+	old := signalSSHMonitor
+	defer func() { signalSSHMonitor = old }()
+	var present []bool
+	signalSSHMonitor = func(*os.Process) error {
+		present = append(present, bytes.Contains(x.Files["/home/agent/.ssh/authorized_keys"].Data, []byte(laptopB)))
+		x.OK("ps -eo", ps+"800002 1 0 sshd\n") // new login during the edit
+		return nil
+	}
+	r, err := x.run(keyRequest{Remove: fp})
+	notes := strings.Join(r.Notes, " ")
+	if err != nil || len(r.AgentErrors) != 0 || !slices.Equal(present, []bool{true, false, false}) ||
+		!strings.Contains(notes, "close 1 connection") || !strings.Contains(notes, "2 connections afterwards") || strings.Contains(notes, "Unidentified") {
+		t.Fatalf("key present at signal %v, result %+v, error %v", present, r, err)
+	}
+}
+
+func TestKeysMonitorChecks(t *testing.T) {
+	x := newKeyBox(t, laptopA)
+	cfg, _ := config.Parse(x.Files[modules.ConfigPath].Data, "copy")
+	fp := keyInfo(laptopA).Fingerprint
+	x.AddFile("/proc/800001/stat", strings.Repeat("1 ", 21)+"100", 0600)
+	old := signalSSHMonitor
+	defer func() { signalSSHMonitor = old }()
+	for _, tc := range []struct {
+		name, uid, title, login string
+		signalErr               error
+		signal, unknown         bool
+	}{
+		{"non-root", "1001", "admin", "admin", nil, false, false},
+		{"different user", "0", "admin", "agent", nil, false, true},
+		{"other account", "0", "ubuntu", "ubuntu", nil, false, false},
+		{"unreadable title", "0", "", "admin", nil, false, true},
+		{"signal failed", "0", "agent", "agent", fs.ErrPermission, true, true},
+	} {
+		x.OK("ps -eo", fmt.Sprintf("%d 1 0 keelbox\n800001 1 %s sshd\n", os.Getpid(), tc.uid))
+		x.OK("journalctl -b", fmt.Sprintf(`{"_PID":"800001","__MONOTONIC_TIMESTAMP":"2000000","MESSAGE":"Accepted publickey for %s from 192.0.2.1 port 1234 ssh2: ED25519 %s"}`, tc.login, fp))
+		delete(x.Files, "/proc/800001/cmdline")
+		if tc.title != "" {
+			x.AddFile("/proc/800001/cmdline", "sshd: "+tc.title+" [priv]", 0600)
+		}
+		called := false
+		signalSSHMonitor = func(*os.Process) error { called = true; return tc.signalErr }
+		_, n, unknown := sshConnections(t.Context(), &engine.Env{X: x, Cfg: cfg}, fp)
+		if n != 0 || called != tc.signal || unknown != tc.unknown {
+			t.Errorf("%s: count %d, signalled %v, unknown %v", tc.name, n, called, unknown)
+		}
 	}
 }
 
@@ -610,6 +750,48 @@ func TestKeysUnknownConnection(t *testing.T) {
 	}
 }
 
+func TestKeysRemoteIdentity(t *testing.T) {
+	x := newKeyBox(t, laptopA, laptopB)
+	path := x.client(t)
+	t.Setenv("KEELBOX_SSH_CONNECTION", testKeyPeer)
+	identity := filepath.Join(filepath.Dir(path), ".ssh/id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(identity), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(identity+".pub", []byte(laptopA), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := run("keys", path); code != 0 || strings.Contains(out, "(this computer)") {
+		t.Fatalf("guess: %d %s%s", code, out, errs)
+	}
+	if code, _, errs := run("keys", "remove", path, "laptop-b"); code != 1 || !strings.Contains(errs, "target.ssh.identity_file") || x.Files[removedKeysPath] != nil {
+		t.Fatalf("unknown login: %d %s", code, errs)
+	}
+	data := string(x.Files[modules.ConfigPath].Data) + "target:\n  ssh:\n    identity_file: " + identity + "\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := run("keys", path); code != 0 || strings.Count(out, "(this computer)") != 2 {
+		t.Fatalf("explicit identity: %d %s%s", code, out, errs)
+	}
+	if code, _, errs := run("keys", "remove", path, "laptop-b"); code != 0 {
+		t.Fatalf("explicit identity: %d %s", code, errs)
+	}
+}
+
+func TestKeysManualSudo(t *testing.T) {
+	x := newKeyBox(t, laptopA, laptopB)
+	t.Setenv("KEELBOX_SSH_CONNECTION", "")
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SUDO_USER", "admin")
+	t.Setenv(envChild, "")
+	var errs bytes.Buffer
+	if code := serveKeyRequest(t.Context(), x, x.lock, `{"Box":"acme","Remove":"laptop-b"}`, io.Discard, &errs); code != 1 ||
+		!strings.Contains(errs.String(), "without sudo") || !strings.Contains(errs.String(), "keelbox keys remove acme laptop-b") || x.Files[removedKeysPath] != nil {
+		t.Fatalf("exit %d: %s", code, errs.String())
+	}
+}
+
 func TestKeysAsRoot(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", testKeyPeer)
 	old := sudoRun
@@ -664,32 +846,65 @@ func TestKeysConfigVersionAndRepair(t *testing.T) {
 	}
 }
 
-func TestKeysNonPrintingComment(t *testing.T) {
-	x := newKeyBox(t, laptopA, keyBlob(laptopB)+" work\u00a0laptop")
-	if _, err := x.run(keyRequest{Remove: keyInfo(laptopB).Fingerprint}); err != nil {
-		t.Fatal(err)
+func TestKeysRecordedComments(t *testing.T) {
+	for comment, want := range map[string]string{"work\u00a0laptop": "work laptop", "PRIVATE KEY label": "PRIVATE KEY label"} {
+		x := newKeyBox(t, laptopA, keyBlob(laptopB)+" "+comment)
+		if r, err := x.run(keyRequest{}); err != nil || len(r.Keys) < 2 || r.Keys[1].Comment != want {
+			t.Fatal(r, err)
+		}
+		if _, err := x.run(keyRequest{Remove: keyInfo(laptopB).Fingerprint}); err != nil {
+			t.Fatal(err)
+		}
+		marks, err := removedKeys(x)
+		if err != nil || !slices.Equal(marks, []string{keyBlob(laptopB) + " " + want}) {
+			t.Fatal(marks, err)
+		}
+		x.check(keysOnBox{[]string{laptopA}, []string{laptopA}})
 	}
-	marks, err := removedKeys(x)
-	if err != nil || !slices.Equal(marks, []string{keyBlob(laptopB) + " work laptop"}) {
-		t.Fatal(marks, err)
-	}
-	x.check(keysOnBox{[]string{laptopA}, []string{laptopA}})
 }
 
 // A successful write followed by a different file must fail verification.
-type lostKeyWrite struct{ *keyBox }
+type lostKeyWrite struct {
+	*keyBox
+	path string
+}
 type lostKeyFS struct{ system.FS }
 
 func (f lostKeyFS) ReadData(path string, n int64) ([]byte, error) {
 	return system.ReadData(f.FS, path, n)
 }
 func (f lostKeyFS) WriteFile(string, []byte, fs.FileMode, string, string) error { return nil }
-func (x lostKeyWrite) UserFS(user string) system.FS                             { return lostKeyFS{x.Fake.UserFS(user)} }
+func (x lostKeyWrite) UserFS(user string) system.FS {
+	f := x.Fake.UserFS(user)
+	if x.path == "/home/"+user+"/.ssh/authorized_keys" {
+		return lostKeyFS{f}
+	}
+	return f
+}
+
+func (x lostKeyWrite) WriteFile(p string, d []byte, m fs.FileMode, u, g string) error {
+	if p == x.path {
+		return nil
+	}
+	return x.Fake.WriteFile(p, d, m, u, g)
+}
 
 func TestKeysReadBack(t *testing.T) {
-	x := lostKeyWrite{newKeyBox(t, laptopA)}
-	if _, err := runKeys(t.Context(), x, keyRequest{Box: "acme", Add: laptopB}, x.lock, ""); err == nil || !strings.Contains(err.Error(), "could not confirm /home/admin/.ssh/authorized_keys") {
-		t.Fatal(err)
+	for _, path := range []string{"/home/admin/.ssh/authorized_keys", "/home/agent/.ssh/authorized_keys", KeysRecord, modules.ConfigPath, removedKeysPath} {
+		keys := []string{laptopA}
+		q := keyRequest{Box: "acme", Add: laptopB}
+		if path == removedKeysPath {
+			keys = append(keys, laptopB)
+			q = keyRequest{Box: "acme", Remove: "laptop-b"}
+		}
+		x := lostKeyWrite{newKeyBox(t, keys...), path}
+		_, err := runKeys(t.Context(), x, q, x.lock, "")
+		if err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("lost %s: %v", path, err)
+		} else if path == "/home/agent/.ssh/authorized_keys" && (!bytes.Contains(x.Files["/home/admin/.ssh/authorized_keys"].Data, []byte(laptopB)) ||
+			!strings.Contains(err.Error(), "may already open the admin") || !strings.Contains(err.Error(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint)) {
+			t.Errorf("partial add: %v", err)
+		}
 	}
 }
 
@@ -714,9 +929,11 @@ func (x *keyBox) stubKeySudo(t *testing.T) {
 	old, needs := sudoRun, sudoNeedsPassword
 	t.Cleanup(func() { sudoRun, sudoNeedsPassword = old, needs })
 	sudoRun = func(args []string, out, stderr io.Writer) int {
-		if args[len(args)-2] != "__keys" || !slices.Contains(args, "--preserve-env=SSH_CONNECTION") {
+		if args[len(args)-2] != "__keys" || !slices.Contains(args, "--preserve-env=SSH_CONNECTION") || !slices.Contains(args, envChild+"=1") {
 			t.Fatal(args)
 		}
+		t.Setenv("SUDO_USER", "admin")
+		t.Setenv(envChild, "1")
 		return serveKeyRequest(t.Context(), x, x.lock, args[len(args)-1], out, stderr)
 	}
 }
@@ -730,7 +947,7 @@ func TestKeysClientConfirmation(t *testing.T) {
 	}
 	code, _, errs := run("keys", "add", path, laptopB, "--yes")
 	got, _ := os.ReadFile(path)
-	if code != 1 || !strings.Contains(errs, "could not confirm") || bytes.Contains(got, []byte(laptopB)) {
+	if code != 1 || !strings.Contains(errs, "could not confirm") || !strings.Contains(errs, "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) || bytes.Contains(got, []byte(laptopB)) {
 		t.Fatal(code, errs)
 	}
 }
@@ -773,11 +990,9 @@ func TestKeysAgentFailure(t *testing.T) {
 				}
 			}
 			code, out, errs := run("keys", "remove", path, "laptop-b")
-			fix := "sudo -u agent mv -i " + agent
-			if failure == "unwritable" {
-				fix = "sudo -u agent chmod 700 /home/agent/.ssh"
-			}
-			if code != 1 || strings.Contains(out, "Removed") || !strings.Contains(errs, fix) || !strings.Contains(errs, agent) || !strings.Contains(errs, "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) || !strings.Contains(errs, "Asked sshd to close") {
+			chmod := strings.Index(errs, "sudo -u agent chmod 700 /home/agent/.ssh")
+			move := strings.Index(errs, "sudo -u agent mv -i "+agent)
+			if code != 1 || strings.Contains(out, "Removed") || chmod < 0 || failure != "unwritable" && move < chmod || !strings.Contains(errs, agent) || !strings.Contains(errs, "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) || !strings.Contains(errs, "Asked sshd to close") {
 				t.Fatalf("exit %d %s %s", code, out, errs)
 			}
 			if failure == "link" && len(x.Files[agent+"2"].Data) != 0 {

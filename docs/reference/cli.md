@@ -5,7 +5,7 @@ keelbox help
 keelbox COMMAND --help
 ```
 
-Each command below shows its help text as the binary prints it, then what the help leaves out. The examples use a box named `acme`.
+Each command's help appears first. Examples use `acme`.
 
 <!-- keelbox help: begin -->
 ```text
@@ -87,12 +87,12 @@ For an unsupported flag, keelbox suggests the nearest match and exits 2. Every c
 - keelbox checks the config first. Errors list each problem and key path (exit 2).
 - The agent account on a box may run `expose`, `install`, `report`, `status`, `version`, `init` and `completion`. Any other command tells the agent who runs it.
 
-Where a command runs depends on `target.provider` in the box's [config](config.md#target):
+The [config](config.md#target) sets where commands run.
 
 | `target.provider` | Where the command runs |
 |---|---|
 | `local` | Here, with `sudo` when needed. |
-| `ssh` | On `target.ssh.host`. keelbox uploads its binary and runs it with `sudo -n`. |
+| `ssh` | On `target.ssh.host`. keelbox uploads its binary and config, then runs with `sudo -n`. `keys` skips the config upload. |
 | `vm` | In Ubuntu over SSH. Only [the host](../guides/mac-vm.md) manages the VM. |
 | `hetzner` | Find the server by box name through the Hetzner API, then use SSH. |
 | `aws`, `digitalocean`, `gcp` | Check sign-in and find the server with the AWS CLI, doctl or gcloud, then use SSH. |
@@ -104,8 +104,8 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 | 0 | Success. `plan` exits 0 with or without changes. |
 | 1 | The command ran and failed, or you answered no to a question that deletes or stops something. |
 | 2 | A usage or config error, or an answer missing without a terminal. Nothing was changed. |
-| 3 | `up` stopped at a step only you can do, after printing the command that continues. `install`, on the box: the request waits for `keelbox approve`. |
-| 4 | keelbox stopped following an apply that carries on on the box, after printing the command that picks it up. From `apply`, `up`, `create`, `resize`, `resume`, and `status` on a terminal. |
+| 3 | `up` stops at a step only you can do and prints how to continue. On the box, `install` awaits `keelbox approve`. |
+| 4 | Apply continues on the box. `apply`, `up`, `create`, `resize`, `resume` or interactive `status` prints how to follow it again. |
 | 130 | Ctrl-C. At a question nothing has changed. During `apply` or `up` the current step finishes first. |
 
 A command that runs on the box exits with the box's exit code. When ssh itself fails, keelbox exits 1 and names what to check. `attach` and `ssh` pass on the exit status of the session; 255 becomes 1. `ssh BOX -- CMD` passes on the command's own code, and exits 255 when ssh did not log in.
@@ -803,7 +803,7 @@ Flags:
 ```
 <!-- keelbox attach --help: end -->
 
-attach runs `tmux new-session -A -s NAME` as the agent. Names allow 1 to 64 letters, digits, `.`, `_` and `-` (otherwise exit 2). attach reconnects after a drop. Ctrl-C stops it (exit 130). See [sessions](../guides/sessions.md).
+attach runs `tmux new-session -A -s NAME` as the agent, creating the session if needed. Names allow 1 to 64 letters, digits, `.`, `_` and `-` (otherwise exit 2). attach reconnects after a drop. Ctrl-C stops it (exit 130). See [sessions](../guides/sessions.md).
 
 ### keys
 
@@ -833,6 +833,8 @@ Flags:
 <!-- keelbox keys --help: end -->
 
 `--json` includes full fingerprints, users, files and `managed`. Flags mark keys `missing` from the block, files `unchecked` and keys marked `removed`. See [From a second computer](../guides/sessions.md#from-a-second-computer).
+
+Removal matches the key type and encoded data as written. It covers only admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the key and passwordless sudo.
 
 ### ssh-config
 

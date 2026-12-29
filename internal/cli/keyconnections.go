@@ -124,11 +124,11 @@ func sshConnections(ctx context.Context, e *engine.Env, remove string) (mine str
 
 var signalSSHMonitor = func(p *os.Process) error { return p.Signal(syscall.SIGTERM) }
 
-func endSSHConnections(ctx context.Context, e *engine.Env, fp string) string {
-	_, n, unknown := sshConnections(ctx, e, fp)
-	note := fmt.Sprintf("Asked sshd to close %s using that key.", plural(n, "connection", "connections"))
+func connectionNote(before, after int, unknown bool) string {
+	note := fmt.Sprintf("Asked sshd to close %s using that key before checking the agent files and %s afterwards.",
+		plural(before, "connection", "connections"), plural(after, "connection", "connections"))
 	if unknown {
-		note += " sshd's records did not identify every connection. Unidentified connections stay open."
+		note += " Unidentified connections and those sshd could not close may still be open."
 	}
 	return note
 }

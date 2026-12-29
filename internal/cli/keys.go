@@ -22,8 +22,8 @@ import (
 // Only validated public data goes to the staged binary. In particular
 // the path of a .pub file is meaningful only on this computer.
 type keyRequest struct {
-	Box, Add, Remove, Mine string
-	AgentOnly              bool
+	Box, Add, Remove, Mine      string
+	AgentOnly, ExplicitIdentity bool
 }
 
 type keyResult struct {
@@ -167,12 +167,25 @@ func (q keyRequest) retry(ref string) string {
 	return "keelbox keys " + ref
 }
 
+// Once writes begin, even a failed add can have granted access.
+func (q keyRequest) addWarning() string {
+	if q.Add == "" {
+		return ""
+	}
+	account := "the admin account with sudo"
+	if q.AgentOnly {
+		account = "the agent account"
+	}
+	return fmt.Sprintf("\nThis key may already open %s. To revoke it, run keelbox keys remove %s %s", account, q.Box, keyInfo(q.Add).Fingerprint)
+}
+
 func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, out, stderr io.Writer) int {
 	if o.mine {
 		return printMine(cfg.Target.SSH.IdentityFile, out, stderr)
 	}
 	ref := boxRef(cfg, o.configFile)
-	q := keyRequest{Box: cfg.Box, AgentOnly: o.agentOnly, Mine: keyInfo(myKey(cfg.Target.SSH.IdentityFile)).Fingerprint}
+	identity := cfg.Target.SSH.IdentityFile
+	q := keyRequest{Box: cfg.Box, AgentOnly: o.agentOnly, Mine: keyInfo(myKey(identity)).Fingerprint, ExplicitIdentity: identity != ""}
 	switch o.sub {
 	case "add":
 		q.Add = o.keyArg
@@ -235,7 +248,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
 			return 1
 		}
-		args := []string{"--preserve-env=SSH_CONNECTION", self, "__keys", string(data)}
+		args := []string{"--preserve-env=SSH_CONNECTION", "env", envChild + "=1", self, "__keys", string(data)}
 		if !p.Interactive() {
 			args = append([]string{"-n"}, args...)
 		}
@@ -248,7 +261,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	}
 	var r keyResult
 	if json.Unmarshal(result.Bytes(), &r) != nil {
-		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s", cfg.Box, ref)
+		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning())
 		return 1
 	}
 	for _, note := range r.Notes {
@@ -279,12 +292,12 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 			if k.Mine {
 				source += "  (this computer)"
 			}
-			fmt.Fprintf(out, "%-12s %s %s %s%s\n", k.User, k.Type, k.short(), k.Comment, source)
+			fmt.Fprintf(out, "%-12s %s %s%s  %s\n", k.User, k.Type, k.short(), source, k.Comment)
 		}
 		return 0
 	}
 	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
-		failf(stderr, "could not confirm the key change. Check with keelbox keys %s", ref)
+		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning())
 		return 1
 	}
 	for _, problem := range r.AgentErrors {
@@ -292,7 +305,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	}
 	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
 		if err := editKeyConfig(o.configFile, q, r); err != nil {
-			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r))
+			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning())
 			return 1
 		}
 	}

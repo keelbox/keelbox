@@ -674,7 +674,6 @@ func RemoteScript(stage, command string, extra []string, addrs string) string {
 	return fmt.Sprintf(`set -e
 s=%[1]s
 sudo -n install -d -m 0700 %[2]s "$(dirname %[3]s)"
-`+cleanKeyStages+`
 sudo -n install -m 0755 "$s/keelbox" %[3]s
 sudo -n install -m 0600 "$s/keelbox.yaml" %[4]s
 %[5]srm -rf "$s"

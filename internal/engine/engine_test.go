@@ -260,6 +260,15 @@ func TestBlockMarkerInComment(t *testing.T) {
 	}
 }
 
+func TestBlockLostEndMarker(t *testing.T) {
+	b := Block{ID: "keys", Content: "new"}
+	begin, _ := b.markers()
+	once := b.Render("before\n" + begin + "\nold\n")
+	if twice := b.Render(once); twice != b.Render("before\n") || b.Render(twice) != twice {
+		t.Fatalf("orphaned block after second render: %q", twice)
+	}
+}
+
 func TestBlockMarkerWhitespace(t *testing.T) {
 	b := Block{ID: "keys", Content: "new"}
 	for _, end := range []string{"\r\n", " \t\n", " \t\r\n"} {

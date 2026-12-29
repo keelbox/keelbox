@@ -271,8 +271,8 @@ func TestRunKeysOwnStage(t *testing.T) {
 	}
 	b, _ := os.ReadFile(path)
 	script := string(b)
-	if !strings.Contains(script, cleanKeyStages) || !strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanKeyStages) {
-		t.Fatal("missing stale key cleanup")
+	if !strings.Contains(script, cleanKeyStages) || strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanKeyStages) {
+		t.Fatal("only RunKeys should clean up stale key stages")
 	}
 	if !strings.Contains(script, "/var/lib/keelbox/stage/keys.") || !strings.Contains(script, "KEELBOX_SSH_CONNECTION") || strings.Contains(script, RemoteBinary) || strings.Contains(script, "apply") {
 		t.Fatal(script)
