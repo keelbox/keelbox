@@ -148,9 +148,11 @@ The six characters give 30 random bits. Before names, SSH keys or settings trave
 
 Use the displayed command only on a computer you trust. Other local users may see the code in process arguments or shell history. The code expires after one use or 15 minutes. Run `keelbox join` without arguments for hidden input.
 
-A code holder could connect first or pose as the inviter. Check the Tailscale device and box names. Compare the SSH fingerprint on both screens. Decline if join found no invitation. A yes grants admin and agent access even if import fails or you decline it. Review the login keys, permissions and saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
+A code holder could connect first or pose as the inviter. Invite names any registered box whose recorded tailnet address matches the connection or whose box name or short Tailscale name matches the device. Names can change and records can be stale. Check the device and boxes. Compare the SSH fingerprint on both screens. Decline if join found no invitation.
 
-Unit tests check socket addresses, whois refusals, TLS version and ticket settings, CPace and confirmation vectors, relay rejection, attempt limits and expiry. They check the 128-box limit, review timeout, export before key changes, both accounts' keys, receipt checks and warnings for unconfirmed grants. These tests use simulated devices.
+Invite checks the export and tries the local config edit before asking each box to add the key. A grant gives admin and agent access even if import fails or you decline it. Join leaves existing registrations untouched. To confirm one, the computers must share a host key and agree on all keys of every type they have in common. Review the login keys, permissions and saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
+
+Unit tests check socket addresses, whois refusals, TLS version and ticket settings, CPace and confirmation vectors, relay rejection, attempt limits and expiry. They check registered box warnings, the 128-box limit, grant, review and import timeouts, config checks before key changes, both accounts' keys, receipts and warnings for unconfirmed grants. These tests use simulated devices.
 
 ### The image's default account
 

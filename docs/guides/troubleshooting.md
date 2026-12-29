@@ -37,9 +37,9 @@ If the first computer asks to add a key, decline. Someone else may have used the
 
 ### No import confirmed
 
-The key may already grant admin access. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command. If an existing registration has different host keys, check both against the box's console before retrying. Matching keys leave the registration in place and confirm access.
+The key may already grant admin access. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command. If join cannot match an existing registration's host keys, check both computers' fingerprints against the box's console before retrying.
 
-Each review lasts 15 minutes. After a timeout or interruption, repeat `keelbox invite acme` and `keelbox join`. If export failed before the grant or the box was never reached, no key was added there. For a parked box run `keelbox resume acme` first.
+Each review lasts 15 minutes. After an interruption, repeat `keelbox invite acme` and `keelbox join`. Invite allows five minutes per box and 30 minutes for all grants. On timeout, review the files already sent. Run the printed `keelbox invite` command for the remaining boxes, then `keelbox join` with the new code. A failed check before the grant leaves the box unchanged. For a parked box run `keelbox resume acme` first.
 
 ### Public SSH stays open
 

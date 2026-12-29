@@ -849,7 +849,8 @@ Run on the first computer. Both computers need the same Tailscale account.
 Invite covers all registered boxes unless you name some. Limit 128.
 The code works once for 15 minutes. Check the Tailscale device and
 compare SSH fingerprints before granting admin and agent access.
-Each box must export successfully before its key list changes.
+Invite checks each export and local config edit before adding the key.
+Invite allows five minutes per box and 30 minutes for all grants.
 
 Examples:
   keelbox invite           all boxes
@@ -867,8 +868,8 @@ keelbox join [CODE]: add boxes with a code from keelbox invite.
 Run on the new computer. Omit the code to enter it out of shell history.
 If no invitation matches, decline any key request on the first computer.
 You have 15 minutes to check addresses, host keys, SSH logins and
-permissions. Existing registrations stay unchanged. Their host keys
-must match to confirm access.
+permissions. Existing registrations stay unchanged. To confirm one,
+the computers must share a host key and agree on every shared type.
 
 Examples:
   keelbox join K7Q-2M9  use the code from the first computer

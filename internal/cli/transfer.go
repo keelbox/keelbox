@@ -18,7 +18,8 @@ import (
 const (
 	maxInviteBoxes = 128
 	reviewWait     = 15 * time.Minute
-	transferWait   = 5 * time.Minute // the whole batch
+	transferWait   = 5 * time.Minute // one grant or the whole import batch
+	grantBatchWait = 30 * time.Minute
 	transferIO     = 30 * time.Second
 )
 

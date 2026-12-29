@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 )
@@ -24,14 +26,23 @@ import (
 // discovery run over pipes in internal/pairing.
 type frames struct {
 	net.Conn
-	in, out bytes.Buffer
-	reads   []time.Time
+	in, out      bytes.Buffer
+	reads        []time.Time
+	remote       string
+	writeBy      time.Time
+	receiptDelay time.Duration
 }
 
-func (f *frames) Read(b []byte) (int, error)        { return f.in.Read(b) }
-func (f *frames) Write(b []byte) (int, error)       { return f.out.Write(b) }
-func (f *frames) SetReadDeadline(d time.Time) error { f.reads = append(f.reads, d); return nil }
-func (*frames) SetWriteDeadline(time.Time) error    { return nil }
+func (f *frames) RemoteAddr() net.Addr       { return &net.TCPAddr{IP: net.ParseIP(f.remote), Port: 3210} }
+func (f *frames) Read(b []byte) (int, error) { return f.in.Read(b) }
+func (f *frames) Write(b []byte) (int, error) {
+	if b[0] == msgImported {
+		time.Sleep(f.receiptDelay)
+	}
+	return f.out.Write(b)
+}
+func (f *frames) SetReadDeadline(d time.Time) error  { f.reads = append(f.reads, d); return nil }
+func (f *frames) SetWriteDeadline(d time.Time) error { f.writeBy = d; return nil }
 func (f *frames) queue(k byte, data []byte) {
 	b := binary.BigEndian.AppendUint32([]byte{k}, uint32(len(data)))
 	f.in.Write(append(b, data...))
@@ -65,7 +76,7 @@ func TestInviteJoin(t *testing.T) {
 		return code, out.String(), f.out.Bytes()
 	}
 	code, out, _ := invite("\n", []string{"acme"}, 0)
-	if code != exitDeclined || len(x.UserWrites) != 0 || !strings.HasPrefix(out, "Tailscale device maya-tail\nWarning! It calls itself maya-air (darwin). Trust the Tailscale name") || !strings.Contains(out, keyInfo(laptopB).Fingerprint) {
+	if code != exitDeclined || len(x.UserWrites) != 0 || !strings.HasPrefix(out, "Tailscale device maya-tail\nWarning! It calls itself maya-air (darwin). If maya-tail is not the computer you are adding, press Enter to decline.") || !strings.Contains(out, keyInfo(laptopB).Fingerprint) {
 		t.Fatal(code, out)
 	}
 	code, out, _ = invite("yes\n", []string{"acme"}, 0)
@@ -310,16 +321,28 @@ func FuzzTransfer(f *testing.F) {
 }
 
 func TestInviteScreen(t *testing.T) {
-	isolate(t)
+	cfg := exportFixture(t, "ssh", false)
+	if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetName: "acme-1.tail1234.ts.net."}); err != nil {
+		t.Fatal(err)
+	}
 	writeBoxFileTest(t, boxConfigPath("worker"), "")
-	f := &frames{}
-	f.queue(msgRequestAccess, []byte("worker\nlinux\n"+laptopB))
-	var out bytes.Buffer
-	p := prompt.New(strings.NewReader("\n"), &out, true)
-	code := offerBoxes(t.Context(), f, "worker", []string{"acme", "lab"}, p, &out, &out)
-	if code != exitDeclined || strings.Count(out.String(), "worker") != 1 || !strings.Contains(out.String(), "Stop. This is a registered box") ||
-		!strings.Contains(out.String(), "access to acme, lab") || !strings.Contains(out.String(), "fingerprint matches") {
-		t.Fatal(code, out.String())
+	for _, tc := range []struct{ name, ip, box string }{
+		{"worker", "100.64.0.8", "worker"},
+		{"ACME-1", "100.64.0.8", "acme"},
+		{"renamed", "100.64.0.9", "acme"},
+		{"maya", "100.64.0.8", ""},
+	} {
+		f := &frames{remote: tc.ip}
+		f.queue(msgRequestAccess, []byte(strings.ToLower(tc.name)+"\nlinux\n"+laptopB))
+		var out bytes.Buffer
+		p := prompt.New(strings.NewReader("\n"), &out, true)
+		code := offerBoxes(t.Context(), f, tc.name, []string{"lab", "dev"}, p, &out, &out)
+		const stop = "Stop. This is a registered box"
+		if code != exitDeclined || strings.Contains(out.String(), stop) != (tc.box != "") ||
+			tc.box != "" && !strings.Contains(out.String(), stop+" ("+tc.box+")") ||
+			strings.Contains(out.String(), "Warning!") || !strings.Contains(out.String(), "access to lab, dev") || !strings.Contains(out.String(), "fingerprint matches") {
+			t.Fatal(tc, code, out.String())
+		}
 	}
 }
 
@@ -334,6 +357,9 @@ func TestInviteBeforeGrant(t *testing.T) {
 		{"pins", "ssh", "no pinned SSH host keys"},
 		{"record", "local", "invalid tailnet record"},
 		{"setup", "local", "finish setup"},
+		{"alias", "local", errNotBlock.Error()},
+		{"multiline", "local", errNotBlock.Error()},
+		{"readonly", "local", "permission denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := exportFixture(t, tc.via, false)
@@ -355,10 +381,25 @@ func TestInviteBeforeGrant(t *testing.T) {
 				if err := saveUpState("acme", upState{Via: tc.via, Stage: stageApplied}); err != nil {
 					t.Fatal(err)
 				}
+			case "alias", "multiline":
+				keys := "&keys\n      - '" + laptopA + "'"
+				agent := "*keys"
+				if tc.name == "multiline" {
+					keys = "[\n      '" + laptopA + "'\n    ]"
+					agent = "[]"
+				}
+				writeBoxFileTest(t, boxConfigPath("acme"), "version: 1\nbox: acme\ntarget:\n  ssh:\n    known_hosts: ~/original-hosts\nusers:\n  admin:\n    ssh_authorized_keys: "+keys+"\n  agent:\n    ssh_authorized_keys: "+agent+"\n")
+			case "readonly":
+				if err := os.Chmod(boxesDir(), 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(boxesDir(), 0700) })
 			}
+			before, _ := os.ReadFile(boxConfigPath("acme"))
 			pending := map[string]bool{}
 			data, err := grantBox(t.Context(), "acme", laptopB, noPrompt(), io.Discard, pending)
-			if data != nil || err == nil || !strings.Contains(err.Error(), tc.want) || len(x.UserWrites) != 0 || len(pending) != 0 {
+			after, _ := os.ReadFile(boxConfigPath("acme"))
+			if data != nil || err == nil || !strings.Contains(err.Error(), tc.want) || !bytes.Equal(before, after) || len(x.UserWrites) != 0 || len(pending) != 0 {
 				t.Fatal(err, pending, x.UserWrites)
 			}
 		})
@@ -491,8 +532,22 @@ func TestInviteReceipts(t *testing.T) {
 }
 
 func TestJoinExistingPins(t *testing.T) {
-	for _, same := range []bool{false, true} {
+	const ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBNEBDSaJU9lBf1B4woprIytt2lD4Bgi48fmSixnoUz5aOyJgHyhBPyhmW0Vtfd3kbRNEWMlw1dzFk4DyflKhQCk="
+	a, b := keyBlob(laptopA), keyBlob(laptopB)
+	for _, tc := range []struct {
+		offer, here []string
+		match       bool
+	}{
+		{[]string{a}, []string{a}, true},
+		{[]string{a}, []string{b}, false},
+		{[]string{a, ecdsa}, []string{a}, true},
+		{[]string{a}, []string{ecdsa, a}, true},
+		{[]string{ecdsa}, []string{a}, false},
+		{[]string{ecdsa, a}, []string{ecdsa, b}, false},
+		{[]string{a, b}, []string{a}, false},
+	} {
 		cfg := exportFixture(t, "ssh", false)
+		writeBoxFileTest(t, cfg.Target.SSH.KnownHosts, "[192.0.2.10]:2222 "+strings.Join(tc.offer, "\n[192.0.2.10]:2222 ")+"\n")
 		_, file, err := exportGrant(t.Context(), cfg.Box, laptopA)
 		if err != nil {
 			t.Fatal(err)
@@ -501,8 +556,12 @@ func TestJoinExistingPins(t *testing.T) {
 		// entry for this computer, as on a third laptop.
 		local := exportFixture(t, "vm", false)
 		writeBoxFileTest(t, config.ExpandHome("~/original.pub"), laptopB)
-		if !same {
-			writeBoxFileTest(t, local.Target.SSH.KnownHosts, "100.64.0.9 "+keyBlob(laptopB)+"\n")
+		pins := "100.64.0.9 " + strings.Join(tc.here, "\n100.64.0.9 ") + "\n"
+		writeBoxFileTest(t, local.Target.SSH.KnownHosts, pins)
+		if tc.match && len(tc.offer) != len(tc.here) {
+			if err := provider.FromConfig(local).CheckPins([]string{"100.64.0.9"}, provider.ParseHostKeys(strings.Join(tc.offer, "\n"))); err == nil {
+				t.Fatal("import accepted a different pin set")
+			}
 		}
 		before, _ := os.ReadFile(boxConfigPath(cfg.Box))
 		f := &frames{}
@@ -512,9 +571,11 @@ func TestJoinExistingPins(t *testing.T) {
 		var out bytes.Buffer
 		code := receiveBoxes(t.Context(), f, laptopA, false, noPrompt(), &out, &out)
 		after, _ := os.ReadFile(boxConfigPath(cfg.Box))
-		if (code == 0) != same || !bytes.Equal(before, after) || strings.Contains(out.String(), "already here, key added") != same ||
+		same := tc.match
+		got, _ := os.ReadFile(local.Target.SSH.KnownHosts)
+		if (code == 0) != same || !bytes.Equal(before, after) || string(got) != pins || strings.Contains(out.String(), "already here, key added") != same ||
 			strings.Contains(out.String(), "Could not match the SSH host keys") == same {
-			t.Fatal(same, code, out.String())
+			t.Fatal(tc, code, out.String())
 		}
 		ack := &frames{}
 		ack.in.Write(f.out.Bytes())
@@ -608,30 +669,171 @@ func TestTransferReview(t *testing.T) {
 	})
 }
 
-func TestJoinBatchDeadline(t *testing.T) {
+func TestInviteBatchDeadline(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	for _, tc := range []struct {
+		completed int
+		want      time.Duration
+	}{
+		{1, 9 * time.Minute},  // four minutes, then one grant times out
+		{7, 30 * time.Minute}, // only two minutes left in the batch
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := exportFixture(t, "local", false)
+			old := sudoRun
+			t.Cleanup(func() { sudoRun = old })
+			sudoRun = func(_ []string, result, _ io.Writer) int {
+				time.Sleep(4 * time.Minute)
+				keys := []string{laptopA, laptopB}
+				if err := json.NewEncoder(result).Encode(keyResult{Changed: true, Managed: keysOnBox{keys, keys}}); err != nil {
+					t.Fatal(err)
+				}
+				return 0
+			}
+			// Only the slow box has to look up its address during export.
+			tailnetSelf = func(ctx context.Context) modules.TailnetSelf {
+				select {
+				case <-ctx.Done():
+				case <-time.After(6 * time.Minute):
+				}
+				return modules.TailnetSelf{}
+			}
+			f := &frames{}
+			f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+			var boxes []string
+			for i := range tc.completed + 1 {
+				cfg.Box = fmt.Sprintf("box%d", i)
+				if i == tc.completed {
+					cfg.Box = "slow"
+				} else if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
+					t.Fatal(err)
+				}
+				data, err := cfg.Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeBoxFileTest(t, boxConfigPath(cfg.Box), string(data))
+				boxes = append(boxes, cfg.Box)
+				f.queue(msgPresent, nil)
+			}
+			for _, box := range boxes[:tc.completed] {
+				f.queue(msgImported, []byte(box))
+			}
+			f.queue(msgFinished, nil)
+			var out bytes.Buffer
+			start := time.Now()
+			code := offerBoxes(t.Context(), f, "maya", append(boxes, "later"), prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
+			if code != 1 || time.Since(start) != tc.want || time.Until(f.writeBy) != transferIO ||
+				!strings.Contains(out.String(), "keelbox invite slow later") || strings.Contains(out.String(), "No import confirmed") ||
+				!strings.Contains(out.String(), "Waiting for the other computer to review the boxes (up to 15 minutes) and import them (up to 5 minutes)") {
+				t.Fatal(code, time.Since(start), f.writeBy, out.String())
+			}
+			t.Setenv("HOME", t.TempDir())
+			join := &frames{}
+			join.in.Write(f.out.Bytes())
+			if code := receiveBoxes(t.Context(), join, laptopB, true, noPrompt(), &out, &out); code != 0 || !slices.Equal(registeredBoxes(), boxes[:tc.completed]) {
+				t.Fatal(code, registeredBoxes(), out.String())
+			}
+		})
+	}
+}
+
+func TestJoinApprovalDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client, server := net.Pipe()
 		defer server.Close()
 		defer client.Close()
+		defer time.AfterFunc(16*time.Minute, func() { server.Close() }).Stop()
 		start := time.Now()
-		go func() {
-			c := transfer{Conn: server}
-			for i := range 2 {
-				if i > 0 {
-					time.Sleep(3 * time.Minute)
-				}
-				if err := c.send(msgProbe, nil); err != nil {
-					t.Error(err)
-					return
-				}
-				if k, _, err := c.read(transferIO); err != nil || k != msgPresent {
-					t.Error(k, err)
-					return
-				}
-			}
-		}()
-		if code := receiveBoxes(t.Context(), client, laptopA, true, noPrompt(), io.Discard, io.Discard); code != 1 || time.Since(start) != transferWait+transferIO {
+		if code := receiveBoxes(t.Context(), client, laptopA, true, noPrompt(), io.Discard, io.Discard); code != 1 || time.Since(start) != 15*time.Minute+transferIO {
 			t.Fatal(code, time.Since(start))
+		}
+	})
+}
+
+func TestJoinBatchDeadline(t *testing.T) {
+	for probes, minutes := range map[int]int{1: 5, 8: 30} {
+		synctest.Test(t, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			defer client.Close()
+			start := time.Now()
+			go func() {
+				c := transfer{Conn: server}
+				for i := range probes {
+					if i > 0 {
+						time.Sleep(4 * time.Minute)
+					}
+					if err := c.send(msgProbe, nil); err != nil {
+						t.Error(err)
+						return
+					}
+					if k, _, err := c.read(transferIO); err != nil || k != msgPresent {
+						t.Error(k, err)
+						return
+					}
+				}
+			}()
+			if code := receiveBoxes(t.Context(), client, laptopA, true, noPrompt(), io.Discard, io.Discard); code != 1 || time.Since(start) != time.Duration(minutes)*time.Minute+transferIO {
+				t.Fatal(code, time.Since(start))
+			}
+		})
+	}
+}
+
+func joinOffers(t *testing.T, count int) *frames {
+	t.Helper()
+	cfg := exportFixture(t, "ssh", false)
+	st, _ := loadUpState(cfg)
+	file, err := exportBox(t.Context(), cfg, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &frames{}
+	for i := range count {
+		file.Box = fmt.Sprintf("box%d", i)
+		file.Config.Box = file.Box
+		data, err := file.marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.queue(msgProbe, nil)
+		f.queue(msgBoxData, data)
+	}
+	f.queue(msgFinished, nil)
+	t.Setenv("HOME", t.TempDir())
+	return f
+}
+
+func TestJoinImportDeadline(t *testing.T) {
+	f := joinOffers(t, 13)
+	// Each receipt fits its 30 seconds. Twelve use the whole import phase.
+	f.receiptDelay = 25 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		start := time.Now()
+		code := receiveBoxes(t.Context(), f, laptopA, true, noPrompt(), &out, &out)
+		if code != 1 || time.Since(start) != 5*time.Minute || len(registeredBoxes()) != 12 || isRegistered("box12") || !strings.Contains(out.String(), errTransfer.Error()) {
+			t.Fatal(code, time.Since(start), registeredBoxes(), out.String())
+		}
+	})
+}
+
+func TestJoinReviewExpired(t *testing.T) {
+	f := joinOffers(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer r.Close()
+		defer time.AfterFunc(16*time.Minute, func() { w.Close() }).Stop()
+		var out bytes.Buffer
+		start := time.Now()
+		code := receiveBoxes(t.Context(), f, laptopA, false, prompt.New(r, &out, true), &out, &out)
+		if code != 1 || time.Since(start) != 15*time.Minute || len(registeredBoxes()) != 0 ||
+			!strings.Contains(out.String(), "15-minute review expired. Run keelbox invite again, then keelbox join") ||
+			!strings.Contains(out.String(), "The SSH key may already have access") {
+			t.Fatal(code, time.Since(start), out.String())
 		}
 	})
 }

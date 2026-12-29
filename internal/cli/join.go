@@ -95,7 +95,29 @@ func (b *boxFile) matchesRegistration(ctx context.Context) bool {
 		return false
 	}
 	local, err := exportBox(ctx, cfg, st)
-	return err == nil && local != nil && provider.SamePins(local.pins(), b.pins())
+	if err != nil || local == nil {
+		return false
+	}
+	// First contact may pin only Ed25519. A local export can include
+	// other types too. This receipt never adds or replaces a pin.
+	byType := func(file *boxFile) map[string][]provider.HostKey {
+		keys := make(map[string][]provider.HostKey)
+		for _, k := range file.pins() {
+			keys[k.Type] = append(keys[k.Type], k)
+		}
+		return keys
+	}
+	have := byType(local)
+	matched := false
+	for typ, keys := range byType(b) {
+		if pins, ok := have[typ]; ok {
+			if !provider.SamePins(pins, keys) {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
 }
 
 func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *prompt.Prompter, out, stderr io.Writer) int {
@@ -106,12 +128,13 @@ func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *p
 		kind byte
 	}
 	var existing []receipt
-	c := transfer{Conn: conn, until: time.Now().Add(reviewWait + transferIO)}
+	c := transfer{Conn: conn}
+	wait := reviewWait + transferIO
 	code := 0
 	checks := 0
 	files := 0
 	for {
-		k, b, err := c.read(time.Until(c.until))
+		k, b, err := c.read(wait)
 		if err != nil {
 			fail(stderr, err)
 			return 1
@@ -125,7 +148,8 @@ func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *p
 			return exitDeclined
 		case msgProbe:
 			if checks == 0 {
-				c.until = time.Now().Add(transferWait + transferIO)
+				c.until = time.Now().Add(grantBatchWait + transferIO)
+				wait = transferWait + transferIO
 			}
 			checks++
 			if checks > maxInviteBoxes || c.send(msgPresent, nil) != nil {

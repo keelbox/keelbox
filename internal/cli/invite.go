@@ -63,6 +63,23 @@ func cmdInvite(ctx context.Context, pos []string, p *prompt.Prompter, out, stder
 	return offerBoxes(ctx, c, name, boxes, p, out, stderr)
 }
 
+// Check the whole registry, including boxes outside this invitation. A
+// rebuilt box can have a new DNS label, and a device can change its name.
+func warnRegisteredBox(out io.Writer, remote net.Addr, name string) {
+	host, _, _ := net.SplitHostPort(remote.String())
+	for _, box := range registeredBoxes() {
+		cfg, err := loadConfig(boxConfigPath(box))
+		if err != nil || cfg.Box != box {
+			cfg = &config.Config{Box: box} // still check the default record
+		}
+		record, ok := loadRecord(cfg)
+		label, _, _ := strings.Cut(record.TailnetName, ".")
+		if strings.EqualFold(name, box) || ok && (record.TailnetHost == host || strings.EqualFold(label, name)) {
+			fmt.Fprintf(out, "Stop. This is a registered box (%s). Decline if you are adding a laptop.\n", box)
+		}
+	}
+}
+
 func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []string, p *prompt.Prompter, out, stderr io.Writer) int {
 	c := transfer{Conn: conn}
 	kind, data, err := c.read(transferIO)
@@ -77,11 +94,9 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 	}
 	fp := keyInfo(req.key).Fingerprint
 	fmt.Fprintf(out, "Tailscale device %s\n", tailName)
-	if isRegistered(strings.ToLower(tailName)) {
-		fmt.Fprintln(out, "Stop. This is a registered box. Decline if you are adding a laptop.")
-	}
+	warnRegisteredBox(out, conn.RemoteAddr(), tailName)
 	if !strings.EqualFold(req.name, tailName) {
-		fmt.Fprintf(out, "Warning! It calls itself %s (%s). Trust the Tailscale name above.\n", req.name, req.system)
+		fmt.Fprintf(out, "Warning! It calls itself %s (%s). If %s is not the computer you are adding, press Enter to decline.\n", req.name, req.system, tailName)
 	}
 	fmt.Fprintf(out, "Admin and agent access to %s\nSSH key %s\n", strings.Join(boxes, ", "), fp)
 	fmt.Fprintln(out, "Decline unless this fingerprint matches the one on the other computer.")
@@ -105,25 +120,38 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 	}()
 	code := 0
 	sent := map[string]bool{}
-	c.until = time.Now().Add(transferWait)
-	batch, cancel := context.WithDeadline(ctx, c.until)
-	defer cancel()
-	for _, box := range boxes {
+	// Bound the grants separately from the connection. Even when a grant
+	// times out, the joiner needs the finish frame to import earlier files.
+	batch, stop := context.WithTimeout(ctx, grantBatchWait)
+	defer stop()
+	remaining := boxes
+	for len(remaining) > 0 && batch.Err() == nil {
+		box := remaining[0]
 		// Check that the joiner is still here after the prompt and between
 		// boxes. A lost connection during a write still needs the warning.
 		if c.send(msgProbe, nil) != nil {
 			fail(stderr, errTransfer)
 			return 1
 		}
-		if k, _, err := c.read(transferIO); err != nil || k != msgPresent || batch.Err() != nil {
+		if k, _, err := c.read(transferIO); err != nil || k != msgPresent {
 			fail(stderr, errTransfer)
 			return 1
 		}
-		data, err := grantBox(batch, box, req.key, p, stderr, pending)
+		if batch.Err() != nil {
+			break
+		}
+		grant, cancel := context.WithTimeout(batch, transferWait)
+		data, err := grantBox(grant, box, req.key, p, stderr, pending)
+		expired := grant.Err() != nil
+		cancel()
 		if stoppedAtQuestion.Load() {
 			stopSaid.Store(len(pending) != 0)
 			return exitInterrupted
 		}
+		if expired {
+			break
+		}
+		remaining = remaining[1:]
 		if err != nil {
 			fmt.Fprintf(out, "  %-10s %v\n", box, err)
 			code = 1
@@ -140,12 +168,22 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 		}
 		sent[box] = true
 	}
+	if ctx.Err() != nil {
+		return exitInterrupted
+	}
+	if len(remaining) > 0 {
+		failf(stderr, "time ran out. To continue, run keelbox invite %s, then keelbox join on the other computer", strings.Join(remaining, " "))
+		code = 1
+	}
 	if c.send(msgFinished, nil) != nil {
 		fail(stderr, errTransfer)
 		return 1
 	}
 	// Allow one review and one batch of imports, including the receipts.
 	c.until = time.Now().Add(reviewWait + transferWait + transferIO)
+	if len(sent) > 0 {
+		fmt.Fprintln(out, "Waiting for the other computer to review the boxes (up to 15 minutes) and import them (up to 5 minutes).")
+	}
 	for {
 		kind, b, err := c.read(time.Until(c.until))
 		if err != nil {
@@ -167,11 +205,11 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 		}
 		delete(pending, box)
 	}
-	if len(pending) > 0 {
+	if len(pending) > 0 || code != 0 {
 		return 1
 	}
 	fmt.Fprintln(out, "Done.")
-	return code
+	return 0
 }
 
 func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr io.Writer, pending map[string]bool) ([]byte, error) {
@@ -185,7 +223,14 @@ func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr i
 		return nil, err
 	}
 	q := keyRequest{Box: box, Add: key}
-	result, code := applyKeyRequest(ctx, cfg, options{configFile: boxConfigPath(box)}, q, p, stderr, func() {
+	path := boxConfigPath(box)
+	if err := checkGrantConfig(path, q); err != nil {
+		return nil, fmt.Errorf("cannot update %s (%w). Check the directory permissions and put each SSH key on its own line, then run keelbox invite %s", tildePath(path), err, box)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, stderr, func() {
 		pending[box] = true
 	})
 	if code != 0 {

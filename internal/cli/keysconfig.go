@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/modules"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -42,32 +44,64 @@ func keyEditAdvice(cfg *config.Config, r keyResult) string {
 	return b.String()
 }
 
+// Try the invitation's two edits without publishing them. The real reply
+// may recover other grants too, so editKeyConfig reads the file again.
+func checkGrantConfig(path string, q keyRequest) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || real == modules.ConfigPath {
+		return err // root updates the applied copy
+	}
+	keys := []string{q.Add}
+	if _, err := editedKeyConfig(real, q, keyResult{Changed: true, Managed: keysOnBox{keys, keys}}); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(real), durable.TempPrefix(real)+"*")
+	if err != nil {
+		return err
+	}
+	defer tmp.Close()
+	return os.Remove(tmp.Name())
+}
+
 // editKeyConfig follows the same read, check and durable replace as
-// addPackagesToConfig. Resolve old file references here so that copying
-// the edited config to another computer cannot change which key it means.
+// addPackagesToConfig.
 func editKeyConfig(path string, q keyRequest, r keyResult) error {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(real)
+	doc, err := editedKeyConfig(real, q, r)
+	if err != nil || doc == nil {
+		return err
+	}
+	fi, err := os.Stat(real)
 	if err != nil {
 		return err
+	}
+	return replaceFile(real, doc, fi)
+}
+
+// Resolve old file references here so that copying the edited config to
+// another computer cannot change which key it means. Nil means no edit.
+func editedKeyConfig(real string, q keyRequest, r keyResult) ([]byte, error) {
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return nil, err
 	}
 	cfg, err := config.Parse(data, real)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if cfg.Box != q.Box {
-		return errors.New("the box name changed")
+		return nil, errors.New("the box name changed")
 	}
 	k, err := configKeys(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !r.Changed && len(takenOff(r.Managed, k)) == 0 &&
 		(r.Removed == "" || !hasSSHKey(k.Admin, r.Removed) && !hasSSHKey(k.Agent, r.Removed)) {
-		return nil
+		return nil, nil
 	}
 	if r.Removed != "" {
 		k.Admin = withoutSSHKey(k.Admin, r.Removed)
@@ -94,25 +128,21 @@ func editKeyConfig(path string, q keyRequest, r keyResult) error {
 		}
 		doc, err = keyListEdit(doc, a.name, a.keys)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if doc == string(data) {
-		return nil
+		return nil, nil
 	}
 	next, err := config.Parse([]byte(doc), real)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	got, err := configKeys(next)
 	if err != nil || !sameKeys(got, k) {
-		return errors.New("the edited file would give different keys")
+		return nil, errors.New("the edited file would give different keys")
 	}
-	fi, err := os.Stat(real)
-	if err != nil {
-		return err
-	}
-	return replaceFile(real, []byte(doc), fi)
+	return []byte(doc), nil
 }
 
 func yamlPair(m *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
