@@ -740,8 +740,8 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res("User " + user + " may run the following commands on testbox:\n" + strings.Join(rules, "\n") + "\n")
 	case "ps":
-		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C") {
-			return res("SUPGID\n-\n")
+		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "cgroup:128,supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C") {
+			return res(groupRows("-"))
 		}
 		return failed(c)
 	case "id":

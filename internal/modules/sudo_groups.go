@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,31 +12,45 @@ import (
 	"github.com/keelbox/keelbox/internal/system"
 )
 
+// Match only the system daemon's cgroup v2 roots, never a name chosen
+// under a delegated user slice.
+var systemDockerCgroup = regexp.MustCompile(`^0::/(system\.slice/docker-[0-9a-f]{64}\.scope|docker/[0-9a-f]{64})(/|$)`)
+
 func processGroupIDs(ctx context.Context, x system.Executor, user string) (map[string]bool, bool) {
 	// Keep the heading. With no matching processes ps prints just the
-	// heading and exits 1. Request no process names or arguments.
-	cmd := system.C("ps", "-ww", "-u", user, "-o", "supgid")
+	// heading and exits 1. ps truncates non-final columns even with -ww.
+	// 128 covers both Docker prefixes. Leave the group list last.
+	cmd := system.C("ps", "-ww", "-u", user, "-o", "cgroup:128,supgid")
 	cmd.Env = []string{"LC_ALL=C"}
 	r, err := x.Run(ctx, cmd)
 	header, rows, _ := strings.Cut(r.Stdout, "\n")
-	if strings.TrimSpace(header) != "SUPGID" {
+	if strings.Join(strings.Fields(header), " ") != "CGROUP SUPGID" {
 		return nil, false
 	}
 	if r.ExitCode == 1 && rows == "" && r.Stderr == "" {
 		return nil, true
 	}
 	held := make(map[string]bool)
-	complete := err == nil && r.Stderr == ""
-	for row := range strings.FieldsSeq(rows) {
-		if row == "-" { // No supplementary groups.
+	complete := err == nil && r.Stderr == "" && rows != ""
+	for row := range strings.Lines(rows) {
+		// A cgroup name can contain spaces. Read the IDs from the right.
+		row = strings.TrimSpace(row)
+		i := strings.LastIndexAny(row, " \t")
+		if i < 0 || !strings.HasPrefix(row, "0::/") {
+			complete = false
 			continue
 		}
-		for gid := range strings.SplitSeq(row, ",") {
+		ids := row[i+1:]
+		if ids == "-" { // No supplementary groups.
+			continue
+		}
+		container := systemDockerCgroup.MatchString(strings.TrimSpace(row[:i]))
+		for gid := range strings.SplitSeq(ids, ",") {
 			if _, err := strconv.ParseUint(gid, 10, 32); err != nil {
 				complete = false
-				continue
+			} else if !container {
+				held[gid] = true
 			}
-			held[gid] = true
 		}
 	}
 	return held, complete
@@ -43,7 +58,7 @@ func processGroupIDs(ctx context.Context, x system.Executor, user string) (map[s
 
 // sudo -l -U sees today's account. Classic sudo can still honour a group
 // held by a process that started before the account lost it (ADR 0118).
-func retainedGroups(ctx context.Context, e *engine.Env) (groups []string, complete bool) {
+func retainedGroups(ctx context.Context, e *engine.Env, subjects []sudoSubject) (groups []string, complete bool) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	user := e.Cfg.Users.Agent.Name
@@ -67,26 +82,34 @@ func retainedGroups(ctx context.Context, e *engine.Env) (groups []string, comple
 
 	// Rootless containers can have the agent's UID and unrelated mapped
 	// GIDs. Only report groups named in policy or managed by keelbox.
-	watched := map[string]bool{"sudo": true}
-	for _, subject := range sudoersSubjects(e.X) {
-		if group, ok := strings.CutPrefix(subject.name, "%"); ok && simpleGroup.MatchString(group) {
+	watched := map[string]bool{"sudo": true, "docker": e.Cfg.Docker()}
+	numeric := make(map[string]bool)
+	for _, subject := range subjects {
+		if gid, ok := strings.CutPrefix(subject.name, "%#"); ok && held[gid] {
+			numeric[gid] = true
+		} else if group, ok := strings.CutPrefix(subject.name, "%"); ok {
 			watched[group] = true
 		}
 	}
-	watched["docker"] = e.Cfg.Docker()
 	entries, err := system.Output(ctx, e.X, system.C("getent", "group"))
 	if err != nil || entries == "" {
-		return nil, false
+		complete = false
 	}
-	for line := range strings.SplitSeq(entries, "\n") {
+	for line := range strings.Lines(entries) {
 		fields := strings.SplitN(line, ":", 4)
 		if len(fields) != 4 {
 			complete = false
 			continue
 		}
-		if watched[fields[0]] && held[fields[2]] {
-			groups = append(groups, fields[0])
+		name, gid := fields[0], fields[2]
+		if held[gid] && (watched[name] || numeric[gid]) && simpleGroup.MatchString(name) {
+			groups = append(groups, name)
+			delete(numeric, gid)
 		}
+	}
+	// A numeric rule still names the GID if the group was deleted.
+	for gid := range numeric {
+		groups = append(groups, "GID "+gid)
 	}
 	slices.Sort(groups)
 	return slices.Compact(groups), complete

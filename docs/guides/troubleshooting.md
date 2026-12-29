@@ -203,7 +203,7 @@ sudo visudo -c
 sudo /usr/bin/sudo -n -l -U agent
 ```
 
-`sudo.ws` exists only on Ubuntu 26.04. It can honour rules that `sudo` skips. For `/usr/bin/sudo.ws`, use these commands.
+For sudo-rs use `sudo visudo-rs -c` if installed. Ubuntu 26.04's `sudo.ws` can honour rules sudo-rs skips.
 
 ```sh
 sudo visudo.ws -c
@@ -214,11 +214,11 @@ For direct or primary group grants, edit the named file with `sudo visudo -f /et
 
 ### A running process keeps a group
 
-Removing the agent from a group leaves running processes with their old groups. Classic sudo can still honour them even when `sudo -l -U agent` refuses the account.
+Classic sudo can honour groups a process holds even when `sudo -l -U agent` refuses the account.
 
-In `auto` and `manual`, `agent-sudo` fails if a process retains `sudo`, a group named in sudoers or, where keelbox manages Docker, `docker`. It warns if it cannot check processes. Apply warns in both cases.
+In `auto` and `manual`, `agent-sudo` fails on extra groups matching `sudo`, a [sudoers group](../security-model.md#agent-to-root-through-package-requests) or, where keelbox manages Docker, `docker`. An incomplete check warns. Apply only warns.
 
-For a supplementary `%build` grant, run `sudo gpasswd -d agent build` as admin. After removing membership, including through apply, run `keelbox reboot acme` to end the old processes.
+For a supplementary `%build` grant, run `sudo gpasswd -d agent build` as admin. After removing membership, run `keelbox reboot acme` to end old processes. If the group returns, check systemd units with `User=agent` for `Group=build` or `SupplementaryGroups=build`. Substitute your account and group.
 
 ### An SSH setting
 

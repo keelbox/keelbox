@@ -87,7 +87,7 @@ func TestApplyWarnsAboutSSHOverride(t *testing.T) {
 	x.AddFile(file, "PasswordAuthentication yes\n", 0o644)
 	x.AddFile("/usr/bin/sudo", "", 0o755)
 	x.OK("/usr/bin/sudo -n -l -U agent", "User agent is not allowed to run sudo on acme.\n")
-	x.OK("ps -ww -u agent -o supgid", "SUPGID\n-\n")
+	x.OK("ps -ww -u agent -o cgroup:128,supgid", "CGROUP SUPGID\n0::/user.slice -\n")
 	x.OK("sshd -T", "passwordauthentication yes\nkbdinteractiveauthentication no\npermitrootlogin no\npermitemptypasswords no\npubkeyauthentication yes\nauthenticationmethods publickey\nx11forwarding no\nallowagentforwarding no\n")
 	var out bytes.Buffer
 	if code := Apply(t.Context(), e, []engine.Module{appliedHost{}}, "", &out, &out); code != 0 || strings.Contains(out.String(), "box matches the config") || !strings.Contains(out.String(), "warning: SSH password authentication is on") || !strings.Contains(out.String(), "sudoedit "+file) {
@@ -103,7 +103,7 @@ func TestApplyReportsEffectiveAccess(t *testing.T) {
 		{"rule", "auto", grant, "", "sudo lists a rule for agent"},
 		{"diagnostic", "manual", denied, "/etc/sudoers:4:1: syntax error", "every sudo doctor checked refuses the agent"},
 		{"unreadable", "manual", "", "", "could not check"},
-		{"processes", "manual", denied, "", "Running processes for agent still hold the removed groups docker, sudo"},
+		{"processes", "manual", denied, "", "Running processes for agent hold the groups docker, sudo, which the account does not have"},
 		{"ps failed", "auto", denied, "", "Doctor could not check the groups"},
 		{"X11", "auto", denied, "", "SSH X11 forwarding is on"},
 		{"denied", "auto", denied, "", ""},
@@ -116,11 +116,11 @@ func TestApplyReportsEffectiveAccess(t *testing.T) {
 			x := e.X.(*system.Fake)
 			x.AddFile("/usr/bin/sudo", "", 0o755)
 			x.On("/usr/bin/sudo -n -l -U agent", system.Result{Stdout: tc.stdout, Stderr: tc.stderr})
-			const ps = "ps -ww -u agent -o supgid"
-			x.OK(ps, "SUPGID\n-\n")
+			const ps = "ps -ww -u agent -o cgroup:128,supgid"
+			x.OK(ps, "CGROUP SUPGID\n0::/user.slice -\n")
 			switch tc.name {
 			case "processes":
-				x.OK(ps, "SUPGID\n27,990,1002\n")
+				x.OK(ps, "CGROUP SUPGID\n0::/user.slice 27,990,1002\n")
 				x.OK("id -G agent", "1002\n")
 				x.OK("getent group", "sudo:x:27:admin\ndocker:x:990:\n")
 			case "ps failed":

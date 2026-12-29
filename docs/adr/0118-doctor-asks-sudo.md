@@ -27,3 +27,15 @@ Removing a supplementary group changes the account, but running processes keep t
 In `auto` and `manual`, compare `ps` supplementary group IDs for the agent's processes with `id -G` for the account. Fail `agent-sudo` on a retained `sudo` group, `docker` where keelbox manages Docker, or a named group in a sudoers user list. This extends the use of the file search above. It identifies groups to check, without deciding which commands sudo allows. Ignore unrelated IDs because rootless containers can share the agent's UID with different group mappings.
 
 Warn if the process check is incomplete. Apply reports the same findings as warnings. Name retained groups and recommend `keelbox reboot BOX` to end the old processes. Offer group removal only for supplementary memberships. For a primary group, suggest editing the rule.
+
+## Process check details, 2026-12-29
+
+The system Docker daemon can run a container with the agent's UID and unrelated host GIDs. Read the cgroup and supplementary IDs in one `ps` snapshot. Keep the IDs last because `ps` truncates earlier columns even with `-ww`. Ignore only the system daemon's [cgroup v2 trees](https://docs.docker.com/engine/containers/runmetrics/) rooted at `/system.slice/docker-ID.scope` (systemd) or `/docker/ID` (cgroupfs), with a full 64-digit hexadecimal ID.
+
+Doctor sees paths from the host. The agent can name cgroups under its delegated user slice, including rootless Docker scopes. The [kernel's migration rules](https://docs.kernel.org/admin-guide/cgroup-v2.html#delegation-containment) keep the agent from moving a process into either system tree because it lacks write access to `cgroup.procs` at their common ancestor. Creating a PID namespace leaves the host path unchanged.
+
+Search [user lists and aliases](https://manpages.ubuntu.com/manpages/noble/man5/sudoers.5.html) in `/etc/sudoers`, `/etc/sudoers-rs` and eligible files in `/etc/sudoers.d`. Match simple group names, including quoted names, against `getent group` and `%#GID` directly against retained IDs. This includes `%docker` even with `runtime.docker: false`. Files included from outside `/etc/sudoers.d` are not searched for group names or IDs. The sudo listings still check the account's grants.
+
+An unreadable row, failed lookup or unreadable policy file or directory makes the process check incomplete. Missing policy paths are allowed. Mark a warning for an incomplete check alone as flaky so scheduled doctor waits for a second run. A listed grant or a matching retained group still fails immediately.
+
+A unit can give the agent a supplementary group it never had on the account. If rebooting does not clear the finding, check units with `User=` set to the agent. For diagnostics from the two explicit sudo-rs paths, recommend `sudo visudo-rs -c` when installed. The default `visudo` follows the selected sudo alternative.

@@ -1510,9 +1510,13 @@ func doctorRetainedGroupCheck(t *testing.T, host, cfg string, denied *regexp.Reg
 	if exit(err) != 1 || !regexp.MustCompile(`(?m)^  FAIL  agent-sudo +.*\b`+group+`\b.*keelbox reboot `).MatchString(out) {
 		t.Errorf("doctor while the process holds %s: %v\n%s", group, err, out)
 	}
-	// Leave the group and its rule in place. Only the process goes away.
+	// Keep the rule and the same numeric IDs, now held only by a process
+	// in a container on the system daemon.
 	must(t, host, "admin", "sudo systemctl stop "+unit)
+	must(t, host, "admin", "sudo docker run -d --rm --name "+group+
+		" --user $(id -u agent):$(id -g agent) --group-add $(getent group "+group+" | cut -d: -f3) busybox sleep 600")
+	defer must(t, host, "admin", "sudo docker rm -f "+group)
 	if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) {
-		t.Fatalf("doctor after stopping the process holding %s: %v\n%s", group, err, out)
+		t.Fatalf("doctor with only a system container holding %s: %v\n%s", group, err, out)
 	}
 }

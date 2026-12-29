@@ -271,7 +271,7 @@ func TestUbuntuSudoListings(t *testing.T) {
 			}
 			s.On(bin+" -n", system.Result{Stdout: denied, Stderr: resolve})
 			s.Calls = nil
-			f := sudoPolicy(t.Context(), e)
+			f := sudoPolicy(t.Context(), e, nil)
 			want := []string{plain}
 			if bin != plain {
 				want = append(want, bin)
@@ -352,7 +352,7 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 	const plain, classic, rust, cargo = "/usr/bin/sudo", "/usr/bin/sudo.ws", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo"
 	check := func(level engine.Level, flaky bool, want ...string) {
 		t.Helper()
-		f := sudoPolicy(t.Context(), e)
+		f := sudoPolicy(t.Context(), e, nil)
 		if f.Level != level || f.Flaky != flaky || strings.Contains(f.Detail, "private-argument") || level == engine.LevelFail && strings.Contains(f.Detail, "refuses") {
 			t.Errorf("want %s, flaky %t: %+v", level, flaky, f)
 		}
@@ -374,8 +374,17 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 	check(engine.LevelFail, false, rust+" lists a rule")
 	s.On(rust+" -n", system.Result{Stdout: denied, Stderr: resolve + diag})
 	check(engine.LevelWarn, false, "every sudo doctor checked refuses the agent", rust+" skips a line at /etc/sudoers-rs:2", "sudo visudo -c")
+	s.Files["/usr/bin/visudo-rs"] = &system.FakeFile{Target: "../lib/cargo/bin/visudo"}
+	check(engine.LevelWarn, false, "sudo visudo -c")
+	s.AddFile("/usr/lib/cargo/bin/visudo", "", 0o644)
+	check(engine.LevelWarn, false, "sudo visudo -c")
+	s.AddFile("/usr/lib/cargo/bin/visudo", "", 0o755)
 	s.On(rust+" -n", system.Result{Stdout: denied, Stderr: resolve + "private-argument\n"})
-	check(engine.LevelWarn, false, rust+" printed a message", "sudo visudo -c")
+	check(engine.LevelWarn, false, rust+" printed a message", "sudo visudo-rs -c")
+	s.OK(rust+" -n", denied)
+	s.OK(cargo+" -n", "unexpected answer")
+	check(engine.LevelFail, false, cargo+" -l output", "sudo visudo-rs -c")
+	s.OK(cargo+" -n", denied)
 	s.Files[classic] = &system.FakeFile{Target: classic}
 	check(engine.LevelFail, false, "could not check", classic, "sudo visudo.ws -c")
 	s.Files[classic] = &system.FakeFile{Target: "/home/agent/sudo"}
@@ -385,7 +394,6 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 		t.Error("followed a link into the agent's home as root")
 	}
 	s.AddFile(classic, "", 0o755)
-	s.OK(rust+" -n", denied)
 	s.On(classic+" -n", system.Result{Stdout: denied, Stderr: diag})
 	check(engine.LevelWarn, false, classic+" skips a line", "then sudo visudo.ws -c")
 	s.On(classic+" -n", system.Result{Stdout: denied, Stderr: "private-argument\n"})
@@ -399,7 +407,7 @@ func TestSudoRequiresEveryAnswer(t *testing.T) {
 	})
 	check(engine.LevelFail, true, "could not check", classic)
 	s.OK(rust+" -n", "unexpected answer")
-	check(engine.LevelFail, false, "could not check", classic, rust, "sudo visudo.ws -c", "sudo visudo -c")
+	check(engine.LevelFail, false, "could not check", classic, rust, "sudo visudo.ws -c", "sudo visudo-rs -c")
 	s.AddFile(plain, "", 0o755)
 	s.OK(plain+" -n", allowed)
 	s.OK(cargo+" -n", allowed)

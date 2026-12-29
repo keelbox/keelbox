@@ -2,6 +2,8 @@ package modules
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"regexp"
 	"strings"
 	"time"
@@ -17,17 +19,19 @@ var sudoAllowed = regexp.MustCompile(`(?ms)^User (\S+) may run the following com
 var sudoHostWarning = regexp.MustCompile(`(?m)^sudo: unable to resolve host [^\n]+\n?`)
 var sudoLocation = regexp.MustCompile(`^(/etc/sudoers(?:-rs)?(?:\.d/[A-Za-z0-9._@+/-]+)?:\d+):\d+:`)
 
-// Both doctor and apply need the account's current policy and the groups
-// still held by processes that started before a membership change.
+// Doctor and apply compare the account's policy with the groups its
+// running processes hold. A systemd unit can add groups at startup.
 func verifyAgentSudo(ctx context.Context, e *engine.Env) engine.Finding {
-	f := sudoPolicy(ctx, e)
-	groups, complete := retainedGroups(ctx, e)
+	subjects, readable := sudoersSubjects(e.X)
+	f := sudoPolicy(ctx, e, subjects)
+	groups, complete := retainedGroups(ctx, e, subjects)
+	complete = complete && readable
 	if complete && len(groups) == 0 {
 		return f
 	}
 	var details []string
 	if f.Level == engine.LevelOK {
-		f.Level = engine.LevelWarn
+		f.Level, f.Flaky = engine.LevelWarn, true
 	} else {
 		details = append(details, f.Detail)
 	}
@@ -36,7 +40,9 @@ func verifyAgentSudo(ctx context.Context, e *engine.Env) engine.Finding {
 	}
 	if len(groups) > 0 {
 		f.Level, f.Flaky = engine.LevelFail, false
-		details = append(details, "Running processes for "+e.Cfg.Users.Agent.Name+" still hold the removed "+verb(len(groups), "group ", "groups ")+strings.Join(groups, ", ")+". Run keelbox reboot "+e.Cfg.Box)
+		user := e.Cfg.Users.Agent.Name
+		details = append(details, "Running processes for "+user+" hold the "+verb(len(groups), "group ", "groups ")+strings.Join(groups, ", ")+", which the account does not have. "+
+			"If this persists after reboot, check Group= and SupplementaryGroups= in systemd units with User="+user+". Run keelbox reboot "+e.Cfg.Box)
 	}
 	f.Detail = strings.Join(details, ". ")
 	return f
@@ -44,15 +50,20 @@ func verifyAgentSudo(ctx context.Context, e *engine.Env) engine.Finding {
 
 // Ubuntu can install both implementations. They can read different policies
 // and disagree even on a rule in the same file (ADR 0118).
-func sudoPolicy(ctx context.Context, e *engine.Env) engine.Finding {
+func sudoPolicy(ctx context.Context, e *engine.Env, subjects []sudoSubject) engine.Finding {
 	const mod, check = "permissions", "agent-sudo"
 	user := e.Cfg.Users.Agent.Name
 	seen := make(map[system.FileID]bool)
 	var grants, problems, messages, checks []string
 	checkPolicy := func(bin string) {
 		cmd := "sudo visudo -c"
-		if bin == "/usr/bin/sudo.ws" {
+		switch bin {
+		case "/usr/bin/sudo.ws":
 			cmd = "sudo visudo.ws -c"
+		case "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo":
+			if st, err := system.FollowStat(e.X, "/usr/bin/visudo-rs"); err == nil && st.Exists && !st.IsDir && st.Mode&0o111 != 0 {
+				cmd = "sudo visudo-rs -c"
+			}
 		}
 		if !contains(checks, cmd) {
 			checks = append(checks, cmd)
@@ -136,7 +147,7 @@ func sudoPolicy(ctx context.Context, e *engine.Env) engine.Finding {
 		grants = append(grants, problem)
 	}
 	if len(grants) > 0 {
-		return fail(mod, check, strings.Join(grants, ". ")+". "+sudoFix(ctx, e))
+		return fail(mod, check, strings.Join(grants, ". ")+". "+sudoFix(ctx, e, subjects))
 	}
 	if len(messages) > 0 {
 		return warn(mod, check, "every sudo doctor checked refuses the agent, but "+strings.Join(messages, " and ")+". Run "+adminCommand(e, strings.Join(checks, " and ")))
@@ -180,15 +191,16 @@ func sudoCommands(rules string) string {
 
 // Look only at user lists, not ALL in the host, run-as or command positions.
 // These names guide the process check and the fix. Only sudo lists grants.
-var sudoSubjects = regexp.MustCompile(`(?m)^[ \t]*([^#,\s]+(?:[ \t]*,[ \t]*[^,\s]+)*)[ \t]+[^=\n]+=`)
-var sudoUserAlias = regexp.MustCompile(`(?m)^[ \t]*User_Alias[ \t]+\w+[ \t]*=[ \t]*([^#\n]+)`)
+var sudoSubjects = regexp.MustCompile(`(?m)^[ \t]*([^#,\s][^,\s]*(?:[ \t]*,[ \t]*[^,\s]+)*)[ \t]+[^=\n]+=`)
+var sudoUserAlias = regexp.MustCompile(`(?m)^[ \t]*User_Alias[ \t]+((?:%#|[^#\n])+)`)
 var simpleGroup = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
 type sudoSubject struct{ name, path string }
 
-func sudoersSubjects(x system.Executor) []sudoSubject {
+func sudoersSubjects(x system.Executor) ([]sudoSubject, bool) {
 	paths := []string{"/etc/sudoers", "/etc/sudoers-rs"}
-	names, _ := x.ReadDir("/etc/sudoers.d")
+	names, err := x.ReadDir("/etc/sudoers.d")
+	complete := err == nil || errors.Is(err, fs.ErrNotExist)
 	for _, name := range names {
 		if !strings.Contains(name, ".") && !strings.HasSuffix(name, "~") {
 			paths = append(paths, "/etc/sudoers.d/"+name)
@@ -198,20 +210,34 @@ func sudoersSubjects(x system.Executor) []sudoSubject {
 	for _, p := range paths {
 		data, err := x.ReadFile(p)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				complete = false
+			}
 			continue
 		}
 		body := strings.ReplaceAll(string(data), "\\\n", " ")
-		lists := sudoSubjects.FindAllStringSubmatch(body, -1)
-		for _, m := range append(lists, sudoUserAlias.FindAllStringSubmatch(body, -1)...) {
-			for subject := range strings.SplitSeq(m[1], ",") {
-				subjects = append(subjects, sudoSubject{strings.TrimSpace(subject), p})
+		add := func(list string) {
+			for subject := range strings.SplitSeq(list, ",") {
+				name := strings.Trim(strings.TrimSpace(subject), `"`)
+				subjects = append(subjects, sudoSubject{name, p})
+			}
+		}
+		for _, m := range sudoSubjects.FindAllStringSubmatch(body, -1) {
+			add(m[1])
+		}
+		for _, m := range sudoUserAlias.FindAllStringSubmatch(body, -1) {
+			for alias := range strings.SplitSeq(m[1], ":") {
+				_, list, ok := strings.Cut(alias, "=")
+				if ok {
+					add(list)
+				}
 			}
 		}
 	}
-	return subjects
+	return subjects, complete
 }
 
-func sudoFix(ctx context.Context, e *engine.Env) string {
+func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 	user, box := e.Cfg.Users.Agent.Name, e.Cfg.Box
 	subjects := map[string]bool{user: true, "ALL": true}
 	groups, _ := UserGroups(ctx, e.X, user)
@@ -221,7 +247,7 @@ func sudoFix(ctx context.Context, e *engine.Env) string {
 	primary, err := system.Output(ctx, e.X, system.C("id", "-gn", user))
 	var edits, managed, memberships []string
 	var removeSudo bool
-	for _, subject := range sudoersSubjects(e.X) {
+	for _, subject := range policy {
 		name, p := subject.name, subject.path
 		if !subjects[name] {
 			continue

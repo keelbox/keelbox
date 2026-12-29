@@ -26,7 +26,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 
 | Control | Enforced by | Shown by |
 |---|---|---|
-| Root in an agent container is not root on the box | the agent's own rootless Docker daemon; the system daemon's socket is closed to the agent | doctor: `docker-rootless`, `docker-system-socket` |
+| Root in an agent container is not root on the box | Where keelbox manages Docker, it configures rootless Docker and removes the agent from `docker`. | doctor: `docker-rootless`, `docker-system-socket`, `agent-sudo` |
 | keelbox gives the agent no sudo in `manual` or `auto`. | Apply removes keelbox's agent sudoers file and the agent's `sudo` membership. | Doctor checks membership (`agent-not-sudo`), sudo rules and running processes (`agent-sudo`). |
 | Connections to the box's SSH port are refused to every account but root. So are link-local and cloud metadata addresses, bar four service accounts and those you name | an nftables table that matches the user ID owning a socket | doctor: `agent-net` |
 | SSH requires keys, refuses root and disables X11 forwarding. The agent gets no forwarded SSH agent. | sshd enforces the settings. tmux drops `SSH_AUTH_SOCK`. | Doctor checks `sshd -T`. Mismatches fail `ssh-password-auth`, `ssh-kbd-interactive`, `ssh-root-login`, `ssh-empty-passwords`, `ssh-pubkey`, `ssh-auth-methods` and `ssh-agent-forwarding`. Only `ssh-x11` warns. |
@@ -84,7 +84,7 @@ In the first three cases the agent meets sshd as an internet client does: keys o
 
 ### Agent to root through Docker
 
-The agent runs its own rootless Docker daemon, so root in its containers is an unprivileged subordinate UID on the box. The system daemon's socket, which is root-equivalent, is closed to it. Checked by doctor and the end-to-end test.
+Where keelbox manages Docker, the agent runs its own rootless daemon. Doctor and the end-to-end test check that the agent cannot use the system daemon's socket, which gives root access. Processes retaining the `docker` group can still open it.
 
 ### Agent to root through its own files
 
@@ -110,7 +110,9 @@ As root, doctor runs `sudo -n -l -U agent` with the configured account name. It 
 
 A single listed rule, missing sudo or an unreadable answer fails `agent-sudo`. If every sudo doctor checked refuses the agent, a skipped line or another diagnostic gives a warning. Doctor ignores host name lookup messages.
 
-Running processes keep their supplementary groups after the account loses them. Classic sudo can still honour those groups even when `sudo -l -U` refuses the account. Doctor compares the agent's processes with its current group IDs. A retained `sudo` group, a group named in a sudoers user list or, where keelbox manages Docker, `docker` fails `agent-sudo`. Doctor ignores unrelated IDs mapped by rootless containers and warns if it cannot check processes. Apply reports the same problems as warnings. Run `keelbox reboot acme` to end the old processes.
+Classic sudo can honour supplementary groups a process holds even when `sudo -l -U` refuses the account. Doctor compares the process groups with the agent's current groups. It excludes containers in the system Docker daemon's cgroups and checks rootless processes. An extra `sudo` group, a group in a sudoers user list or, where keelbox manages Docker, `docker` fails `agent-sudo`.
+
+Doctor looks for simple group names and numeric group IDs in `/etc/sudoers`, `/etc/sudoers-rs` and `/etc/sudoers.d`. It does not search files included from outside `/etc/sudoers.d` for group names. An unreadable policy or incomplete process check gives a warning. Apply reports failures as warnings. [What to do if a process keeps a group](guides/troubleshooting.md#a-running-process-keeps-a-group).
 
 For `keelbox install NAME`, root's service reads the request as the agent, at most 16 KiB and following no link, and:
 
@@ -209,7 +211,7 @@ A CLI's sandbox works inside the agent account, one command at a time. It runs t
 
 | What | keelbox, for every process the agent runs | A CLI's sandbox, for the commands it covers |
 |---|---|---|
-| sudo, the system Docker socket, writing root's files | The system Docker socket and root's files are refused. sudo is refused unless `full` or another rule grants it. Doctor checks sudo and the socket. | A command keeps the agent's rights or fewer. |
+| sudo, the system Docker socket, writing root's files | Without root access the agent cannot write root's files. sudo is refused unless `full` or another rule grants it. keelbox restricts the socket where it manages Docker. A process retaining `docker` can still open it. Doctor checks sudo, the socket and retained groups. | A command keeps the agent's rights or fewer. |
 | SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
 | Other outbound traffic | open | as the CLI's network setting decides |
 | Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
