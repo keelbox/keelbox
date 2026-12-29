@@ -347,7 +347,7 @@ func (b Block) Split(existing string) (before, body, after string, found bool) {
 		line, rest, _ := strings.Cut(existing[i:], "\n")
 		next := len(existing) - len(rest)
 		line = strings.TrimRight(line, " \t\r")
-		if start < 0 && line == begin {
+		if line == begin {
 			start, content = i, next
 		}
 		if start >= 0 && line == end {
@@ -366,9 +366,24 @@ func (b Block) Render(existing string) string {
 	if body == "" {
 		block = begin + "\n" + end + "\n"
 	}
-	if before, _, after, found := b.Split(existing); found {
-		return before + block + after
+	// A lost end marker leaves no way to tell where the user's lines
+	// resume. Drop only the stray begin marker, keeping those lines.
+	withoutBegin := func(s string) string {
+		if !strings.Contains(s, begin) {
+			return s
+		}
+		var kept strings.Builder
+		for line := range strings.SplitAfterSeq(s, "\n") {
+			if strings.TrimRight(line, " \t\r\n") != begin {
+				kept.WriteString(line)
+			}
+		}
+		return kept.String()
 	}
+	if before, _, after, found := b.Split(existing); found {
+		return withoutBegin(before) + block + withoutBegin(after)
+	}
+	existing = withoutBegin(existing)
 	if b.Top {
 		return block + existing
 	}

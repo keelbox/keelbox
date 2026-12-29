@@ -262,10 +262,34 @@ func TestBlockMarkerInComment(t *testing.T) {
 
 func TestBlockLostEndMarker(t *testing.T) {
 	b := Block{ID: "keys", Content: "new"}
+	begin, end := b.markers()
+	broken := "before\n" + begin + " \t\r\nold\n"
+	for _, suffix := range []string{"", begin + "\nstale\n" + end + "\n"} {
+		once := b.Render(broken + suffix)
+		if once != b.Render("before\nold\n") || b.Render(once) != once {
+			t.Fatalf("orphaned block after first render: %q", once)
+		}
+	}
+}
+
+func TestApplyStepKeepsHandAddedKeyAfterLostEndMarker(t *testing.T) {
+	x := system.NewFake()
+	x.AddUser("admin", 1000)
+	b := Block{ID: "keys", Path: "/home/admin/.ssh/authorized_keys", Owner: "admin", Mode: 0600, Content: "ssh-ed25519 AAAA managed"}
 	begin, _ := b.markers()
-	once := b.Render("before\n" + begin + "\nold\n")
-	if twice := b.Render(once); twice != b.Render("before\n") || b.Render(twice) != twice {
-		t.Fatalf("orphaned block after second render: %q", twice)
+	keys := b.Content + "\nssh-ed25519 BBBB by-hand\n"
+	if err := x.UserFS(b.Owner).WriteFile(b.Path, []byte(begin+"\n"+keys), b.Mode, b.Owner, ""); err != nil {
+		t.Fatal(err)
+	}
+	step := BlockStep("admin-ssh-keys", b)
+	if _, err := ApplyStep(t.Context(), env(x), "host", step); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(x.Files[b.Path].Data); got != keys+b.Render("") {
+		t.Fatalf("repaired file: %q", got)
+	}
+	if change, err := ApplyStep(t.Context(), env(x), "host", step); err != nil || change != nil {
+		t.Fatalf("second apply: %+v %v", change, err)
 	}
 }
 

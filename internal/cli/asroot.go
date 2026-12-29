@@ -52,7 +52,7 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 	// The child gets Ctrl-C from the terminal itself; envChild keeps it
 	// from repeating this process's note about it.
 	if cmd == "keys" {
-		args = append(args, "--preserve-env=SSH_CONNECTION")
+		args = append(args, "--preserve-env=SSH_CONNECTION,TMUX,STY")
 	}
 	args = append(args, "env", envChild+"=1", self)
 	commandAt := len(args)

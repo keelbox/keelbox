@@ -54,7 +54,7 @@ func sshLogins(ctx context.Context, x system.Executor) map[int]sshLogin {
 // A signal to the privileged monitor ends just its SSH connection. Never
 // signal a session scope, user slice, shell, or tmux server. FindProcess
 // holds a pidfd on Ubuntu while we recheck the process and signal it.
-func sshConnections(ctx context.Context, e *engine.Env, remove string) (mine string, ended int, unknown bool) {
+func sshConnections(ctx context.Context, e *engine.Env, remove string, signalled map[int]uint64) (mine string, ended int, unknown bool) {
 	ps, err := system.Output(ctx, e.X, system.C("ps", "-eo", "pid=,ppid=,uid=,comm="))
 	if err != nil {
 		return "", 0, true
@@ -110,8 +110,11 @@ func sshConnections(ctx context.Context, e *engine.Env, remove string) (mine str
 			mine = login.fingerprint
 		case strings.HasPrefix(e.SSHConnection, login.peer+" "):
 			unknown = true
-		case remove != "" && login.fingerprint == remove:
+		case remove != "" && login.fingerprint == remove && signalled[pid] != start:
 			if signalSSHMonitor(p) == nil {
+				// The monitor may still be closing on the second pass.
+				// A reused PID with a new start time is a new connection.
+				signalled[pid] = start
 				ended++
 			} else {
 				unknown = true

@@ -35,12 +35,15 @@ func serveKeyRequest(ctx context.Context, x system.Executor, lockFile, request s
 	connection := os.Getenv("KEELBOX_SSH_CONNECTION")
 	if connection == "" {
 		connection = os.Getenv("SSH_CONNECTION")
-		if connection != "" {
-			// A public key found on the box cannot identify its SSH client.
-			q.Mine = ""
-		} else if q.Remove != "" && os.Getenv("SUDO_USER") != "" && os.Getenv(envChild) == "" {
+		if connection == "" && q.Remove != "" && os.Getenv("SUDO_USER") != "" && os.Getenv(envChild) == "" {
 			failf(stderr, "sudo may have dropped the SSH connection details. Try again without sudo by running %s", q.retry(q.Box))
 			return 1
+		}
+		if connection != "" || os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+			// A public key found on the box cannot identify its SSH client.
+			// An old pane may have no SSH_CONNECTION at all.
+			q.localSession = true
+			q.Mine = ""
 		}
 	}
 	r, err := runKeys(ctx, x, q, lockFile, connection)
@@ -95,7 +98,7 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 		return r, err
 	}
 	if q.Add == "" {
-		if fp, _, _ := sshConnections(ctx, e, ""); fp != "" {
+		if fp, _, _ := sshConnections(ctx, e, "", nil); fp != "" {
 			q.Mine = fp
 		} else if connection != "" && !q.ExplicitIdentity {
 			// ssh-agent may have supplied a different key from the default.
@@ -143,7 +146,10 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 		if err != nil {
 			return r, err
 		}
-		if connection != "" && q.Mine == "" && hasSSHKey(k.Admin, r.Removed) {
+		if (connection != "" || q.localSession) && q.Mine == "" && hasSSHKey(k.Admin, r.Removed) {
+			if q.localSession {
+				return r, fmt.Errorf("cannot identify the key this computer uses. In a shell outside tmux or screen, or from another computer with admin access, run %s", q.retry(q.Box))
+			}
 			return r, fmt.Errorf("cannot identify the key this computer uses. On your computer set target.ssh.identity_file to the path of your admin private key, then run %s", q.retry(q.Box))
 		}
 		// An older config can contain non-printing characters in a comment.
@@ -172,7 +178,7 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 	r.Changed, err = r.writeKeys(e, k, adding, data, marked, oldMarks != len(marked))
 	if err != nil {
 		if r.Changed && q.Add != "" {
-			return r, fmt.Errorf("%w.%s", err, q.addWarning())
+			return r, fmt.Errorf("%w.%s", err, q.addWarning(q.Box))
 		}
 		return r, fmt.Errorf("%w. Check the files and repeat %s", err, q.retry(q.Box))
 	}
@@ -181,7 +187,8 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 		fp := keyInfo(r.Removed).Fingerprint
 		// Close connections before the agent can delay its edits, then
 		// check again for logins made while those files still held the key.
-		_, before, _ := sshConnections(ctx, e, fp)
+		signalled := make(map[int]uint64)
+		_, before, _ := sshConnections(ctx, e, fp, signalled)
 		agent := e.AgentUser()
 		for _, b := range authorizedFiles(agent, k.Agent) {
 			edit, err := r.prepareEdit(e, b)
@@ -195,7 +202,7 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 				r.AgentErrors = append(r.AgentErrors, fmt.Sprintf("%v. The key may still open %s. %s. Then run keelbox keys remove %s %s", err, agent.Name, fix, q.Box, fp))
 			}
 		}
-		_, after, unknown := sshConnections(ctx, e, fp)
+		_, after, unknown := sshConnections(ctx, e, fp, signalled)
 		r.Notes = append(r.Notes, connectionNote(before, after, unknown))
 	}
 	return r, nil
@@ -238,8 +245,8 @@ func selectKey(k keysOnBox, marked []string, q keyRequest) (string, error) {
 
 const maxAuthorizedKeys = 256 << 10
 
-// Fields splits here, but OpenSSH can skip whitespace within the blob.
-const ambiguousSpace = "\v\f\r"
+// OpenSSH can skip whitespace in the blob or stop at a NUL.
+const ambiguousSpace = "\v\f\r\x00"
 
 // OpenSSH skips one options field. Only a backslash immediately before
 // a double quote escapes it. Never print or execute the options.
@@ -306,7 +313,7 @@ func (r *keyResult) readAuthorized(e *engine.Env, b engine.Block, requireMatch b
 		}
 		if key := authorizedLine(line); key == "" || !validKeyLine(keyBlob(key)) {
 			if requireMatch && strings.ContainsAny(line, ambiguousSpace) {
-				return "", fmt.Errorf("cannot check a key with embedded whitespace in %s. Repair the line with sudo -u %s nano %s", b.Path, b.Owner, b.Path)
+				return text, fmt.Errorf("cannot check a key with embedded whitespace or NUL in %s. Repair the line with sudo -u %s nano %s", b.Path, b.Owner, b.Path)
 			}
 			bad++
 		}
@@ -434,18 +441,21 @@ func sameKeys(a, b keysOnBox) bool {
 type keyEdit struct {
 	block         engine.Block
 	before, after string
+	unconfirmed   error
 }
 
 func (r *keyResult) prepareEdit(e *engine.Env, b engine.Block) (keyEdit, error) {
 	cur, err := r.readAuthorized(e, b, r.Removed != "")
-	if err != nil {
+	// Only an ambiguous line returns the file with an error. On the
+	// agent, remove exact matches before reporting that uncertainty.
+	if err != nil && (cur == "" || b.Owner != e.Cfg.Users.Agent.Name) {
 		return keyEdit{}, err
 	}
 	after := renderKeys(b, cur, r.Removed)
 	if len(after) > maxAuthorizedKeys {
 		return keyEdit{}, fmt.Errorf("%s would be too large", b.Path)
 	}
-	return keyEdit{b, cur, after}, nil
+	return keyEdit{b, cur, after, err}, nil
 }
 
 func (f keyEdit) apply(e *engine.Env) error {
@@ -458,7 +468,7 @@ func (f keyEdit) apply(e *engine.Env) error {
 	if got, err := readAuthorized(e, b); err != nil || got != f.after {
 		return fmt.Errorf("could not confirm %s", b.Path)
 	}
-	return nil
+	return f.unconfirmed
 }
 
 // The record precedes the blocks. On removal only the admin's files

@@ -24,6 +24,7 @@ import (
 type keyRequest struct {
 	Box, Add, Remove, Mine      string
 	AgentOnly, ExplicitIdentity bool
+	localSession                bool // set on the box for a local SSH, tmux or screen session
 }
 
 type keyResult struct {
@@ -168,7 +169,7 @@ func (q keyRequest) retry(ref string) string {
 }
 
 // Once writes begin, even a failed add can have granted access.
-func (q keyRequest) addWarning() string {
+func (q keyRequest) addWarning(ref string) string {
 	if q.Add == "" {
 		return ""
 	}
@@ -176,7 +177,7 @@ func (q keyRequest) addWarning() string {
 	if q.AgentOnly {
 		account = "the agent account"
 	}
-	return fmt.Sprintf("\nThis key may already open %s. To revoke it, run keelbox keys remove %s %s", account, q.Box, keyInfo(q.Add).Fingerprint)
+	return fmt.Sprintf("\nThis key may already open %s. To revoke it, run keelbox keys remove %s %s", account, ref, keyInfo(q.Add).Fingerprint)
 }
 
 func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, out, stderr io.Writer) int {
@@ -236,7 +237,13 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	if sh.ssh != nil {
 		sh.ssh.Stdout = &result
 		if err := sh.ssh.RunKeys(ctx, string(data)); err != nil {
-			return exitCode(sshFailure(ctx, err, cfg, sh.ssh, o, "keys"), stderr)
+			failure := sshFailure(ctx, err, cfg, sh.ssh, o, "keys")
+			// Only the command after upload returns ssh's exit error.
+			var ee *exec.ExitError
+			if q.Add != "" && errors.As(err, &ee) && (ee.ExitCode() == 255 || ee.ExitCode() < 0) {
+				failure = fmt.Errorf("%w%s", failure, q.addWarning(ref))
+			}
+			return exitCode(failure, stderr)
 		}
 	} else if os.Geteuid() == 0 {
 		if code := keysHereAsRoot(ctx, string(data), &result, stderr); code != 0 {
@@ -248,7 +255,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
 			return 1
 		}
-		args := []string{"--preserve-env=SSH_CONNECTION", "env", envChild + "=1", self, "__keys", string(data)}
+		args := []string{"--preserve-env=SSH_CONNECTION,TMUX,STY", "env", envChild + "=1", self, "__keys", string(data)}
 		if !p.Interactive() {
 			args = append([]string{"-n"}, args...)
 		}
@@ -261,7 +268,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	}
 	var r keyResult
 	if json.Unmarshal(result.Bytes(), &r) != nil {
-		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning())
+		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning(ref))
 		return 1
 	}
 	for _, note := range r.Notes {
@@ -297,7 +304,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 		return 0
 	}
 	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
-		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning())
+		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning(ref))
 		return 1
 	}
 	for _, problem := range r.AgentErrors {
@@ -305,7 +312,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	}
 	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
 		if err := editKeyConfig(o.configFile, q, r); err != nil {
-			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning())
+			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning(ref))
 			return 1
 		}
 	}
