@@ -69,8 +69,9 @@ func privateKey(s string) bool {
 	return strings.Contains(s, "PRIVATE KEY") || strings.Contains(s, "PuTTY-User-Key-File-")
 }
 
+const maxKey = 16 << 10
+
 func publicLine(arg string) (string, error) {
-	const maxKey = 16 << 10
 	line := arg
 	if privateKey(line) {
 		return "", errPrivateKey
@@ -93,7 +94,12 @@ func publicLine(arg string) (string, error) {
 			return "", errPublicKey
 		}
 	}
-	if len(line) > maxKey {
+	return checkPublicLine(line)
+}
+
+// checkPublicLine never interprets a peer's input as a file name.
+func checkPublicLine(line string) (string, error) {
+	if privateKey(line) || len(line) > maxKey {
 		return "", errPublicKey
 	}
 	line = strings.TrimSpace(line)
@@ -226,53 +232,9 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	case "remove":
 		q.Remove = o.keyArg
 	}
-	// Keep prompts and host key notices out of the JSON.
-	sh, err := boxShell(ctx, cfg, o, cfg.Users.Admin.Name, stderr, stderr)
-	if err != nil {
-		fail(stderr, err)
-		return 1
-	}
-	data, _ := json.Marshal(q)
-	var result bytes.Buffer
-	if sh.ssh != nil {
-		sh.ssh.Stdout = &result
-		if err := sh.ssh.RunKeys(ctx, string(data)); err != nil {
-			failure := sshFailure(ctx, err, cfg, sh.ssh, o, "keys")
-			// Only the command after upload returns ssh's exit error.
-			var ee *exec.ExitError
-			if q.Add != "" && errors.As(err, &ee) && (ee.ExitCode() == 255 || ee.ExitCode() < 0) {
-				failure = fmt.Errorf("%w%s", failure, q.addWarning(ref))
-			}
-			return exitCode(failure, stderr)
-		}
-	} else if os.Geteuid() == 0 {
-		if code := keysHereAsRoot(ctx, string(data), &result, stderr); code != 0 {
-			return code
-		}
-	} else {
-		self, err := os.Executable()
-		if err != nil {
-			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
-			return 1
-		}
-		args := []string{"--preserve-env=SSH_CONNECTION,TMUX,STY", "env", envChild + "=1", self, "__keys", string(data)}
-		if !p.Interactive() {
-			args = append([]string{"-n"}, args...)
-		}
-		if code := sudoRun(args, &result, stderr); code != 0 {
-			if code == 1 && !p.Interactive() && sudoNeedsPassword() {
-				failf(stderr, "sudo asks for a password. In a terminal run %s", q.retry(ref))
-			}
-			return code
-		}
-	}
-	var r keyResult
-	if json.Unmarshal(result.Bytes(), &r) != nil {
-		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning(ref))
-		return 1
-	}
-	for _, note := range r.Notes {
-		notef(stderr, "%s", note)
+	r, code := applyKeyRequest(ctx, cfg, o, q, p, stderr)
+	if code != 0 {
+		return code
 	}
 	if o.sub == "" {
 		if o.json {
@@ -303,22 +265,6 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 		}
 		return 0
 	}
-	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
-		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning(ref))
-		return 1
-	}
-	for _, problem := range r.AgentErrors {
-		failf(stderr, "admin revocation finished, agent revocation incomplete. %s", problem)
-	}
-	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
-		if err := editKeyConfig(o.configFile, q, r); err != nil {
-			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning(ref))
-			return 1
-		}
-	}
-	if len(r.AgentErrors) > 0 {
-		return 1
-	}
 	switch {
 	case r.Removed != "":
 		fmt.Fprintf(out, "Removed %s from %s.\n", keyLabel(r.Removed), q.Box)
@@ -328,4 +274,77 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 		fmt.Fprintf(out, "Added %s to %s.\n", keyLabel(q.Add), q.Box)
 	}
 	return 0
+}
+
+// applyKeyRequest is shared by keys and an approved invitation.
+func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, stderr io.Writer) (keyResult, int) {
+	var r keyResult
+	ref := boxRef(cfg, o.configFile)
+	// Keep prompts and host key notices out of the JSON.
+	sh, err := boxShell(ctx, cfg, o, cfg.Users.Admin.Name, stderr, stderr)
+	if err != nil {
+		fail(stderr, err)
+		return r, 1
+	}
+	data, _ := json.Marshal(q)
+	var result bytes.Buffer
+	if sh.ssh != nil {
+		sh.ssh.Stdout = &result
+		if err := sh.ssh.RunKeys(ctx, string(data)); err != nil {
+			failure := sshFailure(ctx, err, cfg, sh.ssh, o, "keys")
+			// Only the command after upload returns ssh's exit error.
+			var ee *exec.ExitError
+			if q.Add != "" && errors.As(err, &ee) && (ee.ExitCode() == 255 || ee.ExitCode() < 0) {
+				failure = fmt.Errorf("%w%s", failure, q.addWarning(ref))
+			}
+			return r, exitCode(failure, stderr)
+		}
+	} else if os.Geteuid() == 0 {
+		if code := keysHereAsRoot(ctx, string(data), &result, stderr); code != 0 {
+			return r, code
+		}
+	} else {
+		self, err := os.Executable()
+		if err != nil {
+			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
+			return r, 1
+		}
+		args := []string{"--preserve-env=SSH_CONNECTION,TMUX,STY", "env", envChild + "=1", self, "__keys", string(data)}
+		if !p.Interactive() {
+			args = append([]string{"-n"}, args...)
+		}
+		if code := sudoRun(args, &result, stderr); code != 0 {
+			if code == 1 && !p.Interactive() && sudoNeedsPassword() {
+				failf(stderr, "sudo asks for a password. In a terminal run %s", q.retry(ref))
+			}
+			return r, code
+		}
+	}
+	if json.Unmarshal(result.Bytes(), &r) != nil {
+		failf(stderr, "could not read the reply from %s. Check with keelbox keys %s%s", cfg.Box, ref, q.addWarning(ref))
+		return r, 1
+	}
+	for _, note := range r.Notes {
+		notef(stderr, "%s", note)
+	}
+	if q.Add == "" && q.Remove == "" {
+		return r, 0
+	}
+	if len(r.Managed.Admin) == 0 || q.Remove != "" && r.Removed == "" || q.Add != "" && (!hasSSHKey(r.Managed.Agent, q.Add) || !q.AgentOnly && !hasSSHKey(r.Managed.Admin, q.Add)) {
+		failf(stderr, "could not confirm the key change. Check with keelbox keys %s%s", ref, q.addWarning(ref))
+		return r, 1
+	}
+	for _, problem := range r.AgentErrors {
+		failf(stderr, "admin revocation finished, agent revocation incomplete. %s", problem)
+	}
+	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
+		if err := editKeyConfig(o.configFile, q, r); err != nil {
+			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), q.addWarning(ref))
+			return r, 1
+		}
+	}
+	if len(r.AgentErrors) > 0 {
+		return r, 1
+	}
+	return r, 0
 }

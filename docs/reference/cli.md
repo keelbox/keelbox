@@ -34,6 +34,8 @@ Use:
   attach [box]              open the agent's tmux session
   ssh [box] [-- command]    open a shell on the box as the agent, or run one command
   keys [box]                list, add or remove SSH keys on a box
+  invite [BOX...]           give another computer access to your boxes
+  join [CODE]               add boxes with a code from keelbox invite
   export BOX [FILE]         write a box file for another computer
   import FILE               add a box from another computer
   ssh-config                let ssh, scp and editors reach each box as BOX.keelbox
@@ -838,6 +840,42 @@ Flags:
 
 Removal matches the exact key type and encoded data for admin and agent only. With `users.lock_cloud_user: false`, the image account may retain the key and passwordless sudo.
 
+### invite
+
+<!-- keelbox invite --help: begin -->
+```text
+keelbox invite [BOX...]: give another computer access to your boxes.
+Run on the first computer. Both computers need the same Tailscale account.
+Invite covers all registered boxes unless you name some. Check the other
+computer before granting admin and agent access. The code lasts 15 minutes.
+
+Examples:
+  keelbox invite           all boxes
+  keelbox invite acme lab  just these two
+```
+<!-- keelbox invite --help: end -->
+
+[Invitation limits](../security-model.md#invitations-to-another-computer).
+
+### join
+
+<!-- keelbox join --help: begin -->
+```text
+keelbox join [CODE]: add boxes with a code from keelbox invite.
+Run on the new computer. Omit the code to enter it out of shell history.
+Check the addresses, host keys and access warnings before accepting.
+Boxes already registered here stay as they are.
+
+Examples:
+  keelbox join K7Q-2M9  use the code from the first computer
+
+Flags:
+  --yes  accept the new boxes and host keys without asking
+```
+<!-- keelbox join --help: end -->
+
+[From a second computer](../guides/sessions.md#from-a-second-computer).
+
 ### export
 
 <!-- keelbox export --help: begin -->
@@ -1259,7 +1297,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--mine` | `keys` | Print this computer's public key. |
 | `--agent-only` | `keys` | Add only for the agent. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `import` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |

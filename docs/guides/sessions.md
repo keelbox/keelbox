@@ -58,16 +58,23 @@ Put settings after `source-file` in `~/.tmux.conf`. The options `@resurrect-save
 
 ## From a second computer
 
-1. On the new computer, run `keelbox keys --mine`. Copy only the public line.
-2. On the first computer, paste that line in quotes. Check the fingerprint before confirming.
+Use the same Tailscale account.
 
-   ```sh
-   keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
-   ```
+1. Run `keelbox invite` (all boxes) or `keelbox invite acme`.
+2. Run the displayed `keelbox join` command on the new computer.
+3. Compare the names and SSH fingerprint before granting admin and agent access, including sudo. Check addresses, host keys and warnings. Accept, then run `keelbox attach acme`.
 
-   This grants agent and admin access, including sudo. For the agent alone add `--agent-only`.
-3. On the first computer, run `keelbox export acme`. Send `acme.keelbox` directly to the new computer. A VM or local box needs a tailnet address.
-4. On the new computer, run `keelbox import acme.keelbox`. Check addresses, fingerprints and access before confirming. If needed, set `target.ssh.identity_file` to the private key here.
-5. Join the tailnet if public SSH has closed. Run `keelbox attach acme`.
+[If join fails](troubleshooting.md#join-finds-no-invitation), transfer by hand.
 
-To withdraw access, run `keelbox keys remove acme me@laptop` from another computer. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).
+### By hand
+
+Copy `keelbox keys --mine` output from the new computer. On the first, check the fingerprint. For agent access alone add `--agent-only`.
+
+```sh
+keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
+keelbox export acme
+```
+
+Send `acme.keelbox` directly. Run `keelbox import acme.keelbox` there. Check addresses and fingerprints. A VM or local box needs a tailnet address. Set `target.ssh.identity_file` for a non-default key.
+
+Withdraw access with `keelbox keys remove acme me@laptop` from another computer. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).

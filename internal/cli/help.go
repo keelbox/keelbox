@@ -266,6 +266,27 @@ var commands = []cmdDoc{
 		},
 	},
 	{
+		name: "invite", args: "[BOX...]", group: "Use",
+		summary: "give another computer access to your boxes",
+		about: []string{
+			"Run on the first computer. Both computers need the same Tailscale account.",
+			"Invite covers all registered boxes unless you name some. Check the other",
+			"computer before granting admin and agent access. The code lasts 15 minutes.",
+		},
+		examples: []example{{"keelbox invite", "all boxes"}, {"keelbox invite acme lab", "just these two"}},
+	},
+	{
+		name: "join", args: "[CODE]", group: "Use",
+		summary: "add boxes with a code from keelbox invite",
+		about: []string{
+			"Run on the new computer. Omit the code to enter it out of shell history.",
+			"Check the addresses, host keys and access warnings before accepting.",
+			"Boxes already registered here stay as they are.",
+		},
+		examples: []example{{"keelbox join K7Q-2M9", "use the code from the first computer"}},
+		flags:    []flagDoc{{"--yes", "accept the new boxes and host keys without asking"}},
+	},
+	{
 		name: "export", args: "BOX [FILE]", group: "Use",
 		summary: "write a box file for another computer",
 		about: []string{

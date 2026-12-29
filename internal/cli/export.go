@@ -37,9 +37,8 @@ func cmdExport(ctx context.Context, pos []string, stdout, stderr io.Writer) int 
 		return 2
 	}
 	ref := boxRef(c, path)
-	raw, readErr := os.ReadFile(upStatePath(c.Box))
-	st, ok := decodeUpState(raw, readErr)
-	if !errors.Is(readErr, os.ErrNotExist) && (!ok || st.Stage != stageReady) {
+	st, ready := exportState(c.Box)
+	if !ready {
 		failf(stderr, "finish setting up %s before exporting it. Run keelbox up %s", c.Box, c.Box)
 		return 1
 	}
@@ -84,6 +83,15 @@ func cmdExport(ctx context.Context, pos []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(out, "%s arrives as provider ssh over the tailnet. Only its host can start, stop, resize or delete it.\n", c.Box)
 	}
 	return 0
+}
+
+func exportState(box string) (upState, bool) {
+	raw, readErr := os.ReadFile(upStatePath(box))
+	st, ok := decodeUpState(raw, readErr)
+	if !errors.Is(readErr, os.ErrNotExist) && (!ok || st.Stage != stageReady) {
+		return upState{}, false
+	}
+	return st, true
 }
 
 // cloudAccountField names the setting to check on the second computer

@@ -31,6 +31,14 @@ sudo tail -n 5 /var/lib/keelbox/logbook.jsonl | jq .
 
 ## Connecting
 
+### Join finds no invitation
+
+Check `tailscale status` on both computers. Use the same account, untagged devices and IPv4. Allow TCP port 42763 between them. An invitation ends after one use, three failed attempts or 15 minutes. Run `keelbox invite acme` again and use the new code, or [transfer by hand](sessions.md#by-hand).
+
+### No import confirmed
+
+The key may already grant admin access. Check `keelbox keys acme`. Repeat `keelbox invite acme` and `keelbox join` to finish. Existing registrations stay unchanged. To withdraw access instead, run the printed `keelbox keys remove` command. For a parked box run `keelbox resume acme` first.
+
 ### Public SSH stays open
 
 `public SSH stays open: ...` after an apply, or a `public-ssh` warning in doctor. keelbox closes SSH from the internet only once it has reached the box over the tailnet. If the box is not on the tailnet:

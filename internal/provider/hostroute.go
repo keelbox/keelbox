@@ -191,12 +191,18 @@ func knownToUser(ctx context.Context, r Route, offered []HostKey) []HostKey {
 // tailnetStatus is the local tailscale status --json, nil when there is
 // no tailscale here. Tests replace it.
 var tailnetStatus = func(ctx context.Context) []byte {
+	return TailscaleJSON(ctx, "status")
+}
+
+// TailscaleJSON runs a local read-only query, including with the macOS
+// app's bundled CLI when there is no working tailscale on PATH.
+func TailscaleJSON(ctx context.Context, command string, args ...string) []byte {
 	for _, bin := range []string{"tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"} {
 		path, err := exec.LookPath(bin)
 		if err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(ctx, path, "status", "--json").Output()
+		out, err := exec.CommandContext(ctx, path, append([]string{command, "--json"}, args...)...).Output()
 		if err == nil {
 			return out
 		}

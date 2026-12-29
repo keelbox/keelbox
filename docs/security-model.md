@@ -38,7 +38,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 | The agent's memory is capped: 90% of RAM by default | a systemd slice with root-owned drop-ins | doctor: `agent-limits` |
 | The first SSH connection reaches the server keelbox set up | a pinned host key in keelbox's own `known_hosts` | unit tests; doctor has no check |
 | Downloads other than the agent CLIs are the ones the release names | checksums and key fingerprints in the release manifest; the release key's signature on keelbox's binaries | unit tests and the installer's test |
-| Secrets stay out of arguments, environment, output and the logbook | root-only files, passed by path | the end-to-end test, for backup and channel secrets |
+| Box secrets stay out of arguments, environment, output and the logbook | root-only files, passed by path | the end-to-end test, for backup and channel secrets |
 
 ## What is not stopped
 
@@ -139,6 +139,16 @@ After checking the admin files, `keys remove` asks sshd to end other connections
 keelbox connects with `StrictHostKeyChecking=yes` against its own `known_hosts`. It trusts a host key only when the config pins it, keelbox generated it and passed it in the server's user data, or, at a terminal, one of these vouches for it: your own `known_hosts` files already hold it for that host; the address is an untagged machine on your tailnet owned by your own Tailscale user, reached without a jump host with Tailscale routing the tailnet (not userspace networking), which Tailscale has authenticated with its node key, and keelbox fetches the key from the address it checked; or you confirm the fingerprint. On first connection without a terminal only the first two apply. The metadata service may serve user data to anything on the server, so that key is single-use: keelbox replaces it at the first connection with keys made on the server. On AWS the instance's keys before the launch script runs are refused, and on Google Cloud the guest agent is told not to replace the keys. Checked by unit tests; doctor has no check.
 
 [`keelbox import`](reference/cli.md#import) can also install pins offline. The file supplies both the addresses and their keys. Anyone who changes it can substitute both or change what a later apply does. Accept only a file you trust. Import shows the host and login fingerprints and the full config it will save. It flags public SSH, agent sudo and disabled firewall management before asking. It requires confirmation or `--yes`. It rejects conflicting pins and accepts only listed settings. Review the saved config and run `keelbox plan acme` before applying. Unit tests check the preview and refusals.
+
+### Invitations to another computer
+
+[`keelbox invite`](reference/cli.md#invite) listens on this computer's Tailscale IPv4 address, TCP 42763, while waiting. It checks the connection with `tailscale whois`. Both devices must belong to the same user and have no tags. One invitation covers up to 128 boxes. An agent on a box may meet that test. It can stall connections or end an invitation by spending all three guesses.
+
+The six characters give 30 random bits. CPace checks the code against each TLS 1.3 connection before either computer sends names, SSH keys or settings. Relaying messages between two TLS connections fails confirmation. A false listener gets one guess per join run. The exchange gives it no offline password check. The generator calculation takes variable time, so timings may disclose information about the code. Unit tests check the protocol vectors, relay rejection and attempt limits.
+
+Use the displayed command only on a computer you trust. Other local users may see the code in process arguments or shell history. The code expires after one use or 15 minutes. Run `keelbox join` without arguments for hidden input.
+
+Check the claimed name against the Tailscale name and compare the SSH fingerprint on both screens. A yes grants admin and agent access even if import fails or you decline it. Join checks files and pins as import does. Review the saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
 
 ### The image's default account
 

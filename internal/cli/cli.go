@@ -398,6 +398,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	o, pos, err := parse(cmd, args[1:], stderr)
 	if err != nil {
+		if cmd == "join" {
+			// Never quote a mistyped code, even one starting with a dash.
+			err = errors.New("give one invitation code. See keelbox help join")
+		}
 		fail(stderr, err)
 		return 2
 	}
@@ -422,6 +426,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		m, _ := manifest.ForChannel("stable")
 		fmt.Fprintf(stdout, "keelbox %s (release %s, %s, %s/%s)\n", version.String(), m.Release, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
+	case "invite":
+		return cmdInvite(ctx, pos, terminalPrompt(ctx, stdout, style), stdout, stderr)
+	case "join":
+		return cmdJoin(ctx, o, pos, terminalPrompt(ctx, stdout, style), stdout, stderr)
 	case "export":
 		return cmdExport(ctx, pos, stdout, stderr)
 	case "import":

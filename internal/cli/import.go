@@ -29,32 +29,17 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 		defer f.Close()
 		in = f
 	}
-	b, err := readBoxFile(in)
+	b, data, err := readImport(in)
 	if err != nil {
 		failf(stderr, "%v. Get a fresh box file from the first computer, then run %s", err, again)
 		return 2
 	}
 	c := &b.Config
-	data, err := c.Marshal()
-	if err != nil {
-		failf(stderr, "%v. Get a fresh box file from the first computer, then run %s", err, again)
-		return 2
-	}
-	fmt.Fprintf(stdout, "Box %s (%s) at %s\n", b.Box, c.Target.Provider, strings.Join(b.names(), ", "))
-	if b.Parked != nil {
-		fmt.Fprintf(stdout, "Parked since %s\n", day(b.Parked.Since))
-	}
-	for _, key := range b.pins() {
-		fmt.Fprintf(stdout, "  %s %s\n", key.Type, key.Fingerprint())
-	}
+	b.showImport(stdout)
 	showLoginAccess(stdout, c)
 	fmt.Fprintf(stdout, "\nConfig to save in %s\n%s\n", tildePath(boxConfigPath(b.Box)), data)
-	if err := canImport(b.Box); err != nil {
+	if err := b.checkImport(again); err != nil {
 		fail(stderr, err)
-		return 1
-	}
-	if err := provider.FromConfig(c).CheckPins(b.names(), b.pins()); err != nil {
-		fail(stderr, pinFix(c, err, again))
 		return 1
 	}
 	if !o.yes {
@@ -96,6 +81,37 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 	return 0
 }
 
+func readImport(in io.Reader) (*boxFile, []byte, error) {
+	b, err := readBoxFile(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := b.Config.Marshal()
+	return b, data, err
+}
+
+func (b *boxFile) showImport(out io.Writer) {
+	c := &b.Config
+	fmt.Fprintf(out, "Box %s (%s) at %s\n", b.Box, c.Target.Provider, strings.Join(b.names(), ", "))
+	if b.Parked != nil {
+		fmt.Fprintf(out, "Parked since %s\n", day(b.Parked.Since))
+	}
+	for _, key := range b.pins() {
+		fmt.Fprintf(out, "  %s %s\n", key.Type, key.Fingerprint())
+	}
+	showAccessWarnings(out, c)
+}
+
+func (b *boxFile) checkImport(again string) error {
+	if err := canImport(b.Box); err != nil {
+		return err
+	}
+	if err := provider.FromConfig(&b.Config).CheckPins(b.names(), b.pins()); err != nil {
+		return pinFix(&b.Config, err, again)
+	}
+	return nil
+}
+
 func pinFix(c *config.Config, err error, again string) error {
 	conflict, ok := errors.AsType[*provider.PinConflict](err)
 	if !ok {
@@ -110,7 +126,7 @@ func pinFix(c *config.Config, err error, again string) error {
 	return fmt.Errorf("%w. Check the address and fingerprints in %s's console. Only if the local pin is stale, run ssh-keygen -R %s -f %s", err, c.Box, quoteSh(conflict.Name), path)
 }
 
-func showLoginAccess(out io.Writer, c *config.Config) {
+func showAccessWarnings(out io.Writer, c *config.Config) {
 	if !c.Tailscale() {
 		fmt.Fprintln(out, "  Tailscale is off. Applying this config allows SSH from the internet.")
 	} else if c.PublicSSHMode() == config.PublicSSHOpen {
@@ -122,6 +138,9 @@ func showLoginAccess(out io.Writer, c *config.Config) {
 	if !c.FirewallEnabled() {
 		fmt.Fprintln(out, "  keelbox will leave the host firewall unmanaged.")
 	}
+}
+
+func showLoginAccess(out io.Writer, c *config.Config) {
 	show := func(role string, acct config.Account) {
 		for _, key := range acct.SSHAuthorizedKeys {
 			fmt.Fprintf(out, "  %s login %s %s\n", role, acct.Name, keyLabel(key))
