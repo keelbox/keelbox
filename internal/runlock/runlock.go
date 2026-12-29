@@ -98,7 +98,12 @@ func DayTwo(applyPath, dayTwoPath string, wait time.Duration) (*Lock, *Lock, err
 // holds only this while it reads, and takes the day-two lock (Own) only
 // for the short work on shared state.
 func Shared(applyPath string) (*Lock, error) {
-	return take(applyPath, syscall.LOCK_SH, 0)
+	return SharedWait(applyPath, 0)
+}
+
+// SharedWait takes the apply lock shared, waiting up to wait for a writer.
+func SharedWait(applyPath string, wait time.Duration) (*Lock, error) {
+	return take(applyPath, syscall.LOCK_SH, wait)
 }
 
 // Own takes the day-two lock exclusively, waiting up to wait.

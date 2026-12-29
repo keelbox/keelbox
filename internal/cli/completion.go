@@ -51,7 +51,9 @@ func flagNames(c cmdDoc) []string {
 }
 
 // takesBox reports whether a command's argument is a box.
-func takesBox(c cmdDoc) bool { return strings.Contains(c.args, "[box]") }
+func takesBox(c cmdDoc) bool {
+	return c.name == "invite" || c.name == "export" || strings.Contains(c.args, "[box]")
+}
 
 func commandNames() []string {
 	var out []string

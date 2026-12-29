@@ -185,6 +185,19 @@ func remoteControlLogin(ctx context.Context, cfg *config.Config, sh *shell, p *p
 		v.line(stdout, name, v.st.Dim("○"), "Claude Code Remote Control waits for the claude-code sign-in")
 		return false
 	}
+	// The second computer need not know the projects directory. Read
+	// the installed unit as the agent and validate the relative name
+	// before using it on the terminal.
+	if cfg.KeepOnBox && cfg.Sessions.RemoteControl.Directory == "" {
+		out, err := sh.output(ctx, "dir=$("+userctl+"show -p WorkingDirectory --value "+modules.RemoteControlUnit+`) && printf '%s' "${dir#"$HOME/"}"`)
+		local := *cfg
+		local.Sessions.RemoteControl.Directory = out
+		if err != nil || out == "" || !local.RemoteControl() || local.Validate() != nil {
+			v.line(stderr, name, v.st.Bang(), "Check the Remote Control directory with keelbox doctor "+cfg.Box)
+			return false
+		}
+		cfg = &local
+	}
 	// A server whose first-run questions are known to be unanswered cannot
 	// stay up: go straight to the questions, without starting it and
 	// waiting most of a minute to see it fail.

@@ -19,6 +19,8 @@ type upState struct {
 	Stage string `json:"stage"` // the last stage completed
 	// Address is the server's public address, once known.
 	Address string `json:"address,omitempty"`
+	// Imported marks a ready box whose SSH addresses and pins came together.
+	Imported bool `json:"imported,omitempty"`
 	// Bootstrap is the account the first apply connects as.
 	Bootstrap string `json:"bootstrap_user,omitempty"`
 	// SudoPassword is set when the bootstrap account's sudo asks for a

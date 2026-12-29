@@ -249,3 +249,61 @@ func TestDeferredStepStaysPendingWithoutFailing(t *testing.T) {
 		t.Errorf("res=%+v", res)
 	}
 }
+
+func TestBlockMarkerInComment(t *testing.T) {
+	b := Block{ID: "keys", Content: "first # <<< keelbox keys <<<\nsecond"}
+	prefix := "outside # >>> keelbox keys >>>\n"
+	text := b.Render(prefix) + "after\n"
+	before, body, after, ok := b.Split(text)
+	if !ok || before != prefix || body != b.Content+"\n" || after != "after\n" || b.Render(text) != text {
+		t.Fatalf("split %q into %q %q %q", text, before, body, after)
+	}
+}
+
+func TestBlockLostEndMarker(t *testing.T) {
+	b := Block{ID: "keys", Content: "new"}
+	begin, end := b.markers()
+	broken := "before\n" + begin + " \t\r\nold\n"
+	for _, suffix := range []string{"", begin + "\nstale\n" + end + "\n"} {
+		once := b.Render(broken + suffix)
+		if once != b.Render("before\nold\n") || b.Render(once) != once {
+			t.Fatalf("orphaned block after first render: %q", once)
+		}
+	}
+	complete := b.Render("before\n")
+	if got := b.Render(complete + begin + "\nafter\n"); got != complete+"after\n" {
+		t.Fatalf("stray begin after a complete block: %q", got)
+	}
+}
+
+func TestApplyStepKeepsHandAddedKeyAfterLostEndMarker(t *testing.T) {
+	x := system.NewFake()
+	x.AddUser("admin", 1000)
+	b := Block{ID: "keys", Path: "/home/admin/.ssh/authorized_keys", Owner: "admin", Mode: 0600, Content: "ssh-ed25519 AAAA managed"}
+	begin, _ := b.markers()
+	keys := b.Content + "\nssh-ed25519 BBBB by-hand\n"
+	if err := x.UserFS(b.Owner).WriteFile(b.Path, []byte(begin+"\n"+keys), b.Mode, b.Owner, ""); err != nil {
+		t.Fatal(err)
+	}
+	step := BlockStep("admin-ssh-keys", b)
+	if _, err := ApplyStep(t.Context(), env(x), "host", step); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(x.Files[b.Path].Data); got != keys+b.Render("") {
+		t.Fatalf("repaired file: %q", got)
+	}
+	if change, err := ApplyStep(t.Context(), env(x), "host", step); err != nil || change != nil {
+		t.Fatalf("second apply: %+v %v", change, err)
+	}
+}
+
+func TestBlockMarkerWhitespace(t *testing.T) {
+	b := Block{ID: "keys", Content: "new"}
+	for _, end := range []string{"\r\n", " \t\n", " \t\r\n"} {
+		text := "before\n# >>> keelbox keys >>>" + end + "old" + end + "# <<< keelbox keys <<<" + end + "after\n"
+		before, body, after, ok := b.Split(text)
+		if !ok || body != "old"+end || before != "before\n" || after != "after\n" || b.Render(text) != b.Render(before)+after {
+			t.Fatalf("split %q into %q %q %q", text, before, body, after)
+		}
+	}
+}

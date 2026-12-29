@@ -4,9 +4,9 @@
 // in it: on ext4 a new file's data can be written many seconds after its
 // name. An empty executable run by a shell prints nothing and exits 0.
 //
-// Each write goes to a temporary file in the same directory, which is
-// flushed to the disk, renamed over the target, and then the directory is
-// flushed so that the rename itself is on the disk too.
+// Except for CreateDirect, each write goes to a temporary file in the
+// same directory. We flush the file, publish it and flush the directory
+// so that the name itself is on the disk too.
 package durable
 
 import (
@@ -36,9 +36,44 @@ func WriteFile(path string, data []byte, perm fs.FileMode) error {
 	})
 }
 
+// CreateFile publishes a complete file only if path is still unused.
+// A hard link, unlike a rename, fails if another writer got there first.
+func CreateFile(path string, data []byte, perm fs.FileMode) error {
+	return write(path, perm, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	}, os.Link)
+}
+
+// CreateDirect writes a new file on media that may lack hard links.
+// The name is visible while writing. Only use this for exports.
+func CreateDirect(path string, data []byte, perm fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = fsync(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = SyncDir(filepath.Dir(path))
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}
+
 // Write is WriteFile for content that fill writes to the temporary file,
 // which fill may also give an owner. The mode is set before fill runs.
 func Write(path string, perm fs.FileMode, fill func(*os.File) error) error {
+	return write(path, perm, fill, os.Rename)
+}
+
+func write(path string, perm fs.FileMode, fill func(*os.File) error, publish func(string, string) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), TempPrefix(path)+"*")
 	if err != nil {
 		return err
@@ -57,7 +92,7 @@ func Write(path string, perm fs.FileMode, fill func(*os.File) error) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := publish(tmp.Name(), path); err != nil {
 		return err
 	}
 	return confirm(path)

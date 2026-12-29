@@ -54,18 +54,17 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
 			return nil, err
 		}
-		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+		return &shell{ssh: sshTargetFor(ctx, cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
-		cl, err := openCloudKnown(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), boxRef(cfg, o.configFile), stdout)
+		_, srv, public, err := cloudTarget(ctx, cfg, o, !o.requireCloud, stdout)
 		if err != nil {
 			return nil, err
 		}
-		public, _, err := cloudPublic(ctx, cl, cfg, boxRef(cfg, o.configFile))
-		if err != nil {
-			return nil, err
+		if srv != nil && srv.stopped {
+			return nil, fmt.Errorf("%s is stopped. Start it with keelbox resume %s", cfg.Box, boxRef(cfg, o.configFile))
 		}
-		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, public, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+		return &shell{ssh: sshTargetFor(ctx, cfg, reach(ctx, cfg, public, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	return nil, fmt.Errorf("unknown provider %q", cfg.Target.Provider)
 }
@@ -560,7 +559,23 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 	if !again {
 		already = signedInAlready(states)
 	}
-	defer func() { noteSignedIn(cfg, o, append(already, res.signed...)) }()
+	defer func() {
+		signed := append(already, res.signed...)
+		noteSignedIn(cfg, o, signed)
+		// VM connections always use the host's own port. Remember the
+		// guest's address while connected so export can work offline.
+		if cfg.Target.Provider == config.ProviderVM && contains(signed, "tailscale") {
+			for _, st := range states {
+				if st.name == "tailscale" && st.sh != nil {
+					out, err := st.sh.output(ctx, "tailscale status --json")
+					rec := selfRecord(modules.ParseTailnetSelf(out), cfg.Target.SSH.Port)
+					if err != nil || rec == nil || saveRecord(cfg, *rec) != nil {
+						notef(stderr, "could not record the VM's tailnet address. Try keelbox login %s tailscale", cfg.Box)
+					}
+				}
+			}
+		}
+	}()
 	var todo []string
 	for _, st := range states {
 		if st.unchecked != nil {

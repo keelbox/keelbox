@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -1162,12 +1163,14 @@ func manualPermissionsChecks(t *testing.T, host, box, cfg string) {
 // second off again, and the first stays (ADR 0097).
 func keysChecks(t *testing.T, host, cfg string) {
 	t.Helper()
-	second := filepath.Join(workDir, "kb-e2e-second")
+	h := newUpHome(t)
+	second := filepath.Join(h.dir, ".ssh", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(second), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kb-e2e-second", "-f", second).CombinedOutput(); err != nil {
 		t.Fatalf("second key: %v %s", err, out)
 	}
-	defer os.Remove(second)
-	defer os.Remove(second + ".pub")
 	data, err := os.ReadFile(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1200,7 +1203,7 @@ func keysChecks(t *testing.T, host, cfg string) {
 
 	write(second + ".pub")
 	out, err := kb(t, "apply", other)
-	if err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") || !strings.Contains(out, "--remove-keys") {
+	if err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") || !strings.Contains(out, "keelbox keys remove ") {
 		t.Fatalf("an apply from a second computer did not stop: %v\n%s", err, out)
 	}
 	if got := keys(); strings.Count(got, firstKey) != 2 || strings.Contains(got, "kb-e2e-second") {
@@ -1222,6 +1225,160 @@ func keysChecks(t *testing.T, host, cfg string) {
 		t.Fatalf("--remove-keys did not leave only the first key:\n%s", got)
 	}
 	logf(t, "PASS both keys listed adds the second; --remove-keys takes it off and keeps the first")
+
+	// Leave cfg as the other computer's stale copy. Only the key command
+	// edits the working copy. No apply is needed for either SSH login.
+	if err := os.WriteFile(other, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ssh := func(ctx context.Context, user, cmd string) *exec.Cmd {
+		return exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-i", second, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+second+".hosts", user+"@"+host, "--", cmd)
+	}
+	login := func(user, cmd string) (string, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		out, err := ssh(ctx, user, cmd).CombinedOutput()
+		return string(out), err
+	}
+	if out, err := kb(t, "keys", "add", other, second+".pub", "--agent-only", "--yes"); err != nil {
+		t.Fatalf("keys add --agent-only: %v\n%s", err, out)
+	}
+	if out, err := login("agent", "true"); err != nil {
+		t.Fatalf("agent-only login: %v %s", err, out)
+	}
+	if out, err := login("admin", "true"); err == nil || !strings.Contains(out, "Permission denied") {
+		t.Fatalf("expected admin refusal: %v %s", err, out)
+	}
+	if out, err := kb(t, "keys", "add", other, second+".pub", "--yes"); err != nil || !strings.Contains(out, "Added") {
+		t.Fatalf("keys add: %v\n%s", err, out)
+	}
+	if out, err := login("admin", "sudo -n true"); err != nil {
+		t.Fatalf("second admin: %v %s", err, out)
+	}
+	const pane = "tmux display-message -p -t =kb-keys: '#{pane_pid}'"
+	out, err = login("agent", "tmux new-session -d -s kb-keys && "+pane)
+	if err != nil {
+		t.Fatalf("second agent: %v %s", err, out)
+	}
+	pid := strings.TrimSpace(out)
+	defer sshRun(t, host, "agent", nil, "tmux kill-session -t =kb-keys")
+	if os.Getenv("KEELBOX_E2E_TARGET") == "lxd" {
+		secondComputerChecks(t, h, host, strings.TrimSuffix(filepath.Base(cfg), ".yaml"), other)
+	}
+	if out, err := kb(t, "apply", cfg); err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") {
+		t.Fatalf("stale apply: %v\n%s", err, out)
+	}
+	withBoth, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait for proof of login before removal. A refusal to log in
+	// afterwards alone does not show that an open connection ended.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	live := ssh(ctx, "admin", "echo connected && exec sleep 180")
+	pipe, err := live.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := bufio.NewReader(pipe).ReadString('\n')
+	done := make(chan error, 1)
+	go func() { done <- live.Wait() }()
+	if err != nil || ready != "connected\n" {
+		t.Fatalf("live admin login: %q %v", ready, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("connection closed before removal: %v", err)
+	default:
+	}
+	if out, err := kb(t, "keys", "remove", other, "kb-e2e-second"); err != nil || !strings.Contains(out, "Removed") {
+		t.Fatalf("keys remove: %v\n%s", err, out)
+	}
+	select {
+	case err := <-done:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("unexpected ssh exit: %v, context %v", err, ctx.Err())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("removed key's live admin connection stayed open")
+	}
+	for _, user := range []string{"admin", "agent"} {
+		if out, err := login(user, "true"); err == nil || !strings.Contains(out, "Permission denied") {
+			t.Fatalf("expected refusal for %s: %v %s", user, err, out)
+		}
+	}
+	must(t, host, "admin", "sudo -n true")
+	if got := strings.TrimSpace(must(t, host, "agent", pane)); got == "" || got != pid {
+		t.Fatalf("tmux pane changed from %q to %q", pid, got)
+	}
+	if err := os.WriteFile(other, withBoth, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := kb(t, "apply", other, "--remove-keys"); err == nil || !strings.Contains(out, "was removed from") {
+		t.Fatalf("applied removed key: %v\n%s", err, out)
+	}
+	logf(t, "PASS agent-only and admin access, removal closes live SSH, first key and tmux pane survive, stale applies refused")
+}
+
+func secondComputerChecks(t *testing.T, h *upHome, host, box, cfg string) {
+	t.Helper()
+	file := filepath.Join(h.dir, box+".keelbox")
+	if out, err := kb(t, "export", cfg, file); err != nil {
+		t.Fatalf("export: %v\n%s", err, out)
+	}
+	// OpenSSH looks up its home in passwd. Give only the second key to
+	// both clients. Leave host key checking entirely to keelbox.
+	for _, name := range []string{"ssh", "scp"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nexec \"" + path + "\" -F /dev/null -i \"$HOME/.ssh/id_ed25519\" -o IdentitiesOnly=yes -o IdentityAgent=none \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(h.dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.env = append(h.env, "PATH="+h.dir+":"+os.Getenv("PATH"), "TERM=xterm-256color")
+	if out, code := h.kb(t, "import", file, "--yes"); code != 0 || !strings.Contains(out, "keelbox attach "+box) {
+		t.Fatalf("import: %d\n%s", code, out)
+	}
+	if out, code := h.kb(t, "doctor", box); code != 0 {
+		t.Fatalf("doctor after import: %d\n%s", code, out)
+	}
+	// Keep the terminal open until the box sees the new client.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "script", "-qec", keelbox+" attach "+box+" --session kb-keys", "/dev/null")
+	cmd.Dir, cmd.Env, cmd.Stdin = workDir, h.env, r
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out, attachErr := sshRun(t, host, "agent", nil, `for i in $(seq 1 60); do
+  if [ "$(tmux display-message -p -t =kb-keys: '#{session_attached}')" = 1 ]; then
+    tmux detach-client -s kb-keys
+    exit $?
+  fi
+  sleep 0.5
+done
+exit 1`)
+	if err := cmd.Wait(); err != nil || attachErr != nil {
+		t.Fatalf("attach after import: %v, %v\n%s", err, attachErr, out)
+	}
+	if out, code := h.kb(t, "apply", box); code != 0 || !strings.Contains(out, "No changes.") {
+		t.Fatalf("apply after import: %d\n%s", code, out)
+	}
+	logf(t, "PASS second HOME imports, runs doctor, attaches and applies without changes")
 }
 
 // unattendedChecks: unattended-upgrades updates from the vendor

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func TestList(t *testing.T) {
 var sudoCalls [][]string
 
 func init() {
-	sudoRun = func(args []string, _, _ io.Writer) int {
+	sudoRun = func(_ context.Context, args []string, _, _ io.Writer) int {
 		sudoCalls = append(sudoCalls, args)
 		return 0
 	}

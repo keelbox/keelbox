@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/keelbox/keelbox/internal/backup"
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/notify"
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -131,5 +134,63 @@ func TestNotifyDoctorWarnsOnAFailedSend(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(got, "\n"), "warn ha last send failed: ha (webhook): HTTP 404") {
 		t.Errorf("doctor: %v", got)
+	}
+}
+
+func TestAppliedCopyDropsRemovedAuthKeyFile(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "access: {tailscale: {auth_key_file: /root/join}}\n"))
+	s.AddFile(ConfigPath, string(appliedCopy(e)), 0600)
+	e.Cfg.Access.Tailscale.AuthKeyFile = ""
+	if strings.Contains(string(appliedCopy(e)), "auth_key_file") {
+		t.Fatal("kept removed Tailscale key path")
+	}
+}
+
+func TestOnBoxKeepsInstalledSecrets(t *testing.T) {
+	s := newSim(t)
+	stageNotify(s)
+	s.AddFile("/run/keelbox/backup.credentials", credsSecret, 0600)
+	s.AddFile("/run/keelbox/backup.password", passSecret, 0600)
+	e := simEnv(t, s, testConfig(t, backupYAML+notifyConfig))
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	before := s.content(ConfigPath)
+	for p := range s.Files {
+		if strings.HasPrefix(p, "/run/keelbox/notify.") || strings.HasPrefix(p, "/run/keelbox/backup.") {
+			delete(s.Files, p)
+		}
+	}
+	s.AddFile("on-box", "unrelated", 0600)
+	for _, f := range provider.BoxSecrets(e.Cfg) {
+		*f.Path = config.OnBox
+	}
+	shipped, files, err := provider.ShipConfig(e.Cfg)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("shipping installed secrets: %v %v", files, err)
+	}
+	e.Cfg = shipped
+	if err := CheckOnBoxSecrets(e); err != nil {
+		t.Fatal(err)
+	}
+	// The CLI resolves the markers after checking the applied destinations.
+	for _, f := range provider.BoxSecrets(e.Cfg) {
+		*f.Path = f.Installed
+	}
+	if r, err := engine.Apply(t.Context(), e, All()); err != nil || len(r.Changes) != 0 || before != s.content(ConfigPath) {
+		t.Fatalf("second computer changed the box: %v %v", r.Changes, err)
+	}
+	// A real change writes a fresh copy. Older keelbox rejects equal
+	// backup file names and would read on-box as a relative path.
+	e.Cfg.Backup.Schedule = "weekly"
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	raw := s.content(ConfigPath)
+	got, err := config.Parse([]byte(raw), ConfigPath)
+	if err != nil || got.Backup.Schedule != "weekly" || got.Backup.CredentialsFile != backup.CredentialsPath ||
+		got.Backup.PasswordFile != backup.PasswordPath || got.Notify.Channels[0].TokenFile != notify.SecretPath("phone", "token_file") || strings.Contains(raw, "on-box") {
+		t.Fatalf("rollback config: %v\n%s", err, raw)
 	}
 }

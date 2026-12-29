@@ -34,6 +34,11 @@ func (a addr) String() string {
 }
 
 func sshTarget(cfg *config.Config, a addr, o options, stdout, stderr io.Writer) *provider.SSH {
+	return sshTargetFor(questionCtx(), cfg, a, o, stdout, stderr)
+}
+
+// A shell used for an invitation has a shorter deadline than the command.
+func sshTargetFor(ctx context.Context, cfg *config.Config, a addr, o options, stdout, stderr io.Writer) *provider.SSH {
 	s := provider.FromConfig(cfg)
 	s.Host = a.host
 	if a.port != 0 {
@@ -51,7 +56,7 @@ func sshTarget(cfg *config.Config, a addr, o options, stdout, stderr io.Writer) 
 	s.Outside = outsideAddrs(cfg, o)
 	if prompt.IsTerminal(os.Stdin) {
 		s.ConfirmKeys = func(host string, offered []provider.HostKey) bool {
-			return confirmHostKeys(terminalPrompt(questionCtx(), stdout, o.style), stdout, host, offered)
+			return confirmHostKeys(terminalPrompt(ctx, stdout, o.style), stdout, host, offered)
 		}
 		s.Vouched = func(host string, keys []provider.HostKey, why string) {
 			var fps []string

@@ -38,7 +38,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 | The agent's memory is capped: 90% of RAM by default | a systemd slice with root-owned drop-ins | doctor: `agent-limits` |
 | The first SSH connection reaches the server keelbox set up | a pinned host key in keelbox's own `known_hosts` | unit tests; doctor has no check |
 | Downloads other than the agent CLIs are the ones the release names | checksums and key fingerprints in the release manifest; the release key's signature on keelbox's binaries | unit tests and the installer's test |
-| Secrets stay out of arguments, environment, output and the logbook | root-only files, passed by path | the end-to-end test, for backup and channel secrets |
+| Box secrets stay out of arguments, environment, output and the logbook | root-only files, passed by path | the end-to-end test, for backup and channel secrets |
 
 ## What is not stopped
 
@@ -138,9 +138,37 @@ sshd takes keys only and refuses root. Doctor reads `sshd -T`, so a drop-in that
 
 Public SSH closes once keelbox has logged in over the tailnet as the admin, which the box confirms from the session's own addresses. keelbox then removes the public `22/tcp` UFW rule and the cloud firewall's SSH rule, and sshd refuses logins at any address that is not the tailnet's or loopback. Without that proof SSH stays open, so a broken tailnet does not lock you out. `host.firewall.public_ssh: open` keeps it open, and `lan` keeps it for private ranges. Checked by doctor and the end-to-end test on a local VM and Hetzner; on AWS, DigitalOcean and Google Cloud the firewall step is tested against a fake CLI only.
 
+The admin can grant SSH access with [keys](reference/cli.md#keys). Root records managed keys separately. The agent can edit its own files and restore access. The listing checks `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` as each owner, up to 256 KiB per file. It escapes control characters, flags missing keys and shows up to 64 extra keys per file, including those inside the block. It reports matches for removed keys even beyond that limit and counts lines it cannot parse.
+
+`keys add` and `keys remove` copy missing managed keys from root's record into this computer's config. This can restore a key you deleted locally. A compromised root could supply a key too. For each extra key, keelbox shows the account, fingerprint, escaped comment and removal command. Check the fingerprint before applying or sharing the config.
+
+`keys remove` covers only the admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the same key and passwordless sudo. On the box, keelbox refuses to remove an admin key from SSH, tmux or screen if it cannot identify the login key. File checks match the type and encoded key as written, ignoring comments. A different encoding of an RSA key can have the same OpenSSH fingerprint and go unmatched. Embedded vertical tabs, form feeds, carriage returns or NUL bytes in a key line prevent keelbox from confirming removal. It still removes exact matches from the affected agent file.
+
+After checking the admin files, `keys remove` asks sshd to end other connections it can match to the fingerprint in this boot's journal. It checks again after editing both agent files. Unidentified connections and tmux sessions continue. A failure cleaning either agent file leaves admin revocation in place and exits 1. Apply and rollback check root's list of removed keys. Older versions ignore it. Use a current keelbox on each computer. Unit tests cover interrupted writes and account failures. The end-to-end test checks agent-only access, closing a live SSH connection and keeping tmux running.
+
 ### Machine-in-the-middle on first contact
 
-keelbox connects with `StrictHostKeyChecking=yes` against its own `known_hosts`. It trusts a host key only when the config pins it, keelbox generated it and passed it in the server's user data, or, at a terminal, one of these vouches for it: your own `known_hosts` files already hold it for that host; the address is an untagged machine on your tailnet owned by your own Tailscale user, reached without a jump host with Tailscale routing the tailnet (not userspace networking), which Tailscale has authenticated with its node key, and keelbox fetches the key from the address it checked; or you confirm the fingerprint. Without a terminal only the first two apply. The metadata service may serve user data to anything on the server, so that key is single-use: keelbox replaces it at the first connection with keys made on the server. On AWS the instance's keys before the launch script runs are refused, and on Google Cloud the guest agent is told not to replace the keys. Checked by unit tests; doctor has no check.
+keelbox connects with `StrictHostKeyChecking=yes` against its own `known_hosts`. It trusts a host key only when the config pins it, keelbox generated it and passed it in the server's user data, or, at a terminal, one of these vouches for it: your own `known_hosts` files already hold it for that host; the address is an untagged machine on your tailnet owned by your own Tailscale user, reached without a jump host with Tailscale routing the tailnet (not userspace networking), which Tailscale has authenticated with its node key, and keelbox fetches the key from the address it checked; or you confirm the fingerprint. On first connection without a terminal only the first two apply. The metadata service may serve user data to anything on the server, so that key is single-use: keelbox replaces it at the first connection with keys made on the server. On AWS the instance's keys before the launch script runs are refused, and on Google Cloud the guest agent is told not to replace the keys. Checked by unit tests; doctor has no check.
+
+[`keelbox import`](reference/cli.md#import) can also install pins offline. The file supplies both the addresses and their keys. Anyone who changes it can substitute both or change what a later apply does. Accept only a file you trust. Import shows the host and login fingerprints and the full config it will save. It flags public SSH, agent sudo and disabled firewall management before asking. It requires confirmation or `--yes`. It rejects conflicting pins and accepts only listed settings. Review the saved config and run `keelbox plan acme` before applying. Unit tests check the preview and refusals.
+
+### Invitations to another computer
+
+[`keelbox invite`](reference/cli.md#invite) listens on this computer's Tailscale IPv4 address, TCP 42763. Join connects from its own Tailscale address. Both devices must belong to the same user and be untagged and unshared. Invite checks the source address and port with `tailscale whois`. An agent on a box may qualify. It can stall connections or spend all three guesses. Each failed attempt after a full first share costs a guess, even on disconnect.
+
+The six characters give 30 random bits. Before names, SSH keys or settings travel, CPace checks the code against the TLS 1.3 connection and both IPv4 addresses. Relaying between TLS connections or changing an endpoint address breaks confirmation. Each answering device gets one attempt per join run. The generator calculation takes variable time. The peer knows the TLS exporter, so any information leaked by timing could help it check guesses offline. We judge the measured variation small against network jitter for a short-lived code with limited guesses.
+
+Use the displayed command only on a computer you trust. Other local users may see the code in process arguments or shell history. The code expires after one use or 15 minutes. Run `keelbox join` without arguments for hidden input.
+
+A code holder could connect first or pose as the inviter. Invite names any registered box whose recorded tailnet address matches the connection or whose box name or short Tailscale name matches the device. Names can change and records can be stale. Check the device and boxes. Compare the SSH fingerprint on both screens. Decline if join found no invitation.
+
+Invite checks the export and tries the local config edit before asking each box to add the key. The grant gives admin and agent access even if no file arrives or you decline the import.
+
+Invite lists any other managed keys on the box that this computer's config lacks. It asks before saving them here and sending the file. The file excludes edits made during the question. If you decline, run out of time or interrupt the question, invite saves only the joining key and sends no file for that box. The next invitation asks again about any keys still missing. An [apply that would remove them](guides/troubleshooting.md#apply-would-take-ssh-keys-off) stops for review.
+
+Join leaves existing registrations untouched. To confirm one, the computers must share a host key and agree on all keys of every type they have in common. Review the login keys, permissions and saved settings before applying. [Recovery](guides/troubleshooting.md#no-import-confirmed).
+
+Unit tests check socket addresses, whois refusals, TLS version and ticket settings, CPace and confirmation vectors, relay rejection, attempt limits and expiry. They check registered box warnings, the 128-box limit, grant, review and import timeouts, config checks before key changes, both accounts' keys, receipts and warnings for unconfirmed grants. These tests use simulated devices.
 
 ### The image's default account
 
@@ -380,6 +408,12 @@ Run logs in `/var/lib/keelbox/runs/` hold no secrets. Root and the `sudo` group 
 ### Secrets in transit
 
 A command from your computer uploads secrets (the Tailscale auth key, backup and channel secrets) over scp into a mode 0700 directory under `/tmp` owned by the login account, normally the admin. Root moves them to `/run/keelbox`, a root-only tmpfs, and removes the directory; if the upload fails, it is left behind. Where `/tmp` is on disk, as on Ubuntu 24.04, the secrets touch the disk. The agent cannot read the directory.
+
+A [box file](reference/cli.md#export) contains public keys, addresses and settings. It omits provider credentials, SSH identity paths and the Tailscale join key. Backup and channel files become `on-box`. No secret is uploaded for these fields.
+
+Import always sets `keep_on_box: true`. Root supplies omitted backup paths, exclusions, primer notes and the directory for Remote Control when enabled. An imported retention policy takes effect only after apply.
+
+Before reusing secrets, apply, notification tests, backup and restore require a readable applied config for the same box. The repository must match. Each reused channel file must belong to the same named channel with the same type, ntfy server and Telegram chat ID. Apply checks again under its lock and refuses symlinks, empty files, modes other than 600 and owners other than root. Unit tests check these refusals. The checks do not authenticate the file or prevent other settings granting access on a later apply.
 
 ### What keelbox's hosts learn
 

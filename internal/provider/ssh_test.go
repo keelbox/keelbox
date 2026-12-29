@@ -227,20 +227,20 @@ func TestSSHOptions(t *testing.T) {
 	}
 }
 
-// A copy to the box that fails exits 1, like a keelbox command on the box
-// that failed. Run must not hand that on as the box's own exit code: the
-// caller would print nothing.
-func TestRunSetupFailureKeepsItsMessage(t *testing.T) {
+func stagedSSH(t *testing.T, scp string) *SSH {
+	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("STUB_DIR", dir)
 	stubs := map[string]string{
 		"ssh-keygen": "exit 0\n",
 		"ssh": `for a in "$@"; do last=$a; done
 case $last in
 "uname -m") echo x86_64;;
 "mktemp -d") echo /tmp/tmp.abc;;
+*__keys*) printf '%s' "$last" > "$STUB_DIR/script";;
 esac
 `,
-		"scp": "echo 'lost connection' >&2\nexit 1\n",
+		"scp": scp,
 	}
 	for name, body := range stubs {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil { //nolint:gosec // G306: an executable
@@ -252,8 +252,48 @@ esac
 	if err := os.WriteFile(bin, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return &SSH{Host: "192.0.2.1", Port: 22, User: "admin", KnownHosts: filepath.Join(dir, "kh"), Binary: bin}
+}
+
+func TestRunKeysOwnStage(t *testing.T) {
+	s := stagedSSH(t, `echo "$*" >> "$STUB_DIR/uploads"`)
+	dir := filepath.Dir(s.Binary)
+	called := false
+	if err := s.RunKeys(t.Context(), `{"Box":"acme","Remove":"Sam's laptop"}`, func() {
+		called = true
+		if _, err := os.Stat(filepath.Join(dir, "uploads")); err != nil {
+			t.Fatal("marked before upload")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "script")); !os.IsNotExist(err) {
+			t.Fatal("marked after request")
+		}
+	}); err != nil || !called {
+		t.Fatal(err, called)
+	}
+	uploads, err := os.ReadFile(filepath.Join(dir, "uploads"))
+	if err != nil || strings.Count(string(uploads), "\n") != 1 || !strings.Contains(string(uploads), s.Binary+" admin@192.0.2.1:/tmp/tmp.abc/keelbox") {
+		t.Fatalf("uploads: %v %s", err, uploads)
+	}
+	path := filepath.Join(dir, "script")
+	if out, err := exec.Command("sh", "-n", path).CombinedOutput(); err != nil {
+		t.Fatalf("remote script: %v %s", err, out)
+	}
+	b, _ := os.ReadFile(path)
+	script := string(b)
+	if !strings.Contains(script, cleanKeyStages) || strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanKeyStages) {
+		t.Fatal("only RunKeys should clean up stale key stages")
+	}
+	if !strings.Contains(script, "/var/lib/keelbox/stage/keys.") || !strings.Contains(script, "KEELBOX_SSH_CONNECTION") || strings.Contains(script, RemoteBinary) || strings.Contains(script, "apply") {
+		t.Fatal(script)
+	}
+}
+
+// A copy to the box that fails exits 1, like a keelbox command on the box
+// that failed. Run must not hand that on as the box's own exit code: the
+// caller would print nothing.
+func TestRunSetupFailureKeepsItsMessage(t *testing.T) {
+	s := stagedSSH(t, "echo 'lost connection' >&2\nexit 1\n")
 	uploadRetryWait = 0
-	s := &SSH{Host: "192.0.2.1", Port: 22, User: "admin", KnownHosts: filepath.Join(dir, "kh"), Binary: bin}
 	err := s.Run(context.Background(), "doctor", cfg(t, ""))
 	if err == nil || !strings.Contains(err.Error(), "scp keelbox") || !strings.Contains(err.Error(), "lost connection (tried twice). Check the connection to 192.0.2.1 and run the command again") {
 		t.Fatalf("error %v", err)
@@ -354,5 +394,49 @@ func TestUploadToAnIPv6Host(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "-P\n2222\n") {
 		t.Errorf("scp port missing: %q", data)
+	}
+}
+
+func TestCleanKeyStages(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour)
+	for _, name := range []string{"keys.abcdefgh", "keys.fresh123", "keys.manual", "keelbox", "rollback.yaml"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "keys.fresh123" {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	script := strings.Replace(strings.TrimPrefix(cleanKeyStages, "sudo -n "), "/var/lib/keelbox/stage", shellQuote(dir), 1)
+	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 4 || files[0].Name() != "keelbox" || files[1].Name() != "keys.fresh123" {
+		t.Fatalf("kept %v: %v", files, err)
+	}
+}
+
+func TestOnBoxDoesNotStageAFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c := cfg(t, "backup: {repository: s3:https://example.org/acme, credentials_file: on-box, password_file: on-box}\nnotify:\n  channels: [{name: phone, type: ntfy, topic_file: on-box}]\n")
+	// Before on-box, the shipper sent every non-empty *_file through
+	// secretSource's check. In an empty directory that fails closed.
+	f := c.Notify.Channels[0].SecretFiles()[0]
+	if _, err := secretSource(f.Key, *f.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("older path check: %v", err)
+	}
+	// A file with this name must not be touched, even if it exists.
+	if err := os.WriteFile("on-box", []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shipped, files, err := ShipConfig(c)
+	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != config.OnBox ||
+		shipped.Backup.CredentialsFile != config.OnBox || shipped.Backup.PasswordFile != config.OnBox || *f.Path != config.OnBox {
+		t.Fatalf("staging: %v %v", files, err)
 	}
 }

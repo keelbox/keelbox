@@ -190,7 +190,9 @@ func runEnd(x system.Executor, code int, start time.Time, lastErr string) runs.R
 // notifyRun raises apply-finished or apply-failed and sends it now.
 func notifyRun(ctx context.Context, x system.Executor, cfg *config.Config, id string, end runs.Record) {
 	r, err := cfg.Resolve()
-	if err != nil || len(r.Notify.Channels) == 0 {
+	// A detached apply may have rejected this very config under the lock.
+	// Never use a rejected destination for its failure notification.
+	if err != nil || len(r.Notify.Channels) == 0 || resolveBoxSettings(x, r, "notify") != nil {
 		return
 	}
 	e := events.Event{Time: time.Now().UTC(), Source: events.SourceApply, Box: r.Box, Key: "apply:" + id,

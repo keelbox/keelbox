@@ -10,6 +10,30 @@ import (
 	"testing"
 )
 
+// Each new command needs an explicit decision about local agent rules.
+func TestAgentSkillClassifiesEveryCommand(t *testing.T) {
+	noRule := []string{"ls", "init", "attach", "ssh", "sessions", "expose", "report", "install", "plan",
+		"doctor", "status", "reports", "requests", "notify", "backup", "completion", "version"}
+	count := map[string]int{}
+	for _, group := range [][]string{agentSkillAsk, agentSkillDeny, noRule} {
+		for _, name := range group {
+			count[name]++
+		}
+	}
+	for _, c := range commands {
+		if count[c.name] != 1 {
+			t.Errorf("classify %q exactly once as ask, deny or no rule", c.name)
+		}
+	}
+	_, ask, _ := strings.Cut(string(agentSkillText), "## Ask the user first")
+	ask, _, _ = strings.Cut(ask, "\n## ")
+	for _, name := range agentSkillAsk {
+		if !strings.Contains(ask, "`"+name+"`") {
+			t.Errorf("skill omits %q from the commands to ask about", name)
+		}
+	}
+}
+
 // install puts the skill and the rules in each CLI that is set up, keeps
 // the user's own settings in their order, and remove takes back only what
 // install added.
@@ -46,11 +70,13 @@ func TestAgentSkillInstallAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Permissions.Allow[0] != "Bash(ls:*)" || got.Permissions.Ask[0] != "Bash(rm:*)" || !contains(got.Permissions.Ask, "Bash(keelbox destroy:*)") ||
-		!contains(got.Permissions.Ask, "Bash(keelbox pool:*)") || !contains(got.Permissions.Deny, "Bash(keelbox approve:*)") {
+		!contains(got.Permissions.Deny, "Bash(keelbox approve:*)") {
 		t.Errorf("%+v", got.Permissions)
 	}
-	if !strings.Contains(codexRules(), `["keelbox", "pool"], decision = "prompt"`) || !strings.Contains(string(agentSkillText), "`pool`") {
-		t.Error("pool missing from Codex prompts or skill")
+	for _, name := range []string{"pool", "invite", "join"} {
+		if !strings.Contains(codexRules(), `["keelbox", "`+name+`"], decision = "prompt"`) || !contains(got.Permissions.Ask, "Bash(keelbox "+name+":*)") {
+			t.Errorf("missing prompt for %s", name)
+		}
 	}
 	// Twice is the same.
 	cmdAgentSkill("install", &out, &out)

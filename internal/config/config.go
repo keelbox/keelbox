@@ -45,6 +45,8 @@ type Config struct {
 	Notify       Notify               `yaml:"notify,omitempty"`
 	Doctor       Doctor               `yaml:"doctor,omitempty"`
 	Reports      Reports              `yaml:"reports,omitempty"`
+	// KeepOnBox leaves omitted box paths and primer notes with root.
+	KeepOnBox bool `yaml:"keep_on_box,omitempty"`
 }
 
 // Target says where the box runs and how keelbox reaches it.
@@ -872,6 +874,9 @@ func ExpandHome(p string) string {
 	return filepath.Join(home, strings.TrimPrefix(p, "~"))
 }
 
+// PublicKey reports whether line has the form of a public key accepted in the config.
+func PublicKey(line string) bool { return sshKeyRe.MatchString(line) }
+
 // AllKeys returns an account's inline keys plus the contents of its key
 // files, read where keelbox runs. Remote providers call this before
 // shipping the config so the box never needs the laptop's files.
@@ -913,6 +918,8 @@ func dedupe(in []string) []string {
 // owns the copy.
 func (c *Config) Resolve() (*Config, error) {
 	out := *c
+	// Staging and on-box resolution both rewrite channel file names.
+	out.Notify.Channels = append([]Channel(nil), c.Notify.Channels...)
 	if c.Agents != nil {
 		// Copied as an empty list, not nil: nil means the default agents.
 		out.Agents = append([]string{}, c.Agents...)

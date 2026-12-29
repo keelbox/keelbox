@@ -33,7 +33,7 @@ func openDigitalOcean(ctx context.Context, cfg *config.Config) (*doCloud, error)
 	}
 	cl := doClient(cfg.Target.DigitalOcean.Context)
 	if _, err := cl.Account(ctx); err != nil {
-		return nil, fmt.Errorf("%w; then run the command again", err)
+		return nil, providerSignInError(cfg, err)
 	}
 	return &doCloud{cl: cl, cfg: cfg}, nil
 }

@@ -31,6 +31,26 @@ sudo tail -n 5 /var/lib/keelbox/logbook.jsonl | jq .
 
 ## Connecting
 
+### Join finds no invitation
+
+If the first computer asks to add a key, decline. Someone else may have used the code. Check `tailscale status` on both computers. Use the same account, untagged devices and IPv4. Allow TCP port 42763 between them. An invitation ends after one use, three failed attempts or 15 minutes. Run `keelbox invite acme` again and use the new code, or [transfer by hand](sessions.md#by-hand).
+
+### Unknown field keep_on_box
+
+An older keelbox is reading a box that `join` or `import` added. Run `keelbox self-update`. If that finds nothing newer, use the copy of keelbox that added the box.
+
+### No import confirmed
+
+The joining key may already grant admin access. Check `keelbox keys acme`. To revoke it, run the printed `keelbox keys remove` command.
+
+If you decline, time out or interrupt the extra key question, invite saves only the joining key locally and sends no file for that box. It asks again on retry.
+
+Each computer has 15 minutes for initial review. Invite allows five minutes per box and 30 minutes for all grants. Review files already sent. Repeat `keelbox invite` for the remaining boxes, then `keelbox join` with the new code. For a parked box run `keelbox resume acme` first.
+
+### Join cannot match the SSH host keys
+
+Two boxes may share a name. Check the fingerprints against the box's console. If you want to replace the existing registration, save any local edits first. On the new computer, `keelbox forget acme` removes that computer's registration of the existing box. Run `keelbox invite acme` on the first computer, then `keelbox join` on the new one.
+
 ### Public SSH stays open
 
 `public SSH stays open: ...` after an apply, or a `public-ssh` warning in doctor. keelbox closes SSH from the internet only once it has reached the box over the tailnet. If the box is not on the tailnet:
@@ -128,9 +148,51 @@ Give the server IPv4 internet access (in your provider's console, or on its netw
 keelbox apply acme
 ```
 
+### Import reports a host key conflict
+
+This can also happen after a server changes address. A pinned tailnet route still works. Check the address and compare both sets of fingerprints with the box's console. Only if the local pin is stale, remove it with the command in the error. Use the exact name shown, including brackets and port where present.
+
+```sh
+ssh-keygen -R '[203.0.113.9]:2222' -f ~/.config/keelbox/known_hosts
+```
+
+Retry `keelbox import acme.keelbox` or, for an existing box, `keelbox doctor acme`.
+
+### A backup or notification destination changed
+
+Apply, notification tests, backup and restore check `on-box` settings against the last applied config. If someone changed settings on another computer, run `keelbox export acme fresh.keelbox` there. Transfer the file directly. Save any local edits before replacing this computer's copy.
+
+```sh
+keelbox forget acme
+keelbox import fresh.keelbox
+keelbox plan acme
+```
+
+If keelbox cannot read the applied config or the box name differs, check the box name on both computers. Restore the applied config with `keelbox apply acme` from the computer with the original files.
+
+### The cloud cannot find an imported server
+
+Check which account owns the server. Set `target.aws.profile`, `target.digitalocean.context`, `target.hetzner.hcloud_context` or `target.gcp.project` in the imported config. Run `keelbox doctor acme` again.
+
+### Apply says a secret is missing on the box
+
+On the computer with the original files, run `keelbox apply acme` to put root's copies back. Or replace `on-box` in the named field with the path of the original mode 600 file and run `keelbox apply acme`. Keep the original backup password to read existing snapshots.
+
 ### Apply would take SSH keys off
 
-`this apply would take 1 SSH key off acme that an apply put there` means the config lists fewer keys than applies have put on the box. It is usually the same config applied from a second computer: `ssh_authorized_key_files` is read on the computer that runs keelbox, so `~/.ssh/id_ed25519.pub` is another key there. Nothing has changed. To keep the key, add each line the message prints under the account's `ssh_authorized_keys` and apply again. To take it off, for a lost laptop say, run `keelbox apply acme --remove-keys`. Setting up a second computer: [from a second computer](sessions.md#from-a-second-computer).
+A config on another computer may lack a key or read a different `.pub` file. Run `keelbox keys acme`. Copy the latest config from the computer that added the key, or add the lines apply prints and run `keelbox apply acme`. To retire a key, use its fingerprint or unique comment.
+
+```sh
+keelbox keys remove acme me@laptop
+```
+
+### A config would restore a removed SSH key
+
+Apply and rollback stop, even with `--remove-keys`. Take the line out of the old config or copy the updated one. Run `keelbox apply acme`. To restore access deliberately, run `keelbox keys add acme laptop.pub`.
+
+After an interruption, check `keelbox keys acme` and repeat the change. If an agent file failed, admin revocation stands. Repair the named file and repeat the printed command. If keelbox could not edit your config, change the lines it prints by hand.
+
+After the box sleeps, sshd's journal times can leave connections unmatched and open even after key removal.
 
 ### Another keelbox apply is running
 

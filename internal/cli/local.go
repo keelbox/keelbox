@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		return 1
 	}
 	if cmd == "rollback" {
-		return rollback(ctx, cfg.Box, o.removeKeys, stdout, stderr)
+		return rollback(ctx, cfg, o.removeKeys, stdout, stderr)
 	}
 	resolved, err := cfg.Resolve()
 	if err != nil {
@@ -92,6 +93,14 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 	// Set by the remote script: where the laptop reaches this box's sshd.
 	env.SSHAddrs = os.Getenv(provider.EnvSSHAddrs)
 	env.Adopt = o.adopt
+	return runLocalCommand(ctx, cmd, env, o, stdout, stderr)
+}
+
+func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options, stdout, stderr io.Writer) int {
+	if err := prepareBoxSettings(cmd, env); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	switch cmd {
 	case "reboot":
 		return rebootHere(ctx, env, stdout, stderr)
@@ -133,7 +142,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 			return 1
 		}
 		return applyKeepingKeys(env, o.removeKeys, stderr, func() int {
-			out, errOut, done := applyView(resolved, o, stdout, stderr)
+			out, errOut, done := applyView(env.Cfg, o, stdout, stderr)
 			defer done()
 			env.Log = out
 			return Apply(ctx, env, modules.All(), from, out, errOut)
@@ -188,7 +197,8 @@ func lock() (func(), error) {
 // upgrade. That binary installs itself again, keeping the newer one as the
 // previous, so a second rollback undoes the first. The laptop's keelbox
 // moves the box forward again on its next apply.
-func rollback(ctx context.Context, box string, removeKeys bool, stdout, stderr io.Writer) int {
+func rollback(ctx context.Context, cfg *config.Config, removeKeys bool, stdout, stderr io.Writer) int {
+	box := cfg.Box
 	if _, err := os.Stat(modules.PreviousBinary); err != nil {
 		failf(stderr, "nothing to roll back to: %s does not exist (it is kept when an apply replaces keelbox)\n", modules.PreviousBinary)
 		return 1
@@ -207,7 +217,7 @@ func rollback(ctx context.Context, box string, removeKeys bool, stdout, stderr i
 		failf(stderr, "rollback: %v. Nothing has changed. Check the disk has room (df -h /var/lib), then: keelbox rollback %s\n", err, box)
 		return 1
 	}
-	path, ok := rollbackConfig(&system.Real{}, box, removeKeys, stderr)
+	path, ok := rollbackConfig(&system.Real{}, cfg, removeKeys, stderr)
 	unlock()
 	if !ok {
 		return 1
@@ -566,4 +576,106 @@ func memUsed(free string) string {
 		}
 	}
 	return "unknown"
+}
+
+// prepareBoxSettings checks apply before starting even a detached run.
+// Leave omitted settings unresolved until apply holds the lock.
+func prepareBoxSettings(cmd string, e *engine.Env) error {
+	if cmd == "apply" {
+		preview := *e.Cfg
+		preview.Notify.Channels = slices.Clone(preview.Notify.Channels)
+		return applyBoxSettings(&engine.Env{X: e.X, Cfg: &preview})
+	}
+	return resolveBoxSettings(e.X, e.Cfg, cmd)
+}
+
+func applyBoxSettings(e *engine.Env) error {
+	if err := modules.CheckOnBoxSecrets(e); err != nil {
+		return err
+	}
+	return resolveBoxSettings(e.X, e.Cfg, "apply")
+}
+
+// Only root's applied config supplies omitted paths and free text. Check
+// destinations for commands that install or use the secrets.
+func resolveBoxSettings(x system.Executor, c *config.Config, cmd string) error {
+	backups := cmd == "backup" || cmd == "restore"
+	check := backups || cmd == "notify" || cmd == "apply"
+	var reused []provider.BoxSecret
+	for _, f := range provider.BoxSecrets(c) {
+		if !f.OnBox() {
+			continue
+		}
+		if !check {
+			*f.Path = f.Installed
+			continue
+		}
+		reused = append(reused, f)
+	}
+	if !c.KeepOnBox && len(reused) == 0 {
+		return nil
+	}
+	raw, err := x.ReadFile(modules.ConfigPath)
+	old, parseErr := config.Parse(raw, modules.ConfigPath)
+	if err != nil || parseErr != nil || old.Box != c.Box || old.KeepOnBox {
+		return fmt.Errorf("reusing settings or secrets needs the applied config for %s at %s. On the first computer run keelbox apply %s", c.Box, modules.ConfigPath, c.Box)
+	}
+	if len(reused) > 0 {
+		if err := checkDestinations(c, old, reused); err != nil {
+			return err
+		}
+		for _, f := range reused {
+			*f.Path = f.Installed
+		}
+	}
+	if !c.KeepOnBox {
+		return nil
+	}
+	if c.BackupEnabled() {
+		if backups {
+			// An imported retention policy takes effect only after apply.
+			c.Backup.Keep = old.Backup.Keep
+		}
+		if c.Backup.Paths == nil {
+			c.Backup.Paths = old.Backup.Paths
+		}
+		if c.Backup.Exclude == nil {
+			c.Backup.Exclude = old.Backup.Exclude
+		}
+	}
+	if c.RemoteControl() && c.Sessions.RemoteControl.Directory == "" {
+		c.Sessions.RemoteControl.Directory = old.Sessions.RemoteControl.Directory
+	}
+	if c.Primer.Notes == "" {
+		c.Primer.Notes = old.Primer.Notes
+	}
+	c.KeepOnBox = false
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("%w. Check the installed settings with keelbox doctor %s", err, c.Box)
+	}
+	return nil
+}
+
+// A removed channel or optional secret must not pick up a leftover file.
+func checkDestinations(c, old *config.Config, reused []provider.BoxSecret) error {
+	channels := make(map[string]*config.Channel)
+	for _, f := range provider.BoxSecrets(old) {
+		if f.Channel != nil {
+			channels[f.Installed] = f.Channel
+		}
+	}
+	for _, f := range reused {
+		where := "backup.repository"
+		if ch := f.Channel; ch != nil {
+			where = "notify channel " + ch.Name
+			was := channels[f.Installed]
+			if was != nil && was.Type == ch.Type && was.NtfyServer() == ch.NtfyServer() && was.ChatID == ch.ChatID {
+				continue
+			}
+		} else if c.Backup.Repository == old.Backup.Repository {
+			continue
+		}
+		return fmt.Errorf("%s differs from the applied settings for %s. If settings changed on another computer, run keelbox export %[3]s fresh.keelbox there. Bring the file here, then run keelbox forget %[3]s and keelbox import fresh.keelbox", where, f.Field, c.Box)
+	}
+	return nil
 }

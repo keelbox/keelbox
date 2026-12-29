@@ -220,13 +220,16 @@ func TestVMLifecycle(t *testing.T) {
 	wantRun(t, 0, "shutting devbox down", "stop", "devbox", "--yes")
 	wantRun(t, 0, "stopped already", "stop", "devbox", "--yes")
 	calls := len(lima.Calls)
-	for _, cmd := range []string{"status", "doctor", "plan", "apply", "attach", "ssh", "reboot"} {
+	for _, cmd := range []string{"status", "doctor", "plan", "apply", "attach", "ssh", "reboot", "keys"} {
 		wantRun(t, 1, "devbox is stopped; start it: keelbox start devbox", cmd, "devbox")
 	}
 	wantRun(t, exitNoConnection, "keelbox start devbox", "ssh", "devbox", "--", "true")
 	wantRun(t, 2, "ssh -- takes the command", "ssh", "devbox", "--")
 	if len(lima.Calls) != calls {
 		t.Errorf("commands that only use the box ran %v", lima.Calls[calls:])
+	}
+	if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
+		t.Fatal(err)
 	}
 	if row := listRow("devbox"); row.state != stateStopped || row.address != "this computer" {
 		t.Errorf("ls: %+v", row)
@@ -785,7 +788,12 @@ func TestVMTailnetHint(t *testing.T) {
 	cfg := vmBox(t, "devbox")
 	wantRun(t, 0, "", "create", "devbox")
 	bin := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *'tailscale status'*) echo \"{\\\"BackendState\\\":\\\"$STATE\\\"}\";; *) exit 1;; esac\n"
+	script := `#!/bin/sh
+case "$*" in
+  *'tailscale status'*) printf '{"BackendState":"%s","Self":{"DNSName":"devbox.tail.ts.net.","TailscaleIPs":["100.75.8.2"]}}' "$STATE" ;;
+  *) exit 1 ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program for this test to run
 		t.Fatal(err)
 	}
@@ -803,6 +811,27 @@ func TestVMTailnetHint(t *testing.T) {
 		if got := out.String(); strings.Contains(got, "public SSH") || !strings.Contains(got, c.want) || c.want == "" && got != "" {
 			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
 		}
+	}
+	if r, ok := loadRecord(cfg); !ok || r.TailnetHost != "100.75.8.2" || r.TailnetName != "devbox.tail.ts.net" || r.TailnetPort != 22 {
+		t.Fatalf("VM address for export: %+v", r)
+	}
+	if _, ok := tailnetAddr(cfg); ok {
+		t.Fatal("the host should still use the VM's local port")
+	}
+	forgetRecord(cfg)
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case "$*" in
+  *'sudo tailscale up'*) touch "$KB_SSH_STUB/joined" ;;
+  *'tailscale status --json'*) test -f "$KB_SSH_STUB/joined" || exit 1
+    echo '{"BackendState":"Running","Self":{"TailscaleIPs":["100.75.8.3"]}}' ;;
+  *) exit 1 ;;
+esac
+`, 0700)
+	var log bytes.Buffer
+	res := signInAll(t.Context(), cfg, options{configFile: boxConfigPath(cfg.Box)}, "tailscale", noPrompt(), &log, &log)
+	if r, ok := loadRecord(cfg); !contains(res.signed, "tailscale") || !ok || r.TailnetHost != "100.75.8.3" || r.TailnetPort != 22 {
+		t.Fatalf("login did not record the new VM address: %+v %+v %s", res, r, log.String())
 	}
 }
 

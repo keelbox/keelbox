@@ -26,7 +26,7 @@ Run `keelbox attach acme` to return, even [from a second computer](#from-a-secon
 | `Ctrl-b [` | Scroll; `q` goes back |
 | `Ctrl-b r` | Reload `~/.tmux.conf` |
 
-After `Ctrl-b` the status line lists these keys, fewer when narrow. Tabs show the windows, named after the program or, at a prompt, the directory: a blue dot marks new output, a buff dot a bell. Clicking the box name is `Ctrl-b w`.
+After `Ctrl-b` the status line lists shortcuts. Window tabs show the program or directory. A blue dot marks new output, a buff dot a bell. Click the box name for `Ctrl-b w`.
 
 To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`; `notifications = true` and `notification_method = "bel"` under `[tui]` in `~/.codex/config.toml`.
 
@@ -34,20 +34,12 @@ To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.
 
 New sessions explain how to start an agent and reconnect. Restored sessions skip this welcome. Turn it off with `sessions.welcome: false` and `keelbox apply acme`.
 
-The welcome and status line come from files the agent can change, so they are not a check of the box. `keelbox doctor acme` is.
+The agent can change the welcome and status line. Check the box with `keelbox doctor acme`.
 
 ## From a phone
 
 1. Put the phone on the box's tailnet, the private Tailscale network between your devices.
-2. Generate an SSH key in the phone's SSH app, add the public key to the config and run `keelbox apply acme`:
-
-   ```yaml
-   users:
-     agent:
-       ssh_authorized_keys:
-         - ssh-ed25519 AAAA... phone
-   ```
-
+2. Generate a key in the SSH app. Save the public line as `phone.pub` on your computer and run `keelbox keys add acme phone.pub --agent-only`.
 3. Connect to `agent@acme` and run `tmux new -A -s main`.
 
 To start Claude Code sessions without SSH, use [the Claude app](remote-control.md).
@@ -66,8 +58,25 @@ Put settings after `source-file` in `~/.tmux.conf`. The options `@resurrect-save
 
 ## From a second computer
 
-1. In `~/.config/keelbox/boxes/acme.yaml` on the first computer, replace `ssh_authorized_key_files` with `ssh_authorized_keys` for both accounts. List both computers' public keys from `~/.ssh/id_ed25519.pub`. Then run `keelbox apply acme`.
-2. Copy that config to the same path on the second computer. If it sets `target.ssh.identity_file`, point that at the second computer's private key.
-3. Join the second computer to your tailnet if public SSH has closed. The first connection shows the box's host key; compare it with `ssh-keygen -lf ~/.config/keelbox/known_hosts` on the first computer.
+Use the same Tailscale account.
 
-If an apply from either computer would take off a key the last apply put there, it stops and prints the lines that keep it: [apply would take SSH keys off](troubleshooting.md#apply-would-take-ssh-keys-off).
+1. Run `keelbox invite` (all boxes) or `keelbox invite acme`.
+2. Run the displayed `keelbox join` command on the new computer.
+3. Check the device and boxes. Match SSH fingerprints before granting admin (sudo) and agent access.
+4. Review extra keys before saving them locally and sharing them.
+5. Review addresses, keys and permissions within 15 minutes. Accept, then run `keelbox attach acme`.
+
+If [join fails](troubleshooting.md#join-finds-no-invitation), decline any key request.
+
+### By hand
+
+Copy `keelbox keys --mine` output from the new computer. Check the fingerprint. For agent access alone add `--agent-only`.
+
+```sh
+keelbox keys add acme 'ssh-ed25519 AAAA... me@laptop'
+keelbox export acme
+```
+
+Send `acme.keelbox` directly. Run `keelbox import acme.keelbox`. Check addresses and fingerprints. VMs and local boxes need tailnet addresses. Set `target.ssh.identity_file` for a non-default key.
+
+Revoke from another computer with `keelbox keys remove acme me@laptop`. [Refresh stale copies](troubleshooting.md#apply-would-take-ssh-keys-off).

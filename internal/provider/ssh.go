@@ -20,7 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/release"
 	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/version"
@@ -382,54 +384,72 @@ func localBinaryFix(v, arch, beside string, unreadable bool) string {
 		release.AssetName(arch), tag, tag, beside)
 }
 
-// ShipConfig prepares the config for the box: key files inlined, secret
-// file paths (the Tailscale auth key, backup credentials and password)
-// re-pointed at their staged copies, and the target set to local because on
-// the box keelbox applies to itself. It returns the secret files to upload.
+// secretSource is the path and permission check for files to stage.
+func secretSource(key, path string) (string, error) {
+	local := config.ExpandHome(path)
+	fi, err := os.Stat(local)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", key, err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s %s is readable by others (mode %o); chmod 600 it", key, path, fi.Mode().Perm())
+	}
+	return local, nil
+}
+
+// BoxSecret ties a config field to the two places root can read it.
+// Channel is nil for backup files.
+type BoxSecret struct {
+	Field             string
+	Path              *string
+	Staged, Installed string
+	Channel           *config.Channel
+}
+
+// OnBox requests reuse. An explicit path is a source even at the install location.
+func (f BoxSecret) OnBox() bool { return *f.Path == config.OnBox }
+
+// BoxSecrets lists the files which can be reused on a second computer.
+// The Tailscale join key has no installed copy.
+func BoxSecrets(c *config.Config) []BoxSecret {
+	var files []BoxSecret
+	if c.BackupEnabled() {
+		files = append(files,
+			BoxSecret{"backup.credentials_file", &c.Backup.CredentialsFile, RemoteBackupCredentials, backup.CredentialsPath, nil},
+			BoxSecret{"backup.password_file", &c.Backup.PasswordFile, RemoteBackupPassword, backup.PasswordPath, nil})
+	}
+	for i := range c.Notify.Channels {
+		ch := &c.Notify.Channels[i]
+		for _, f := range ch.SecretFiles() {
+			files = append(files, BoxSecret{fmt.Sprintf("notify.channels[%d].%s", i, f.Key), f.Path,
+				RemoteNotifySecret(ch.Name, f.Key), notify.SecretPath(ch.Name, f.Key), ch})
+		}
+	}
+	return files
+}
+
+// ShipConfig inlines login keys, points uploads at their staged copies and
+// sets the target to local. Only the box resolves on-box.
 func ShipConfig(c *config.Config) (*config.Config, []Secret, error) {
 	r, err := c.Resolve()
 	if err != nil {
 		return nil, nil, err
 	}
 	var secrets []Secret
-	stage := func(key string, p *string, remote string) error {
-		if *p == "" {
-			return nil
-		}
-		local := config.ExpandHome(*p)
-		fi, err := os.Stat(local)
-		if err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
-		if fi.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("%s %s is readable by others (mode %o); chmod 600 it", key, *p, fi.Mode().Perm())
-		}
-		secrets = append(secrets, Secret{Local: local, Remote: remote})
-		*p = remote
-		return nil
+	var files []BoxSecret
+	if r.Access.Tailscale.AuthKeyFile != "" {
+		files = append(files, BoxSecret{Field: "access.tailscale.auth_key_file", Path: &r.Access.Tailscale.AuthKeyFile, Staged: RemoteAuthKey})
 	}
-	for _, s := range []struct {
-		key    string
-		p      *string
-		remote string
-	}{
-		{"access.tailscale.auth_key_file", &r.Access.Tailscale.AuthKeyFile, RemoteAuthKey},
-		{"backup.credentials_file", &r.Backup.CredentialsFile, RemoteBackupCredentials},
-		{"backup.password_file", &r.Backup.PasswordFile, RemoteBackupPassword},
-	} {
-		if err := stage(s.key, s.p, s.remote); err != nil {
+	for _, f := range append(files, BoxSecrets(r)...) {
+		if f.OnBox() && f.Installed != "" {
+			continue
+		}
+		local, err := secretSource(f.Field, *f.Path)
+		if err != nil {
 			return nil, nil, err
 		}
-	}
-	// Resolve shares the slice with c: copy it before re-pointing paths.
-	r.Notify.Channels = append([]config.Channel(nil), r.Notify.Channels...)
-	for i := range r.Notify.Channels {
-		ch := &r.Notify.Channels[i]
-		for _, f := range ch.SecretFiles() {
-			if err := stage(fmt.Sprintf("notify.channels[%d].%s", i, f.Key), f.Path, RemoteNotifySecret(ch.Name, f.Key)); err != nil {
-				return nil, nil, err
-			}
-		}
+		secrets = append(secrets, Secret{Local: local, Remote: f.Staged})
+		*f.Path = f.Staged
 	}
 	r.Target = config.Target{Provider: config.ProviderLocal}
 	r.ApplyDefaults()
@@ -452,6 +472,52 @@ func setupErr(err error) error {
 // Run uploads keelbox and the config and runs `keelbox <command>` on the box
 // as root. The staged auth key is deleted whatever the outcome.
 func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra ...string) error {
+	return s.withBinary(ctx, func(bin string) error {
+		return s.runConfig(ctx, bin, command, c, extra)
+	})
+}
+
+// A cut can skip the EXIT trap. Leave fresh files to concurrent
+// uploads, which stage their binary before taking the apply lock.
+// A concurrent cleanup must not stop a revocation.
+const cleanKeyStages = "sudo -n find /var/lib/keelbox/stage -maxdepth 1 -type f -name 'keys.????????' -mmin +60 -delete || :"
+
+// RunKeys uses a private stage so a concurrent apply cannot lose its
+// binary, config or staged secrets, even before the lock is taken.
+// Only the binary and a request containing public data cross the wire.
+// beforeSend records a possible change after setup, just before the request.
+func (s *SSH) RunKeys(ctx context.Context, request string, beforeSend func()) error {
+	return s.withBinary(ctx, func(bin string) error {
+		stage, err := s.Output(ctx, "mktemp -d")
+		if err != nil {
+			return setupErr(err)
+		}
+		stage = strings.TrimSpace(stage)
+		if !strings.HasPrefix(stage, "/tmp/") || !plainWord.MatchString(stage) {
+			return errors.New("unexpected remote temporary directory")
+		}
+		if err := s.upload(ctx, bin, stage+"/keelbox"); err != nil {
+			return setupErr(err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		beforeSend()
+		return s.Stream(ctx, fmt.Sprintf(`set -e
+s=%s
+sudo -n install -d -m 0700 %s
+`+cleanKeyStages+`
+k=$(sudo -n mktemp %s/keys.XXXXXXXX)
+trap 'sudo -n rm -f "$k"' EXIT
+sudo -n install -m 0755 "$s/keelbox" "$k"
+rm -f "$s/keelbox"
+rmdir "$s"
+sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __keys %s`, shellQuote(stage), filepath.Dir(RemoteBinary), filepath.Dir(RemoteBinary), shellQuote(request)))
+	})
+}
+
+// withBinary pins the host and shares one admin connection for the upload and run.
+func (s *SSH) withBinary(ctx context.Context, run func(string) error) error {
 	if err := s.TrustHost(ctx); err != nil {
 		return setupErr(err)
 	}
@@ -478,6 +544,10 @@ func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra .
 	if err != nil {
 		return err
 	}
+	return run(bin)
+}
+
+func (s *SSH) runConfig(ctx context.Context, bin, command string, c *config.Config, extra []string) error {
 	shipped, secrets, err := ShipConfig(c)
 	if err != nil {
 		return err

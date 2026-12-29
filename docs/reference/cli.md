@@ -5,7 +5,7 @@ keelbox help
 keelbox COMMAND --help
 ```
 
-Each command below shows its help text as the binary prints it, then what the help leaves out. The examples use a box named `acme`.
+Each command's help appears first. Examples use `acme`.
 
 <!-- keelbox help: begin -->
 ```text
@@ -33,6 +33,11 @@ Set up:
 Use:
   attach [box]              open the agent's tmux session
   ssh [box] [-- command]    open a shell on the box as the agent, or run one command
+  keys [box]                list, add or remove SSH keys on a box
+  invite [BOX...]           give another computer access to your boxes
+  join [CODE]               add boxes with a code from keelbox invite
+  export BOX [FILE]         write a box file for another computer
+  import FILE               add a box from another computer
   ssh-config                let ssh, scp and editors reach each box as BOX.keelbox
   sessions [box]            list the agent's tmux sessions
   skills [box]              copy skills from this computer to the agent on the box
@@ -86,15 +91,15 @@ For an unsupported flag, keelbox suggests the nearest match and exits 2. Every c
 - keelbox checks the config first. Errors list each problem and key path (exit 2).
 - The agent account on a box may run `expose`, `install`, `report`, `status`, `version`, `init` and `completion`. Any other command tells the agent who runs it.
 
-Where a command runs depends on `target.provider` in the box's [config](config.md#target):
+The [config](config.md#target) sets where commands run.
 
 | `target.provider` | Where the command runs |
 |---|---|
-| `local` | On this machine. A command that needs root runs itself again with `sudo`. |
-| `ssh` | On `target.ssh.host`. keelbox uploads itself and the config, and runs the same command there with `sudo -n`. |
+| `local` | Here, with `sudo` when needed. |
+| `ssh` | On `target.ssh.host`. keelbox uploads its binary and config, then runs with `sudo -n`. `keys` skips the config upload. |
 | `vm` | In Ubuntu over SSH. Only [the host](../guides/mac-vm.md) manages the VM. |
-| `hetzner` | On the server named after the box, found through the Hetzner Cloud API, then as for `ssh`. |
-| `aws`, `digitalocean`, `gcp` | On the box's server, found with your AWS CLI, doctl or gcloud, then as for `ssh`. The command checks that CLI's sign-in first. |
+| `hetzner` | Find the server by box name through the Hetzner API, then use SSH. |
+| `aws`, `digitalocean`, `gcp` | Check sign-in and find the server with the AWS CLI, doctl or gcloud, then use SSH. |
 
 ## Exit codes
 
@@ -103,8 +108,8 @@ Where a command runs depends on `target.provider` in the box's [config](config.m
 | 0 | Success. `plan` exits 0 with or without changes. |
 | 1 | The command ran and failed, or you answered no to a question that deletes or stops something. |
 | 2 | A usage or config error, or an answer missing without a terminal. Nothing was changed. |
-| 3 | `up` stopped at a step only you can do, after printing the command that continues. `install`, on the box: the request waits for `keelbox approve`. |
-| 4 | keelbox stopped following an apply that carries on on the box, after printing the command that picks it up. From `apply`, `up`, `create`, `resize`, `resume`, and `status` on a terminal. |
+| 3 | `up` stops at a step only you can do and prints how to continue. On the box, `install` awaits `keelbox approve`. |
+| 4 | Apply continues on the box. `apply`, `up`, `create`, `resize`, `resume` or interactive `status` prints how to follow it again. |
 | 130 | Ctrl-C. At a question nothing has changed. During `apply` or `up` the current step finishes first. |
 
 A command that runs on the box exits with the box's exit code. When ssh itself fails, keelbox exits 1 and names what to check. `attach` and `ssh` pass on the exit status of the session; 255 becomes 1. `ssh BOX -- CMD` passes on the command's own code, and exits 255 when ssh did not log in.
@@ -220,8 +225,8 @@ Without a terminal every answer comes from a flag or a default. A missing one st
 ```text
 keelbox agent-skill install|remove: teach Claude Code and Codex on this computer to use keelbox.
 Puts keelbox's skill in ~/.claude/skills/keelbox and ~/.codex/skills/keelbox, for the CLIs
-set up here, with rules that ask you before keelbox commands that change a box and refuse
-approve and deny: permissions in ~/.claude/settings.json, and ~/.codex/rules/keelbox.rules.
+set up here. Rules in ~/.claude/settings.json and ~/.codex/rules/keelbox.rules ask
+before commands such as apply, invite and join. They refuse approve and deny.
 
 Examples:
   keelbox agent-skill install
@@ -802,7 +807,115 @@ Flags:
 ```
 <!-- keelbox attach --help: end -->
 
-attach runs `tmux new-session -A -s NAME` as the agent, creating the session if needed. A name has letters, digits, `.`, `_` and `-`, at most 64 characters; any other is exit 2. After a lost connection attach reopens the session once the box answers; Ctrl-C stops it, exit 130. Leaving and coming back: [sessions](../guides/sessions.md).
+attach runs `tmux new-session -A -s NAME` as the agent, creating the session if needed. Names allow 1 to 64 letters, digits, `.`, `_` and `-` (otherwise exit 2). attach reconnects after a drop. Ctrl-C stops it (exit 130). See [sessions](../guides/sessions.md).
+
+### keys
+
+<!-- keelbox keys --help: begin -->
+```text
+keelbox keys [box]: list, add or remove SSH keys on a box.
+Add a public key for the admin (with sudo) and the agent, or just the agent.
+Give one quoted public key line or a .pub file. Remove by fingerprint or exact
+comment. Both commands update this computer's config without running apply.
+They also copy missing keys from the box's record and show how to remove each one.
+
+Examples:
+  keelbox keys --mine                           on the new computer
+  keelbox keys acme                             see which key opens what
+  keelbox keys add acme laptop.pub              work as the agent and administer acme
+  keelbox keys add acme phone.pub --agent-only  work as the agent
+  keelbox keys remove acme me@laptop            remove one key from both
+
+Flags:
+  --mine         print this computer's public key
+  --json         list keys as JSON
+  --agent-only   add for the agent alone, with its existing permissions
+  --yes          add without asking
+  --local        run on this machine (with sudo), whatever target.provider says
+  --binary PATH  keelbox binary to upload (releases try this executable, a matching build of
+                 keelbox-linux-<arch> beside it, the cache, then a verified download)
+```
+<!-- keelbox keys --help: end -->
+
+`--json` lists full fingerprints, users, files and flags (`managed`, `missing`, `unchecked`, `removed`). See [From a second computer](../guides/sessions.md#from-a-second-computer).
+
+Removal matches the exact key type and encoded data for admin and agent only. With `users.lock_cloud_user: false`, the image account may retain the key and passwordless sudo.
+
+### invite
+
+<!-- keelbox invite --help: begin -->
+```text
+keelbox invite [BOX...]: give another computer access to your boxes.
+Run on the first computer. Both computers need the same Tailscale account.
+Invite covers all registered boxes unless you name some. Limit 128.
+The code works once for 15 minutes. Check the Tailscale device and
+compare SSH fingerprints before granting admin and agent access.
+Invite checks each export and local config edit before adding the key.
+Invite asks before copying extra keys from the box into this computer's
+config and sending the file. If you decline, it saves only the joining key,
+sends no file for that box and asks again next time. Access remains.
+Invite allows five minutes per box and 30 minutes for all grants.
+
+Examples:
+  keelbox invite           all boxes
+  keelbox invite acme lab  just these two
+```
+<!-- keelbox invite --help: end -->
+
+[Invitation limits](../security-model.md#invitations-to-another-computer).
+
+### join
+
+<!-- keelbox join --help: begin -->
+```text
+keelbox join [CODE]: add boxes with a code from keelbox invite.
+Run on the new computer. Omit the code to enter it out of shell history.
+If no invitation matches, decline any key request on the first computer.
+You have 15 minutes to check addresses, host keys, SSH logins and
+permissions. Existing registrations stay unchanged. To confirm one,
+the computers must share a host key and agree on every shared type.
+If the keys differ, check for a different box with the same name.
+
+Examples:
+  keelbox join K7Q-2M9  use the code from the first computer
+
+Flags:
+  --yes  accept the new boxes and host keys without asking
+```
+<!-- keelbox join --help: end -->
+
+[From a second computer](../guides/sessions.md#from-a-second-computer).
+
+### export
+
+<!-- keelbox export --help: begin -->
+```text
+keelbox export BOX [FILE]: write a box file for another computer.
+Writes BOX.keelbox or a new file (mode 600 where supported). Use - for stdout.
+Finish setup first. Send the file directly. It lists addresses, settings and public keys.
+A VM or this machine needs a tailnet address and arrives as provider ssh.
+
+Examples:
+  keelbox export acme  write acme.keelbox
+```
+<!-- keelbox export --help: end -->
+
+### import
+
+<!-- keelbox import --help: begin -->
+```text
+keelbox import FILE: add a box from another computer.
+Check addresses, host and login keys, permissions and firewall rules first.
+Refuses an existing box or conflicting host key. Use - for standard input.
+Export and import work offline. Review the config, then run keelbox plan BOX.
+
+Examples:
+  keelbox import acme.keelbox
+
+Flags:
+  --yes  accept the file and host keys without asking
+```
+<!-- keelbox import --help: end -->
 
 ### ssh-config
 
@@ -1190,9 +1303,11 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |
 | `--adopt` | `apply`, `update`, `up`, `create` | Accept what `plan --impact` marks on a machine in use. It also lets keelbox remove `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`, which stops their containers. |
 | `--impact` | `plan` | What apply would change on a machine in use. |
-| `--json` | `plan --impact`, `status`, `ls`, `sessions` | JSON output. |
+| `--json` | `plan --impact`, `status`, `ls`, `sessions`, `keys` | JSON output. |
+| `--mine` | `keys` | Print this computer's public key. |
+| `--agent-only` | `keys` | Add only for the agent. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |

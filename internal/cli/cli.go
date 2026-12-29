@@ -38,6 +38,7 @@ type options struct {
 	cpus, memory, disk                                                   int    // the size of a VM on this computer, --memory and --disk in GB
 	autostart                                                            string // when a VM on this computer starts by itself
 	publicIP                                                             string // a cloud box's public address, from its provider: the box is told it (outsideAddrs)
+	requireCloud                                                         bool   // doctor's sign-in checks also require the provider
 	list, overwrite                                                      bool
 	impact, all, json                                                    bool     // plan --impact, status --all; --json with either
 	api                                                                  bool     // login --api: the sign-in for API billing
@@ -62,6 +63,8 @@ type options struct {
 	hcloudContext                                            string // hetzner: read the token from this hcloud CLI context
 	lanPorts, publicSSH, agentLimits                         string
 	gitName, gitEmail                                        string // the agent's git identity
+	mine, agentOnly                                          bool
+	keyArg                                                   string
 	remoteControl, tailscale, noHostKey, gh, skipSignIn      bool
 	discardWork                                              bool            // keelbox destroy: delete work that exists only on the box
 	set                                                      map[string]bool // flags given on the command line
@@ -73,6 +76,8 @@ type options struct {
 func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("keelbox", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.BoolVar(&o.mine, "mine", false, "")
+	fs.BoolVar(&o.agentOnly, "agent-only", false, "")
 	fs.BoolVar(&o.local, "local", false, "")
 	fs.BoolVar(&o.verbose, "verbose", false, "")
 	fs.BoolVar(&o.yes, "yes", false, "")
@@ -281,7 +286,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		cmd = args[0]
 	}
 	code = stoppedExit(cmd, code, stderr)
-	refreshSSHConfig(cmd)
+	if cmd != "import" || code == 0 {
+		refreshSSHConfig(cmd)
+	}
 	check.finish(stderr)
 	return code
 }
@@ -343,6 +350,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
 		return stopLoginVM(args[1], stderr)
 	}
+	if cmd == "__keys" && len(args) == 2 && os.Geteuid() == 0 {
+		return keysHereAsRoot(context.Background(), args[1], stdout, stderr)
+	}
+	// A pasted private key starts with dashes. Never pass it to flagError,
+	// even if the shell split the header into several arguments.
+	if cmd == "keys" && privateKey(strings.Join(args[1:], " ")) {
+		fail(stderr, errPrivateKey)
+		return 2
+	}
 	if cmd == "__boxes" {
 		return cmdBoxes(stdout)
 	}
@@ -382,6 +398,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	o, pos, err := parse(cmd, args[1:], stderr)
 	if err != nil {
+		if cmd == "join" {
+			// Never quote a mistyped code, even one starting with a dash.
+			err = errors.New("give one invitation code. See keelbox help join")
+		}
 		fail(stderr, err)
 		return 2
 	}
@@ -406,6 +426,14 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		m, _ := manifest.ForChannel("stable")
 		fmt.Fprintf(stdout, "keelbox %s (release %s, %s, %s/%s)\n", version.String(), m.Release, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
+	case "invite":
+		return cmdInvite(ctx, pos, terminalPrompt(ctx, stdout, style), stdout, stderr)
+	case "join":
+		return cmdJoin(ctx, o, pos, terminalPrompt(ctx, stdout, style), stdout, stderr)
+	case "export":
+		return cmdExport(ctx, pos, stdout, stderr)
+	case "import":
+		return cmdImport(ctx, o, pos, os.Stdin, terminalPrompt(ctx, stdout, style), stdout, stderr)
 	case "init":
 		return cmdInit(o, pos, stdout, stderr)
 	case "self-update":
@@ -429,6 +457,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return cmdAgentSkill(sub, stdout, stderr)
+	case "keys":
+		pos, err = keyArgs(&o, pos)
+		if err != nil {
+			fail(stderr, err)
+			return 2
+		}
+		if o.mine && len(pos) == 0 {
+			return printMine("", stdout, stderr)
+		}
 	case "ssh-config":
 		return cmdSSHConfig(o, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
 	case "up":
@@ -510,6 +547,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if isVM := provider == config.ProviderVM; cmd == "resize" && (isVM && o.set["size"] || !isVM && (o.set["cpus"] || o.set["memory"] || o.set["disk"])) {
 		failf(stderr, "--size is for a cloud server, and --cpus, --memory and --disk are for a VM on this computer; %s is provider %s: keelbox resize %s asks for the new size", cfg.Box, provider, cfg.Box)
 		return 2
+	}
+	if cmd == "keys" {
+		return cmdKeys(ctx, cfg, o, terminalPrompt(ctx, stdout, style), stdout, stderr)
 	}
 	if provider == config.ProviderVM {
 		if code, done := vmCommand(ctx, cmd, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr); done {

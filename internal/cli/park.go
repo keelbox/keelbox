@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -80,16 +81,16 @@ func snapshotAtMost(currency, perGB string, price float64, diskGB int) string {
 
 // parkMark is this computer's note that a box is parked.
 type parkMark struct {
-	Since time.Time `json:"since"`
+	Since time.Time `json:"since" yaml:"since"`
 	// Address is the public address the box had; its host keys stay pinned
 	// under it until resume moves them to the new one.
-	Address string `json:"address,omitempty"`
+	Address string `json:"address,omitempty" yaml:"address,omitempty"`
 	// Snapshot names the snapshot, as the cloud does.
-	Snapshot string `json:"snapshot,omitempty"`
+	Snapshot string `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
 	// Server is what the server cost when it was parked, "EUR 3.79 a
 	// month", where the cloud gave a price: resume says it before it
 	// creates a server again.
-	Server string `json:"server,omitempty"`
+	Server string `json:"server,omitempty" yaml:"server,omitempty"`
 }
 
 // billedAgain is what resume says before it creates a server: the server
@@ -126,7 +127,7 @@ func saveParkMark(box string, m parkMark) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(parkMarkPath(box), append(data, '\n'), 0o600)
+	return durable.WriteFile(parkMarkPath(box), append(data, '\n'), 0o600)
 }
 
 func forgetParkMark(box string) { _ = os.Remove(parkMarkPath(box)) }
@@ -410,7 +411,7 @@ func cloudPark(ctx context.Context, cl cloud, cfg *config.Config, o options, p *
 		fmt.Fprintln(stderr, "keelbox:", err)
 		return 1
 	}
-	srv, err := cl.find(ctx)
+	srv, err := findServer(ctx, cl, cfg)
 	if err != nil {
 		pk, perr := cl.parked(ctx)
 		switch {
@@ -606,7 +607,7 @@ func cloudResume(ctx context.Context, cl cloud, cfg *config.Config, o options, l
 	mark, _ := loadParkMark(box)
 	st, hasState := loadUpState(cfg)
 	start := time.Now()
-	srv, ferr := cl.find(ctx)
+	srv, ferr := findServer(ctx, cl, cfg)
 	// As in cloudPark: steps on a terminal, the log's lines elsewhere.
 	v := newStepView(stdout, o, logf)
 	defer v.close()
