@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -238,32 +239,33 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	const mod = "previews"
 	var out []engine.Finding
 	st, found := previews.ReadStatus(e)
+	retry := ". Retry with " + adminCommand(e, "sudo systemctl restart "+previews.SyncUnit)
 	switch {
 	case !found:
-		out = append(out, fail(mod, "service", "no status from "+previews.SyncUnit+" (systemctl status "+previews.SyncUnit+")"))
+		out = append(out, fail(mod, "service", "no status from "+previews.SyncUnit+retry))
 		return out
 	case !st.Tailnet.Connected:
-		out = append(out, warn(mod, "tailnet", "previews need the tailnet; the box is not connected"))
+		out = append(out, warn(mod, "tailnet", "previews need a tailnet connection. To connect, "+TailnetJoin(e)))
 	case !st.Tailnet.HTTPS:
-		out = append(out, warn(mod, "tailnet", "HTTPS certificates are off in the tailnet: turn them on in the Tailscale admin console (DNS page)"))
+		out = append(out, warn(mod, "tailnet", "HTTPS certificates are off. As tailnet admin, enable them on the DNS page of the Tailscale admin console"+retry))
 	default:
 		out = append(out, ok(mod, "tailnet", "certificates for "+st.Tailnet.Name))
 	}
 	if st.Tailnet.Connected && st.Tailnet.HTTPS && st.Error != "" {
-		out = append(out, fail(mod, "service", st.Error))
+		out = append(out, fail(mod, "service", "preview sync failed: "+st.Error+retry))
 	} else if age := time.Since(st.Updated); age > 30*time.Minute {
-		out = append(out, warn(mod, "service", fmt.Sprintf("last ran %s ago; the timer runs it every 10 minutes (systemctl status %s)", age.Round(time.Minute), previews.TimerUnit)))
+		out = append(out, warn(mod, "service", fmt.Sprintf("preview sync last ran %s ago, more than three 10-minute intervals ago", age.Round(time.Minute))+retry))
 	} else {
 		out = append(out, ok(mod, "service", fmt.Sprintf("%d preview(s) published", len(st.Previews))))
 	}
 	for _, p := range st.Problems {
-		out = append(out, warn(mod, "agent-file", p))
+		out = append(out, warn(mod, "agent-file", p+". Correct the preview entries with keelbox ssh "+e.Cfg.Box+", then editor ~/"+previews.AgentFile))
 	}
 
 	// Caddy must listen on tailnet addresses and nowhere else.
 	ss, err := system.Output(ctx, e.X, system.C("ss", "-Hltnp"))
 	if err != nil {
-		out = append(out, fail(mod, "binding", "ss failed: "+err.Error()))
+		out = append(out, fail(mod, "binding", "could not check Caddy's listeners: "+err.Error()+". As owner, restore ss if missing and retry with "+adminCommand(e, "sudo ss -Hltnp")))
 	} else {
 		var bad, good []string
 		for ap, proc := range previews.Listeners(ss) {
@@ -278,7 +280,8 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 		switch {
 		case len(bad) > 0:
-			out = append(out, fail(mod, "binding", "Caddy listens off the tailnet: "+strings.Join(bad, ", ")))
+			stop := "sudo systemctl stop " + strings.Join([]string{previews.TimerUnit, previews.PathUnit, previews.SyncUnit, previews.CaddyUnit}, " ")
+			out = append(out, fail(mod, "binding", "Caddy listens off the tailnet at "+strings.Join(bad, ", ")+". Identify the conflicting listener with "+adminCommand(e, "sudo ss -Hltnp")+". Stop it and remove the binding. For keelbox previews, stop sync and Caddy with "+stop+". Then run keelbox apply "+e.Cfg.Box))
 		case len(good) > 0:
 			out = append(out, ok(mod, "binding", "Caddy listens on tailnet addresses only"))
 		default:
@@ -286,7 +289,7 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	if deny, _ := system.Output(ctx, e.X, system.C("systemctl", "show", "-p", "IPAddressDeny", "--value", previews.CaddyUnit)); deny == "" {
-		out = append(out, fail(mod, "caddy-sandbox", previews.CaddyUnit+" has no IPAddressDeny: run keelbox apply"))
+		out = append(out, fail(mod, "caddy-sandbox", previews.CaddyUnit+" has no IPAddressDeny, so run keelbox apply "+e.Cfg.Box))
 	}
 	out = append(out, verifyPreviewFirewall(ctx, e))
 	return out
@@ -297,22 +300,27 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 func verifyPreviewFirewall(ctx context.Context, e *engine.Env) engine.Finding {
 	const mod = "previews"
 	if !e.Cfg.FirewallEnabled() {
-		return warn(mod, "firewall", "host.firewall.enabled is false: only Caddy's tailnet-only binding keeps previews off other interfaces")
+		return warn(mod, "firewall", "ufw is disabled in the config. Set host.firewall.enabled: true and run keelbox apply "+e.Cfg.Box)
 	}
 	s, _ := readUFW(ctx, e)
 	if !s.active || !s.denyIn {
-		return fail(mod, "firewall", "ufw is not active with default deny incoming")
+		return s.finding(e, mod, "firewall")
 	}
-	out, _ := system.Output(ctx, e.X, system.C("ufw", "status"))
+	out, err := system.Output(ctx, e.X, system.C("ufw", "status", "numbered"))
+	if err != nil {
+		return fail(mod, "firewall", "could not check the preview port rules. Inspect them with "+adminCommand(e, "sudo ufw status numbered"))
+	}
 	lo, hi := e.Cfg.PreviewPorts()
 	skip := e.Cfg.PreviewSkipped()
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) < 2 || !strings.Contains(l, "ALLOW") || strings.Contains(l, "on tailscale0") {
+	for line := range strings.SplitSeq(out, "\n") {
+		index, rule, numbered := strings.Cut(line, "]")
+		if !numbered || !strings.Contains(rule, "ALLOW") || strings.Contains(rule, "on tailscale0") {
 			continue
 		}
-		if portRuleOverlaps(f[0], lo, hi, skip) {
-			return fail(mod, "firewall", "a ufw rule admits preview ports off the tailnet: "+strings.TrimSpace(l))
+		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(index, "[")))
+		f := strings.Fields(rule)
+		if err == nil && n > 0 && len(f) >= 2 && portRuleOverlaps(f[0], lo, hi, skip) {
+			return fail(mod, "firewall", "a ufw rule admits preview ports off the tailnet ("+strings.TrimSpace(line)+"). As owner, check its number with "+adminCommand(e, "sudo ufw status numbered")+", then if unchanged run sudo ufw delete "+strconv.Itoa(n))
 		}
 	}
 	detail := fmt.Sprintf("ports %d-%d admitted only on tailscale0", lo, hi)

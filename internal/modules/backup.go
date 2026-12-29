@@ -163,31 +163,32 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", backup.Timer)) {
 		out = append(out, ok(mod, "timer", "scheduled: "+e.Cfg.Backup.Schedule))
 	} else {
-		out = append(out, fail(mod, "timer", backup.Timer+" not active"))
+		out = append(out, fail(mod, "timer", backup.Timer+" is inactive, so run keelbox apply "+e.Cfg.Box))
 	}
 	for _, p := range []string{backup.CredentialsPath, backup.PasswordPath} {
 		st, err := e.X.Stat(p)
 		if err != nil || !st.Exists || st.Mode != 0o600 || st.Owner != "root" {
-			out = append(out, fail(mod, "credentials", p+" missing or not mode 600 root"))
+			out = append(out, fail(mod, "credentials", p+" is missing or lacks root ownership or mode 600. Run keelbox apply "+e.Cfg.Box))
 		}
 	}
 	st, found := backup.ReadStatus(e)
 	limit := e.Cfg.BackupStaleAfter()
+	retry := ". Run keelbox backup " + e.Cfg.Box
 	switch {
 	case !found || st.LastSuccess.IsZero():
-		detail := "no successful backup yet; run keelbox backup"
+		detail := "no successful backup yet"
 		if found && st.Error != "" {
 			detail += "; last attempt failed: " + st.Error
 		}
-		out = append(out, warn(mod, "last-backup", detail))
+		out = append(out, warn(mod, "last-backup", detail+retry))
 	case time.Since(st.LastSuccess) > limit:
 		detail := fmt.Sprintf("last successful backup %s ago, over backup.stale_after (%s)", time.Since(st.LastSuccess).Round(time.Minute), limit)
 		if st.Error != "" {
 			detail += "; last attempt failed: " + st.Error
 		}
-		out = append(out, flaky(fail(mod, "last-backup", detail)))
+		out = append(out, flaky(fail(mod, "last-backup", detail+retry)))
 	case st.Error != "":
-		out = append(out, warn(mod, "last-backup", fmt.Sprintf("last success %s ago, but the latest attempt failed: %s", time.Since(st.LastSuccess).Round(time.Minute), st.Error)))
+		out = append(out, warn(mod, "last-backup", fmt.Sprintf("last success %s ago, but the latest attempt failed: %s", time.Since(st.LastSuccess).Round(time.Minute), st.Error)+retry))
 	default:
 		out = append(out, ok(mod, "last-backup", fmt.Sprintf("last successful backup %s ago", time.Since(st.LastSuccess).Round(time.Minute))))
 	}
@@ -201,7 +202,11 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		if !st.LastRetention.IsZero() {
 			last = fmt.Sprintf(" (it last succeeded %s ago)", time.Since(st.LastRetention).Round(time.Minute))
 		}
-		out = append(out, warn(mod, "retention", "snapshots are saved, but the retention policy failed"+last+", so old snapshots stay: "+st.RetentionError))
+		detail := st.RetentionError
+		if !strings.Contains(detail, "keelbox backup "+e.Cfg.Box+" --remove-unreadable ") {
+			detail += retry
+		}
+		out = append(out, warn(mod, "retention", "snapshots are saved, but the retention policy failed"+last+", so old snapshots stay: "+detail))
 	}
 	return out
 }

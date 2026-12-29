@@ -1,11 +1,11 @@
 
   [38;5;79m✓[0m [1mworkstation is set up[0m                                                    [38;5;109min 2m05s[0m
 
-  Claude Code and Codex are installed and run as the agent, an account without sudo
-  that can install Ubuntu packages (keelbox install). The box is this machine. It
-  is on your tailnet. SSH from the internet closes once [38;5;179mkeelbox apply workstation[0m
-  reaches it over the tailnet from another computer; [38;5;179mkeelbox doctor workstation[0m
-  says whether it has.
+  Claude Code and Codex are installed and run as the agent, an account keelbox
+  gives no sudo, which can install Ubuntu packages (keelbox install). The box is
+  this machine. It is on your tailnet. SSH from the internet closes once
+  [38;5;179mkeelbox apply workstation[0m reaches it over the tailnet from another computer;
+  [38;5;179mkeelbox doctor workstation[0m says whether it has.
 
 [38;5;59m╭─[0m [1;38;5;179mStart working[0m [38;5;59m───────────────────────────────────────────────────────────────────╮[0m
 [38;5;59m│[0m [38;5;109mThis computer[0m   [38;5;179mkeelbox attach workstation[0m                                        [38;5;59m│[0m

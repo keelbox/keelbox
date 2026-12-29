@@ -36,7 +36,7 @@ func row(text, label string) string {
 func TestWelcomeNamesTheWayToAPackage(t *testing.T) {
 	w := agentWelcome()
 	w.Install = "auto"
-	want := `  devbox-2  ·  you are the agent, an account without sudo  ·  Ubuntu 24.04
+	want := `  devbox-2 · you are the agent, an account keelbox gives no sudo · Ubuntu 24.04
   Start an agent   claude    codex
   Your work        ~/projects
   Leave            Ctrl-b then d: everything here keeps running
@@ -74,7 +74,7 @@ func TestWelcomeNamesTheWayToAPackage(t *testing.T) {
 // The session a box starts at boot is 80 columns wide: the whole welcome
 // for the agent with both CLIs, in seven lines.
 func TestWelcomeForTheAgentWithBothCLIs(t *testing.T) {
-	want := `  devbox-2  ·  you are the agent, an account without sudo  ·  Ubuntu 24.04
+	want := `  devbox-2 · you are the agent, an account keelbox gives no sudo · Ubuntu 24.04
   Start an agent   claude    codex
   Your work        ~/projects
   Leave            Ctrl-b then d: everything here keeps running
@@ -124,7 +124,7 @@ func TestWelcomeSaysOnlyWhatIsTrueOfTheBox(t *testing.T) {
 		w := agentWelcome()
 		w.Sudo = true
 		got := w.render(noColour, 80)
-		if !strings.HasPrefix(got, "  devbox-2  ·  you are the agent, an account with sudo  ·  Ubuntu 24.04\n") || strings.Contains(got, "without sudo") {
+		if !strings.HasPrefix(got, "  devbox-2  ·  you are the agent, an account with sudo  ·  Ubuntu 24.04\n") || strings.Contains(got, "keelbox gives no sudo") {
 			t.Errorf("an agent with sudo is told it has none:\n%s", got)
 		}
 		// Root is one sudo away: no way round to explain.
@@ -177,7 +177,7 @@ func TestWelcomeSaysOnlyWhatIsTrueOfTheBox(t *testing.T) {
 	t.Run("a system that does not say what it is", func(t *testing.T) {
 		w := agentWelcome()
 		w.OS = ""
-		if got := w.render(noColour, 80); !strings.HasPrefix(got, "  devbox-2  ·  you are the agent, an account without sudo\n") {
+		if got := w.render(noColour, 80); !strings.HasPrefix(got, "  devbox-2  ·  you are the agent, an account keelbox gives no sudo\n") {
 			t.Errorf("no system name:\n%s", got)
 		}
 	})
@@ -208,7 +208,8 @@ func TestWelcomeKeepsToSevenLines(t *testing.T) {
 // command to type is never split over two lines.
 func TestWelcomeOnANarrowTerminal(t *testing.T) {
 	want := `  devbox-2 · you are the agent, an
-  account without sudo · Ubuntu 24.04
+  account keelbox gives no sudo ·
+  Ubuntu 24.04
   Start an agent: claude    codex
   Your work: ~/projects
   Leave: Ctrl-b then d: everything
@@ -263,7 +264,7 @@ func TestWelcomeInColourReadsTheSame(t *testing.T) {
 		t.Errorf("commands in the accent, the box in bold: %q", got)
 	}
 	ascii := agentWelcome().render(ui.Style{}, 80)
-	if !strings.HasPrefix(ascii, "  devbox-2  -  you are the agent, an account without sudo  -  Ubuntu 24.04\n") {
+	if !strings.HasPrefix(ascii, "  devbox-2 - you are the agent, an account keelbox gives no sudo - Ubuntu 24.04\n") {
 		t.Errorf("without UTF-8:\n%s", ascii)
 	}
 }
@@ -340,7 +341,7 @@ func TestWelcomeCommand(t *testing.T) {
 	t.Run("sudo from the group, whatever the config said", func(t *testing.T) {
 		stubWelcome(t, 80, true, "agent", nil, true)
 		_, out, _ := run(args...)
-		if !strings.Contains(out, "an account with sudo") || strings.Contains(out, "without sudo") {
+		if !strings.Contains(out, "an account with sudo") || strings.Contains(out, "keelbox gives no sudo") {
 			t.Errorf("an account in the sudo group is told it has no sudo:\n%s", out)
 		}
 	})

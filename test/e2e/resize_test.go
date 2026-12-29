@@ -57,7 +57,7 @@ func liveResizeChecks(t *testing.T, host, box, cfg string) {
 		checkPending := func() {
 			t.Helper()
 			out, err := kb(t, "doctor", cfg)
-			if err == nil || !strings.Contains(out, "keelbox-watch.timer is not active") ||
+			if err == nil || !strings.Contains(out, "keelbox-watch.timer is inactive, so run keelbox apply "+box) ||
 				strings.Contains(out, "FAIL  agent-limits") || !strings.Contains(out, "warn  agent-limits") ||
 				!strings.Contains(out, "memory ceiling "+agentlimits.Size(old)+", want "+agentlimits.Size(want)) || !strings.Contains(out, "two matching size readings") {
 				t.Fatalf("doctor during resize to %s: %v\n%s", size, err, out)

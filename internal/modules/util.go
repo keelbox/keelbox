@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -201,6 +202,20 @@ func aptSourceStep(name, path, content string) engine.Step {
 		}})
 }
 
+// Commands printed for the owner can include filenames from the box.
+var simplePath = regexp.MustCompile(`^/[A-Za-z0-9._@+/-]+$`)
+
+func commandPath(p string) string {
+	if simplePath.MatchString(p) {
+		return p
+	}
+	return shellQuote(p)
+}
+
+func adminCommand(e *engine.Env, cmd string) string {
+	return "keelbox ssh " + e.Cfg.Box + " --admin, then " + cmd
+}
+
 // finding helpers
 
 func ok(module, check, detail string) engine.Finding {
@@ -215,8 +230,8 @@ func warn(module, check, detail string) engine.Finding {
 	return engine.Finding{Module: module, Check: check, Level: engine.LevelWarn, Detail: detail}
 }
 
-// flaky marks a finding that depends on the network or another machine:
-// scheduled doctor alerts on it only after two failing runs in a row.
+// Scheduled doctor alerts on a transient failure only after two failing
+// runs in a row.
 func flaky(f engine.Finding) engine.Finding {
 	f.Flaky = true
 	return f

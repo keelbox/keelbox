@@ -233,11 +233,17 @@ func TestPreviewsDoctorFailsOnAPublicListener(t *testing.T) {
 		t.Errorf("tailnet listener: %+v", f)
 	}
 	s.listening += "LISTEN 0 4096 0.0.0.0:8402 0.0.0.0:* users:((\"caddy\",pid=9,fd=8))\n"
-	if f := find("binding"); f.Level != engine.LevelFail {
-		t.Errorf("public listener passed: %+v", f)
+	if f := find("binding"); f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo ss -Hltnp") ||
+		!strings.Contains(f.Detail, "sudo systemctl stop "+previews.TimerUnit+" "+previews.PathUnit+" "+previews.SyncUnit+" "+previews.CaddyUnit) ||
+		!strings.HasSuffix(f.Detail, "keelbox apply testbox") {
+		t.Errorf("public listener: %+v", f)
 	}
 	if f := find("firewall"); f.Level != engine.LevelOK {
 		t.Errorf("firewall: %+v", f)
+	}
+	s.OK("ufw status numbered", "[ 1] Anywhere on tailscale0 ALLOW IN Anywhere\n[ 2] 8401/tcp ALLOW IN Anywhere\n")
+	if f := find("firewall"); f.Level != engine.LevelFail || !strings.HasSuffix(f.Detail, "sudo ufw delete 2") {
+		t.Errorf("open preview port: %+v", f)
 	}
 	for _, to := range []string{"8401/tcp", "8000:9000/tcp", "Anywhere", "8443"} {
 		if !portRuleOverlaps(to, 8401, 8499, nil) {

@@ -61,20 +61,23 @@ func (Permissions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	case config.PermissionsManual:
 		out = append(out, ok(mod, "mode", "manual: keelbox install records a request; nothing is installed until keelbox approve "+box))
 	case config.PermissionsAuto:
-		out = append(out, ok(mod, "mode", "auto: keelbox install installs Ubuntu packages for the agent through root's install service; the agent has no sudo"))
+		out = append(out, ok(mod, "mode", "auto: keelbox install installs Ubuntu packages for the agent through root's install service"))
 	default:
 		out = append(out, ok(mod, "mode", "full: the agent has passwordless sudo"),
 			warn(mod, "agent-sudo", "users.agent.permissions is full: with sudo none of keelbox's limits on the agent bind. To restore them: users.agent.permissions: auto, then keelbox apply "+box))
+	}
+	if !e.Cfg.AgentSudo() {
+		out = append(out, verifyAgentSudo(ctx, e))
 	}
 	st, _ := e.X.Stat(unitDir + installs.Service)
 	mode, _ := e.X.ReadFile(installs.ModePath)
 	switch {
 	case !system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", installs.PathUnit)):
-		out = append(out, fail(mod, "request-service", installs.PathUnit+" is not active (systemctl status "+installs.PathUnit+"), so keelbox install reaches nothing; keelbox apply "+box+" starts it again"))
+		out = append(out, fail(mod, "request-service", installs.PathUnit+" is inactive, so restore package requests with keelbox apply "+box))
 	case !st.Exists:
-		out = append(out, fail(mod, "request-service", installs.Service+" is missing; keelbox apply "+box+" writes it again"))
+		out = append(out, fail(mod, "request-service", installs.Service+" is missing, so run keelbox apply "+box))
 	case string(mode) != string(installs.ModeFile(e.Cfg)):
-		out = append(out, fail(mod, "request-service", installs.ModePath+" does not say "+e.Cfg.AgentPermissions()+"; keelbox apply "+box+" writes it again"))
+		out = append(out, fail(mod, "request-service", installs.ModePath+" does not say "+e.Cfg.AgentPermissions()+", so run keelbox apply "+box))
 	default:
 		out = append(out, ok(mod, "request-service", installs.PathUnit+" active; "+installs.Service+" reads the agent's requests as the agent"))
 	}

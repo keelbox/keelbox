@@ -12,7 +12,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 |---|---|---|
 | Your computer | the admin's SSH key, keelbox's `known_hosts`, the box config, the cloud sign-in | everything: it applies any config to the box |
 | `admin`, your account on the box | SSH login by key, passwordless sudo | everything on the box |
-| `agent`, which runs the agent CLIs | its home and projects, its sign-ins, its own rootless Docker | read all of that and send it anywhere; no sudo, not in the `docker` group |
+| `agent`, which runs the agent CLIs | its home, projects, sign-ins and rootless Docker | It can send those files anywhere. keelbox grants sudo only in `full` and keeps the agent out of `docker` only where it manages Docker. |
 | Agent containers | the agent's subordinate user IDs | less than the agent |
 | The tailnet, your private Tailscale network | a way past the box's firewall, to every port and preview | what your Tailscale ACLs allow |
 | The cloud account | the server, its firewall and console, a parked box's snapshot | read the disk and replace the server, outside every limit here |
@@ -26,10 +26,10 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 
 | Control | Enforced by | Shown by |
 |---|---|---|
-| Root in an agent container is not root on the box | the agent's own rootless Docker daemon; the system daemon's socket is closed to the agent | doctor: `docker-rootless`, `docker-system-socket` |
-| The agent has no sudo | no sudoers rule, no membership of `sudo` or `docker` | doctor: the agent's sudoers file, or `sudo` membership |
+| Root in an agent container is not root on the box | Where keelbox manages Docker, it configures rootless Docker and removes the agent from `docker`. | doctor: `docker-rootless`, `docker-system-socket`, `agent-sudo` |
+| keelbox gives the agent no sudo in `manual` or `auto`. | Apply removes keelbox's agent sudoers file and the agent's `sudo` membership. | Doctor checks membership (`agent-not-sudo`), sudo rules and running processes (`agent-sudo`). |
 | Connections to the box's SSH port are refused to every account but root. So are link-local and cloud metadata addresses, bar four service accounts and those you name | an nftables table that matches the user ID owning a socket | doctor: `agent-net` |
-| SSH takes keys only, refuses root and forwards no SSH agent to the agent | sshd; tmux also drops `SSH_AUTH_SOCK` | doctor, from `sshd -T`: `ssh-password-auth`, `ssh-root-login`, `ssh-agent-forwarding` |
+| SSH requires keys, refuses root and disables X11 forwarding. The agent gets no forwarded SSH agent. | sshd enforces the settings. tmux drops `SSH_AUTH_SOCK`. | Doctor checks `sshd -T`. Mismatches fail `ssh-password-auth`, `ssh-kbd-interactive`, `ssh-root-login`, `ssh-empty-passwords`, `ssh-pubkey`, `ssh-auth-methods` and `ssh-agent-forwarding`. Only `ssh-x11` warns. |
 | Inbound traffic is denied, except SSH, the tailnet and the ports you allow | UFW, a guard on system Docker's forwarding, and the cloud's firewall in front | doctor: `firewall-active`, `docker-inbound-guard` |
 | SSH from the internet closes once keelbox has logged in over the tailnet | UFW, sshd and the cloud's firewall | doctor: `public-ssh`, `public-ssh-firewall`, `public-ssh-sshd` |
 | Previews are served on the tailnet only | Caddy's listening addresses, its unit's IP policy, UFW | doctor: `binding`, `caddy-sandbox`, `firewall` |
@@ -84,7 +84,7 @@ In the first three cases the agent meets sshd as an internet client does: keys o
 
 ### Agent to root through Docker
 
-The agent runs its own rootless Docker daemon, so root in its containers is an unprivileged subordinate UID on the box. The system daemon's socket, which is root-equivalent, is closed to it. Checked by doctor and the end-to-end test.
+Where keelbox manages Docker, the agent runs its own rootless daemon. Doctor and the end-to-end test check that the agent cannot use the system daemon's socket, which gives root access. Processes retaining the `docker` group can still open it.
 
 ### Agent to root through its own files
 
@@ -104,7 +104,17 @@ Checked by unit tests and the end-to-end test, which forges lines and searches t
 
 ### Agent to root through package requests
 
-With `users.agent.permissions: manual` or `auto` the agent has no sudo, only `keelbox install NAME`. Root's service reads the request as the agent, at most 16 KiB and following no link, and:
+In `manual` and `auto`, apply removes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Other files and groups can still grant access. Doctor fails on membership of the `sudo` group even if it grants nothing.
+
+As root, doctor runs `sudo -n -l -U agent` with the configured account name. It checks `/usr/bin/sudo`, `/usr/bin/sudo.ws`, `/usr/bin/sudo-rs` and `/usr/lib/cargo/bin/sudo` once per distinct file. On Ubuntu 26.04, sudo-rs can skip a digest rule or use `/etc/sudoers-rs` while sudo.ws honours a grant in `/etc/sudoers`.
+
+A single listed rule, missing sudo or an unreadable answer fails `agent-sudo`. If every sudo doctor checked refuses the agent, a skipped line or another diagnostic gives a warning. Doctor ignores host name lookup messages.
+
+Classic sudo can honour supplementary groups a process holds even when `sudo -l -U` refuses the account. Doctor compares the process groups with the agent's current groups. It excludes containers in the system Docker daemon's cgroups and checks rootless processes. An extra `sudo` group, a group in a sudoers user list or, where keelbox manages Docker, `docker` fails `agent-sudo`.
+
+Doctor looks for simple group names and numeric group IDs in `/etc/sudoers`, `/etc/sudoers-rs` and `/etc/sudoers.d`. It does not search files included from outside `/etc/sudoers.d` for group names. An unreadable policy or incomplete process check gives a warning. Apply reports failures as warnings. [What to do if a process keeps a group](guides/troubleshooting.md#a-running-process-keeps-a-group).
+
+For `keelbox install NAME`, root's service reads the request as the agent, at most 16 KiB and following no link, and:
 
 - accepts at most 20 plain package names, with no versions, paths, URLs or options, each with an install candidate from the box's existing apt sources;
 - refuses a request whose simulated run would remove any package, install or upgrade more than 300, or touch a deny-listed package, even as a dependency;
@@ -195,13 +205,13 @@ To install without trusting get.keelbox.dev, [check the download by hand](refere
 
 keelbox's limits and the sandboxes built into Claude Code and Codex are separate layers. They cover different things, and a box can use both.
 
-keelbox works on Linux accounts. Every process the agent starts, whatever mode its CLI runs in, runs as the agent account: without sudo unless it has `full`, with its own rootless Docker, under the network rule and the memory ceiling, beside a primer and policy files only root can change. Without `full`, these limits stand between the agent account and root, the admin account and the box's services. They do not limit what the agent does inside that account: it reads and changes its own home, its projects and its sign-ins, and sends them anywhere.
+Every process the agent starts, whatever mode its CLI runs in, runs as the agent account, with its own rootless Docker, under the network rule and the memory ceiling. Unless the agent has root, through `full` or another grant, these limits stand between it and root, the admin account and the box's services. The agent can read and change its own files, projects and sign-ins and send them anywhere.
 
 A CLI's sandbox works inside the agent account, one command at a time. It runs the commands the CLI starts under bwrap, limits their writes to the workspace, and controls their network access. It can stop a command changing the agent's other projects or settings, or reaching the network, which keelbox does not. It covers only the commands it runs, and each CLI has modes and flags that turn it off.
 
 | What | keelbox, for every process the agent runs | A CLI's sandbox, for the commands it covers |
 |---|---|---|
-| sudo, the system Docker socket, writing root's files | refused; doctor checks sudo and the socket | not its job: a command keeps the agent's rights or fewer |
+| sudo, the system Docker socket, writing root's files | Without root access the agent cannot write root's files. sudo is refused unless `full` or another rule grants it. keelbox restricts the socket where it manages Docker. A process retaining `docker` can still open it. Doctor checks sudo, the socket and retained groups. | A command keeps the agent's rights or fewer. |
 | SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
 | Other outbound traffic | open | as the CLI's network setting decides |
 | Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
@@ -263,7 +273,7 @@ keelbox does not read or filter these files. Instructions or commands from them 
 - with `auto`, have packages installed that pass root's checks;
 - reach the tailnet and anything the agent's tokens reach.
 
-Unless the agent has `full`, they cannot change the root-owned primer or policy files, or get past the account limits in [what is enforced](#what-is-enforced-and-how-it-is-checked). Apply restores the primer's import line, and its link unless a regular file has replaced it. Nothing restores other edits.
+Without root access, through `full` or another sudo grant, they cannot change the root-owned primer or policy files, or get past the [account limits](#what-is-enforced-and-how-it-is-checked). Apply restores the primer's import line, and its link unless a regular file has replaced it. Nothing restores other edits.
 
 Before an agent works in a repository you did not write:
 
@@ -363,9 +373,9 @@ Caddy runs as `keelbox-preview` without capabilities, with a read-only filesyste
 
 - `/var/lib/keelbox/status.json`: versions, times, unit states, the agent's tmux session names and the names and git state of its projects. No URL, nothing from a credential file, and nothing the agent cannot already see.
 - `/var/lib/keelbox/installs/`: the permissions mode, the agent's requests and reasons, what was installed, and root's reason for a refusal, with apt's error lines for a failed install.
-- The status line, welcome and `Ctrl-b g` status in the agent's tmux, drawn from files and a `PATH` the agent can change. "An account without sudo" there repeats the config; it is not a check.
+- The status line, welcome and `Ctrl-b g` status in the agent's tmux draw on files and a `PATH` the agent can change. When the welcome says "an account keelbox gives no sudo", run `keelbox doctor acme` to check for other grants.
 
-Run logs in `/var/lib/keelbox/runs/` hold no secrets; root and the `sudo` group can read them, the agent cannot.
+Run logs in `/var/lib/keelbox/runs/` hold no secrets. Root and the `sudo` group can read them.
 
 ### Secrets in transit
 

@@ -141,7 +141,7 @@ func (Notify) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			}
 		}
 		if bad != "" {
-			out = append(out, fail(mod, ch.Name, bad+" missing or not mode 600 root; keelbox apply "+e.Cfg.Box+" installs it"))
+			out = append(out, fail(mod, ch.Name, bad+" is missing or lacks root ownership or mode 600. Run keelbox apply "+e.Cfg.Box))
 			continue
 		}
 		l, sent := notify.ReadLast(e.X)[ch.Name]

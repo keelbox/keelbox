@@ -166,11 +166,15 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", u[1])) {
 			out = append(out, ok(mod, u[0], u[1]+" active"))
 		} else {
-			out = append(out, fail(mod, u[0], u[1]+" is not active (systemctl status "+u[1]+"); keelbox apply "+e.Cfg.Box+" starts it again"))
+			out = append(out, fail(mod, u[0], u[1]+" is inactive, so run keelbox apply "+e.Cfg.Box))
 		}
 	}
 	st, _ := watch.ReadState(e.X)
-	out = append(out, lastWatchRun(ctx, e.X, st))
+	last := lastWatchRun(ctx, e.X, st)
+	if last.Level != engine.LevelOK {
+		last.Detail += ". To run it now, use " + adminCommand(e, "sudo systemctl start "+watch.Service)
+	}
+	out = append(out, last)
 	if q, err := events.Pending(e.X); err == nil {
 		out = append(out, ok(mod, "event-queue", fmt.Sprintf("%d queued", len(q))))
 	}

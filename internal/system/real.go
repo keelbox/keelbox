@@ -260,12 +260,13 @@ func lstat(path string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, err
 	}
-	info := FileInfo{Exists: true, IsDir: fi.IsDir(), Mode: fi.Mode().Perm(), Size: fi.Size()}
+	info := FileInfo{Exists: true, IsRegular: fi.Mode().IsRegular(), IsDir: fi.IsDir(), Mode: fi.Mode().Perm(), Size: fi.Size()}
 	if fi.Mode()&fs.ModeSymlink != 0 {
 		info.IsSymlink = true
 		info.LinkTarget, _ = os.Readlink(path)
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		info.ID = FileID{device: uint64(st.Dev), inode: st.Ino}
 		info.Owner = uidName(int(st.Uid))
 		info.Group = gidName(int(st.Gid))
 	}

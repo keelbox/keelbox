@@ -556,7 +556,7 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	u := e.AgentUser()
 	if v, err := system.Output(ctx, e.X, system.C("tmux", "-V")); err != nil {
-		out = append(out, fail("sessions", "tmux", "tmux not installed"))
+		out = append(out, fail("sessions", "tmux", "tmux is missing, so run keelbox apply "+e.Cfg.Box))
 	} else {
 		out = append(out, ok("sessions", "tmux", v))
 	}
@@ -564,13 +564,13 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if st, _ := e.FS(u.Name).Stat(conf); st.Exists {
 		out = append(out, ok("sessions", "tmux-config", "managed config present"))
 	} else {
-		out = append(out, fail("sessions", "tmux-config", "managed tmux config missing"))
+		out = append(out, fail("sessions", "tmux-config", "the managed tmux config is missing, so run keelbox apply "+e.Cfg.Box))
 	}
 	if e.Cfg.TmuxStartOnBoot() {
 		if system.Succeeds(ctx, e.X, userctl(u.Name, "is-active", "--quiet", tmuxService)) {
 			out = append(out, ok("sessions", "tmux-server", tmuxService+" active"))
 		} else {
-			out = append(out, fail("sessions", "tmux-server", tmuxService+" not active for "+u.Name))
+			out = append(out, fail("sessions", "tmux-server", tmuxService+" is inactive for "+u.Name+", so run keelbox apply "+e.Cfg.Box))
 		}
 	}
 	if e.Cfg.TmuxRecovery() {
@@ -582,11 +582,11 @@ func (Sessions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			}
 		}
 		if err == nil && strings.HasSuffix(state, ":1") {
-			out = append(out, fail("sessions", "tmux-copy", "Saves are paused because keelbox could not copy the layout. Free space and give "+u.Name+" read, search and write access to the Resurrect directory. The next watch run retries. Check with keelbox doctor "+e.Cfg.Box+"."))
+			out = append(out, fail("sessions", "tmux-copy", "Saves paused because the layout copy failed. Free space and give "+u.Name+" read, search and write access to the Resurrect directory, then retry with "+adminCommand(e, "sudo systemctl start keelbox-watch.service")))
 		}
 		count, err := system.Output(ctx, e.X, system.As(u.Name, u.Home+"/.config/tmux/keelbox-restore", "kept"))
 		if n, parseErr := strconv.Atoi(count); err == nil && parseErr == nil && n > 0 {
-			out = append(out, warn("sessions", "tmux-restore", fmt.Sprintf("keelbox kept %s beside Resurrect's last. Run keelbox attach %s and press Ctrl-b Ctrl-r to retry the newest. To discard all copies, run ~/.config/tmux/keelbox-restore drop as %s.", plural(n, "layout", "layouts"), e.Cfg.Box, u.Name)))
+			out = append(out, warn("sessions", "tmux-restore", fmt.Sprintf("keelbox kept %s that could not be restored. Run keelbox attach %s and press Ctrl-b Ctrl-r to retry the newest. To discard all copies, run keelbox ssh %s, then ~/.config/tmux/keelbox-restore drop", plural(n, "layout", "layouts"), e.Cfg.Box, e.Cfg.Box)))
 		}
 	}
 	return out

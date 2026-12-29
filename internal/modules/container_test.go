@@ -153,7 +153,7 @@ func TestContainerNameAfterRename(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Change them on the Incus host, where NAME is the container's name:\n  incus config set NAME security.nesting=true\n  incus config device add NAME tun") || strings.Contains(err.Error(), "add testbox") {
 		t.Errorf("no name: %v", err)
 	}
-	if n := containerFindings(e)["container-tun"]; !strings.HasSuffix(n.Detail, "keelbox apply testbox prints the commands for the container's host") {
+	if n := containerFindings(e)["container-tun"]; !strings.HasSuffix(n.Detail, "For the commands, run keelbox apply testbox") {
 		t.Errorf("doctor without a name: %+v", n)
 	}
 }
@@ -253,7 +253,7 @@ func TestContainerDoctorWithBothSockets(t *testing.T) {
 	guestDir(s, "/dev/incus")
 	e := simEnv(t, s, testConfig(t, ""))
 	for _, c := range []string{"container-nesting", "container-tun"} {
-		if n := containerFindings(e)[c]; n.Level != engine.LevelFail || !strings.HasSuffix(n.Detail, "keelbox apply testbox prints the commands for the container's host") {
+		if n := containerFindings(e)[c]; n.Level != engine.LevelFail || !strings.HasSuffix(n.Detail, "For the commands, run keelbox apply testbox") {
 			t.Errorf("%s: %+v", c, n)
 		}
 	}

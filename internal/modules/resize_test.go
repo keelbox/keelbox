@@ -126,7 +126,7 @@ func TestAgentSliceOwnerLimits(t *testing.T) {
 	}
 	f := verifyAgentLimits(t.Context(), e)[0]
 	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, last) || !strings.Contains(f.Detail, "MemoryMax") ||
-		!strings.Contains(f.Detail, "MemorySwapMax") || !strings.HasSuffix(f.Detail, "Remove MemorySwapMax from that file to use keelbox's setting") ||
+		!strings.Contains(f.Detail, "MemorySwapMax") || !strings.HasSuffix(f.Detail, "remove MemorySwapMax with keelbox ssh testbox --admin, then sudoedit "+last+", then sudo systemctl daemon-reload") ||
 		strings.Contains(f.Detail, "keelbox apply") {
 		t.Errorf("doctor: %+v", f)
 	}

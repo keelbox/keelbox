@@ -300,7 +300,7 @@ func TestAWSDoctorAndFirewall(t *testing.T) {
 		return code, b.String()
 	}
 	// A hand-made instance has no rules yet: doctor fails until apply.
-	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall") || !strings.Contains(out, "keelbox apply sets it") {
+	if code, out := doctor(true); code != 1 || !strings.Contains(out, "FAIL cloud-firewall") || !strings.Contains(out, "keelbox apply acme") {
 		t.Errorf("%d %s", code, out)
 	}
 	closed := false

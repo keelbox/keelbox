@@ -218,12 +218,12 @@ func TestReadyAgentsSentence(t *testing.T) {
 		cfg  *config.Config
 		want string
 	}{
-		"both":         {readyConfig(t, both), "Claude Code and Codex are installed and run as the agent, an account without sudo that can install Ubuntu packages (keelbox install)."},
-		"one":          {readyConfig(t, one), "Codex is installed and runs as the agent, an account without sudo that can install Ubuntu packages (keelbox install)."},
-		"none":         {readyConfig(t, none), "No agent CLI is installed; the agent is an account without sudo that can install Ubuntu packages (keelbox install)."},
-		"auto":         {readyConfig(t, both, agentPermissions(config.PermissionsAuto)), "Claude Code and Codex are installed and run as the agent, an account without sudo that can install Ubuntu packages (keelbox install)."},
-		"manual":       {readyConfig(t, both, agentPermissions(config.PermissionsManual)), "Claude Code and Codex are installed and run as the agent, an account without sudo."},
-		"none, manual": {readyConfig(t, none, agentPermissions(config.PermissionsManual)), "No agent CLI is installed; the agent is an account without sudo."},
+		"both":         {readyConfig(t, both), "Claude Code and Codex are installed and run as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install)."},
+		"one":          {readyConfig(t, one), "Codex is installed and runs as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install)."},
+		"none":         {readyConfig(t, none), "No agent CLI is installed; the agent is an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install)."},
+		"auto":         {readyConfig(t, both, agentPermissions(config.PermissionsAuto)), "Claude Code and Codex are installed and run as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install)."},
+		"manual":       {readyConfig(t, both, agentPermissions(config.PermissionsManual)), "Claude Code and Codex are installed and run as the agent, an account keelbox gives no sudo."},
+		"none, manual": {readyConfig(t, none, agentPermissions(config.PermissionsManual)), "No agent CLI is installed; the agent is an account keelbox gives no sudo."},
 		"full":         {readyConfig(t, both, agentPermissions(config.PermissionsFull)), "Claude Code and Codex are installed and run as the agent, an account with sudo."},
 		"sudo":         {readyConfig(t, both, agentSudo), "Claude Code and Codex are installed and run as the agent, an account with sudo."},
 		"none, sudo":   {readyConfig(t, none, agentSudo), "No agent CLI is installed; the agent is an account with sudo."},
@@ -432,7 +432,7 @@ func TestReadyCheckRows(t *testing.T) {
 		want string
 	}{
 		"agent without sudo": {readyConfig(t, serverBox("lab", "203.0.113.7")),
-			check + "  Admin shell     keelbox ssh lab --admin        for anything that needs root; the agent has no sudo\n"},
+			check + "  Admin shell     keelbox ssh lab --admin        for anything that needs root; keelbox gives the agent no sudo\n"},
 		"agent with sudo": {readyConfig(t, serverBox("lab", "203.0.113.7"), agentSudo),
 			check + "  Admin shell     keelbox ssh lab --admin        for anything that needs root\n"},
 		"local": {readyConfig(t, thisMachine("lab")), check},
@@ -445,7 +445,8 @@ func TestReadyCheckRows(t *testing.T) {
 	out := readyScreen(liveStyle(80), readyConfig(t, serverBox("lab", "203.0.113.7")), upState{}, false, "")
 	if !strings.HasSuffix(out, "\n  Check the box   keelbox doctor lab        all boxes: keelbox ls\n"+
 		"  Admin shell     keelbox ssh lab --admin\n"+
-		"                  for anything that needs root; the agent has no sudo\n") {
+		"                  for anything that needs root;\n"+
+		"                  keelbox gives the agent no sudo\n") {
 		t.Errorf("80 columns:\n%s", out)
 	}
 }
@@ -464,7 +465,7 @@ func TestReadyColours(t *testing.T) {
 		"the doctor command": ss.Cmd("keelbox doctor devbox-2"),
 		"the ls command":     ss.Dim("all boxes: ") + ss.Cmd("keelbox ls"),
 		"the admin shell":    ss.Cmd("keelbox ssh devbox-2 --admin"),
-		"the admin note":     ss.Dim("for anything that needs root; the agent has no sudo"),
+		"the admin note":     ss.Dim("for anything that needs root; keelbox gives the agent no sudo"),
 		"the guide link":     "\x1b]8;;https://keelbox.dev/docs/guides/sessions\x1b\\" + ss.Info("https://keelbox.dev/docs/guides/sessions") + "\x1b]8;;\x1b\\",
 		"a card label":       ss.Dim("This computer"),
 		"a label under it":   ss.Dim("Check the box"),

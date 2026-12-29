@@ -276,7 +276,7 @@ func verifyContainer(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 		// On LXD or Incus with a known name the commands fit on the line;
 		// otherwise apply prints them, for Proxmox and LXD both.
-		detail := l.Problem + "; keelbox apply " + e.Cfg.Box + " prints the commands for the container's host"
+		detail := l.Problem + ". Only the container host's owner can change this. For the commands, run keelbox apply " + e.Cfg.Box
 		if (h.kind == hostLXD || h.kind == hostIncus) && h.name != "NAME" {
 			detail = l.Problem + "; on the container's host: " + strings.Join(h.managerFix([]ContainerLimit{*l}), "; then ")
 		}

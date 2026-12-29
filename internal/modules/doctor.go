@@ -97,7 +97,7 @@ func (Doctor) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", doctorrun.Timer)) {
 		out = append(out, ok(mod, "timer", "scheduled: "+e.Cfg.DoctorSchedule()))
 	} else {
-		out = append(out, fail(mod, "timer", doctorrun.Timer+" is not active (systemctl status "+doctorrun.Timer+"); keelbox apply "+e.Cfg.Box+" starts it again"))
+		out = append(out, fail(mod, "timer", doctorrun.Timer+" is inactive, so run keelbox apply "+e.Cfg.Box))
 	}
 	l, found := doctorrun.ReadLast(e.X)
 	switch {
@@ -108,9 +108,9 @@ func (Doctor) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			out = append(out, ok(mod, "last-run", "the last scheduled run was before this boot. Waiting for the first scheduled run since boot"))
 			break
 		}
-		out = append(out, warn(mod, "last-run", fmt.Sprintf("last scheduled run %s ago: journalctl -u %s", time.Since(l.Time).Round(time.Minute), doctorrun.Service)))
+		out = append(out, warn(mod, "last-run", fmt.Sprintf("last scheduled run %s ago, over %s. Run it now with %s", time.Since(l.Time).Round(time.Minute), doctorStaleAfter, adminCommand(e, "sudo systemctl start "+doctorrun.Service))))
 	case time.Duration(l.Seconds*float64(time.Second)) > doctorrun.SlowAfter:
-		out = append(out, warn(mod, "last-run", fmt.Sprintf("the last scheduled run took %.0f s, over %s: journalctl -u %s shows which checks were slow", l.Seconds, doctorrun.SlowAfter, doctorrun.Service)))
+		out = append(out, warn(mod, "last-run", fmt.Sprintf("the last scheduled run took %.0f s, over %s. Check the slow steps with %s", l.Seconds, doctorrun.SlowAfter, adminCommand(e, "sudo journalctl -u "+doctorrun.Service))))
 	default:
 		out = append(out, ok(mod, "last-run", fmt.Sprintf("%s ago, %d failures, %d warnings", time.Since(l.Time).Round(time.Minute), l.Failures, l.Warnings)))
 	}

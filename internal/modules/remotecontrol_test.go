@@ -178,7 +178,7 @@ func TestRemoteControlUntrustedRepositories(t *testing.T) {
 	d := fs[0].Detail
 	for _, want := range []string{"trust these repositories in ~/projects: ~/projects/acme/site, ~/projects/shop-api, and 2 with names doctor does not print. ",
 		"would use its hooks, env block and helper commands, and its skills' hooks and pre-approved tools, and connect its .mcp.json servers, without asking. Read each one's",
-		"then trust each one once: keelbox ssh testbox, then cd ~/projects/acme/site && claude, and answer yes"} {
+		"then decide whether to trust each one. To review the prompt, run keelbox ssh testbox, then cd ~/projects/acme/site && claude"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("detail lacks %q: %s", want, d)
 		}
@@ -188,7 +188,7 @@ func TestRemoteControlUntrustedRepositories(t *testing.T) {
 	}
 	s.rcRepos = "~/projects/shop-api\n"
 	if fs := rcTrustFindings(e); len(fs) != 1 || !strings.Contains(fs[0].Detail, "trust this repository in ~/projects: ~/projects/shop-api. A Remote Control session in it would use its hooks") ||
-		!strings.Contains(fs[0].Detail, "then trust it once: keelbox ssh testbox") {
+		!strings.Contains(fs[0].Detail, "then decide whether to trust it. To review the prompt, run keelbox ssh testbox") {
 		t.Errorf("one repository: %+v", fs)
 	}
 	s.rcRepos = "?\n"

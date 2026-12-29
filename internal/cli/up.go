@@ -1627,7 +1627,7 @@ func permissionsRow(mode, box string) string {
 	case config.PermissionsFull:
 		return "full: the agent has sudo, and none of keelbox's limits on it then hold"
 	}
-	return "auto: the agent installs Ubuntu packages itself with keelbox install; it has no sudo"
+	return "auto: the agent installs Ubuntu packages itself with keelbox install; keelbox gives it no sudo"
 }
 
 // laptopGit reads one key of this computer's own git config: the identity

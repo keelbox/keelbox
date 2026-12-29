@@ -16,7 +16,7 @@ sign-in
   !  gh                       not signed in: keelbox login acme gh
 ```
 
-`✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). A line that did not pass says why, and most end with the command that clears it. `drift, apply would change:` means a setting no longer matches the config: run `keelbox apply acme`. Doctor also runs on the box hourly by default, and `keelbox status` shows that result.
+`✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). Warnings and failures give the cause and the next command. If the box differs from the config, run `keelbox apply acme`. Doctor also runs on the box hourly by default, and `keelbox status` shows that result.
 
 After a long stop, `watch/last-run` can warn for two minutes while the first watch run is due. It writes a new heartbeat and status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. After a computer's sleep the check can fail until the next watch run, within about two minutes. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
 
@@ -189,14 +189,61 @@ keelbox up acme
 
 `container-nesting` or `container-tun` fails: the container's host must change a setting. `keelbox apply acme` prints the commands; see [an LXC container](#an-lxc-container).
 
-### An SSH setting
+### The agent's sudo rights
 
-`ssh-password-auth`, `ssh-kbd-interactive`, `ssh-root-login` or `ssh-agent-forwarding` fails. A file that sorts before `01-keelbox.conf` in `/etc/ssh/sshd_config.d/`, or a `Match` block in `sshd_config`, overrides keelbox's setting. Find it as the admin, remove it, and apply:
+In `auto` or `manual`, run `keelbox apply acme` for `agent-not-sudo`. It removes the agent from `sudo` and deletes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Keep the group's rule.
+
+`agent-sudo` fails on a listed rule or an inconclusive sudo check. If all refuse the agent, a skipped line or another diagnostic gives a warning. Apply only warns.
+
+Check the named program as admin. Substitute your agent's name.
 
 ```sh
-sudo sshd -T | grep -i password
-ls /etc/ssh/sshd_config.d/
+keelbox ssh acme --admin
+sudo visudo -c
+sudo /usr/bin/sudo -n -l -U agent
 ```
+
+For sudo-rs use `sudo visudo-rs -c` if installed. Ubuntu 26.04's `sudo.ws` can honour rules sudo-rs skips.
+
+```sh
+sudo visudo.ws -c
+sudo /usr/bin/sudo.ws -n -l -U agent
+```
+
+For direct or primary group grants, edit the named file with `sudo visudo -f /etc/sudoers.d/zz-oops`.
+
+### A running process keeps a group
+
+Classic sudo can honour groups a process holds even when `sudo -l -U agent` refuses the account.
+
+In `auto` and `manual`, `agent-sudo` fails on extra groups matching `sudo`, a [sudoers group](../security-model.md#agent-to-root-through-package-requests) or, where keelbox manages Docker, `docker`. An incomplete check warns. Apply only warns.
+
+For a supplementary `%build` grant, run `sudo gpasswd -d agent build` as admin. After removing membership, run `keelbox reboot acme` to end old processes. If the group returns, check systemd units with `User=agent` for `Group=build` or `SupplementaryGroups=build`. Substitute your account and group.
+
+### An SSH setting
+
+Doctor checks these effective settings with `sshd -T`. Only `ssh-x11` gives a warning. The other seven fail on a mismatch. Apply warns for all eight.
+
+| Check | Expected setting |
+|---|---|
+| `ssh-password-auth` | `PasswordAuthentication no` |
+| `ssh-kbd-interactive` | `KbdInteractiveAuthentication no` |
+| `ssh-root-login` | `PermitRootLogin no` |
+| `ssh-empty-passwords` | `PermitEmptyPasswords no` |
+| `ssh-pubkey` | `PubkeyAuthentication yes` |
+| `ssh-auth-methods` | `AuthenticationMethods publickey` |
+| `ssh-x11` | `X11Forwarding no` |
+| `ssh-agent-forwarding` | `AllowAgentForwarding no` for the agent |
+
+sshd keeps the first value. Remove the conflicting line in the earlier file doctor names, then validate and reload.
+
+```sh
+keelbox ssh acme --admin
+sudoedit /etc/ssh/sshd_config.d/00-oops.conf
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+Keep the admin session open while testing a new connection. If no file is named, check `/etc/ssh/sshd_config` and its `Match` blocks. Run `keelbox doctor acme` again.
 
 ### A Docker check
 
@@ -206,7 +253,7 @@ ls /etc/ssh/sshd_config.d/
 | `docker-system-socket` | the agent can use root's Docker daemon | as the admin: `ls -l /var/run/docker.sock` |
 | `docker-inbound-guard` | the firewall chain for containers' published ports is missing | as the admin: `sudo systemctl restart keelbox-docker-guard` |
 
-`keelbox apply acme` removes the agent from the `docker` group and installs the guard again.
+Where keelbox manages Docker, `keelbox apply acme` removes the agent from the `docker` group and reinstalls the guard.
 
 ### The network limits
 

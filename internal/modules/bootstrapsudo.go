@@ -83,5 +83,5 @@ func verifyBootstrapSudoers(e *engine.Env) engine.Finding {
 	if len(paths) == 0 {
 		return ok("host", "bootstrap-sudo", "no passwordless sudo left from setting the box up")
 	}
-	return fail("host", "bootstrap-sudo", bootstrapDetail(paths, users)+"; keelbox apply "+e.Cfg.Box+" removes it (the admin account has sudo)")
+	return fail("host", "bootstrap-sudo", "bootstrap access remains in "+bootstrapDetail(paths, users)+". Remove it with keelbox apply "+e.Cfg.Box)
 }
