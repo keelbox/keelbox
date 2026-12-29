@@ -20,3 +20,12 @@ Moving between computers used to require editing two key lists and applying the 
 ## Compatibility
 
 A current rollback checks the incoming config and the applied copy before handing the previous binary its config with the retained keys. A previous binary on the box leaves the separate removal list in place. A current computer uploads its own binary, so its checks work even there. An older computer uploads its older binary too. A version with 0097 still guards against losing managed keys and ignores the extra record field. It ignores the removal list and can restore a retired key. Versions before 0097 can also drop keys. Use a current keelbox on every computer. A newer command cannot enforce these checks on an older program running as root.
+
+## Review amendment, 2026-12-28
+
+These points supersede the corresponding parts of the decision above.
+
+- Listing waits up to two seconds for a shared lock. Changes wait up to 30 seconds for the exclusive lock. The next remote staging run clears temporary `keys.XXXXXXXX` files over an hour old.
+- The two default files are `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2`. Only the former gets a managed block. The listing compares its contents with root's record, flags missing and unchecked keys and includes unrecorded keys inside the block. It reports unreadable lines and every removed key it finds, even past the display limit. Agent-only grants check both admin files. No sshd setting changes.
+- Removal writes the mark, record, admin files and config copy, then asks sshd to close matching connections before cleaning each agent file independently. A failed agent edit still lets the client update its config and exits 1 with a retry command. A config edit that cannot be made automatically prints the lines to change. Marks normalise unprintable comments. Retry by fingerprint.
+- Local sudo preserves the SSH peer. A public key found on the box cannot identify a remote client. After suspend the journal timestamp can predate the process start time, so the connection stays open. Apply names grants it recovers from an interrupted add. Rollback checks the incoming config under the apply lock.

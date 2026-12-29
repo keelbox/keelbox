@@ -271,6 +271,9 @@ func TestRunKeysOwnStage(t *testing.T) {
 	}
 	b, _ := os.ReadFile(path)
 	script := string(b)
+	if !strings.Contains(script, cleanKeyStages) || !strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanKeyStages) {
+		t.Fatal("missing stale key cleanup")
+	}
 	if !strings.Contains(script, "/var/lib/keelbox/stage/keys.") || !strings.Contains(script, "KEELBOX_SSH_CONNECTION") || strings.Contains(script, RemoteBinary) || strings.Contains(script, "apply") {
 		t.Fatal(script)
 	}
@@ -382,5 +385,29 @@ func TestUploadToAnIPv6Host(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "-P\n2222\n") {
 		t.Errorf("scp port missing: %q", data)
+	}
+}
+
+func TestCleanKeyStages(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour)
+	for _, name := range []string{"keys.abcdefgh", "keys.fresh123", "keys.manual", "keelbox", "rollback.yaml"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "keys.fresh123" {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	script := strings.Replace(strings.TrimPrefix(cleanKeyStages, "sudo -n "), "/var/lib/keelbox/stage", shellQuote(dir), 1)
+	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 4 || files[0].Name() != "keelbox" || files[1].Name() != "keys.fresh123" {
+		t.Fatalf("kept %v: %v", files, err)
 	}
 }

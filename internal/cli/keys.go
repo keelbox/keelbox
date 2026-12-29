@@ -27,11 +27,12 @@ type keyRequest struct {
 }
 
 type keyResult struct {
-	Keys    []keyRow
-	Managed keysOnBox
-	Changed bool
-	Removed string
-	Notes   []string
+	Keys        []keyRow
+	Managed     keysOnBox
+	Changed     bool
+	Removed     string
+	Notes       []string
+	AgentErrors []string
 }
 
 type keyRow struct {
@@ -41,6 +42,10 @@ type keyRow struct {
 	Comment     string `json:"comment"`
 	Managed     bool   `json:"managed"`
 	Mine        bool   `json:"this_computer"`
+	File        string `json:"file"`
+	Missing     bool   `json:"missing,omitempty"`
+	Unchecked   bool   `json:"unchecked,omitempty"`
+	Removed     bool   `json:"removed,omitempty"`
 }
 
 func keyInfo(line string) keyRow {
@@ -230,11 +235,14 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 			failf(stderr, "%v. Try again with %s", err, q.retry(ref))
 			return 1
 		}
-		args := []string{self, "__keys", string(data)}
+		args := []string{"--preserve-env=SSH_CONNECTION", self, "__keys", string(data)}
 		if !p.Interactive() {
 			args = append([]string{"-n"}, args...)
 		}
 		if code := sudoRun(args, &result, stderr); code != 0 {
+			if code == 1 && !p.Interactive() && sudoNeedsPassword() {
+				failf(stderr, "sudo asks for a password. In a terminal run %s", q.retry(ref))
+			}
 			return code
 		}
 	}
@@ -256,6 +264,18 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 			if !k.Managed {
 				source = "  (not put there by keelbox)"
 			}
+			if k.Missing {
+				source += "  (missing from the managed block)"
+			}
+			if k.Unchecked {
+				source += "  (file not checked)"
+			}
+			if strings.HasSuffix(k.File, "/authorized_keys2") {
+				source += "  (authorized_keys2)"
+			}
+			if k.Removed {
+				source += "  (marked for removal)"
+			}
 			if k.Mine {
 				source += "  (this computer)"
 			}
@@ -267,11 +287,17 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 		failf(stderr, "could not confirm the key change. Check with keelbox keys %s", ref)
 		return 1
 	}
+	for _, problem := range r.AgentErrors {
+		failf(stderr, "admin revocation finished, agent revocation incomplete. %s", problem)
+	}
 	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
 		if err := editKeyConfig(o.configFile, q, r); err != nil {
-			failf(stderr, "%s has the requested keys, but could not update %s (%v). Check the file and repeat %s", cfg.Box, displayPath(o.configFile), err, q.retry(ref))
+			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r))
 			return 1
 		}
+	}
+	if len(r.AgentErrors) > 0 {
+		return 1
 	}
 	switch {
 	case r.Removed != "":

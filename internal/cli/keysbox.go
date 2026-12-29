@@ -8,9 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
@@ -22,12 +22,25 @@ import (
 )
 
 func keysHereAsRoot(ctx context.Context, request string, out, stderr io.Writer) int {
+	return serveKeyRequest(ctx, &system.Real{}, lockPath, request, out, stderr)
+}
+
+func serveKeyRequest(ctx context.Context, x system.Executor, lockFile, request string, out, stderr io.Writer) int {
 	var q keyRequest
-	if json.Unmarshal([]byte(request), &q) != nil || !boxNameRe.MatchString(q.Box) || q.Add != "" && (!validKeyLine(q.Add) || q.Remove != "") {
+	if json.Unmarshal([]byte(request), &q) != nil || !boxNameRe.MatchString(q.Box) || q.Add != "" && (!validKeyLine(q.Add) || q.Remove != "") ||
+		q.AgentOnly && q.Add == "" || !plain.Safe(q.Remove) || privateKey(q.Remove) {
 		failf(stderr, "invalid key request. See keelbox help keys")
 		return 2
 	}
-	r, err := runKeys(ctx, &system.Real{}, q, lockPath, os.Getenv("KEELBOX_SSH_CONNECTION"))
+	connection := os.Getenv("KEELBOX_SSH_CONNECTION")
+	if connection == "" {
+		connection = os.Getenv("SSH_CONNECTION")
+		if connection != "" {
+			// A public key found on the box cannot identify its SSH client.
+			q.Mine = ""
+		}
+	}
+	r, err := runKeys(ctx, x, q, lockFile, connection)
 	if err != nil {
 		fail(stderr, err)
 		return 1
@@ -46,7 +59,13 @@ func validKeyLine(line string) bool {
 // supply managed keys, user names and permissions.
 func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, connection string) (keyResult, error) {
 	var r keyResult
-	l, err := runlock.Apply(lockFile, 0)
+	var l *runlock.Lock
+	var err error
+	if q.Add == "" && q.Remove == "" {
+		l, err = runlock.SharedWait(lockFile, 2*time.Second)
+	} else {
+		l, err = runlock.Apply(lockFile, 30*time.Second)
+	}
 	if err != nil {
 		return r, fmt.Errorf("cannot take the apply lock on %s (%w). Wait for it to finish and run %s", q.Box, err, q.retry(q.Box))
 	}
@@ -56,7 +75,10 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 		return r, fmt.Errorf("%w. Set up the box with keelbox apply %s", err, q.Box)
 	}
 	cfg, err := config.Parse(data, modules.ConfigPath)
-	if err != nil || cfg.Box != q.Box {
+	if err != nil {
+		return r, fmt.Errorf("cannot read the config on %s: %w. Run keelbox self-update, then %s", q.Box, err, q.retry(q.Box))
+	}
+	if cfg.Box != q.Box {
 		return r, fmt.Errorf("cannot confirm %s from %s. Check the destination with keelbox status %s", q.Box, modules.ConfigPath, q.Box)
 	}
 	e := &engine.Env{X: x, Cfg: cfg, SSHConnection: connection}
@@ -65,18 +87,18 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 	if err != nil {
 		return r, fmt.Errorf("%w. Inspect the file with sudo cat %s", err, unreadablePath(err))
 	}
+	marked, err := removedKeys(x)
+	if err != nil {
+		return r, err
+	}
 	if q.Add == "" {
 		if fp, _, _ := sshConnections(ctx, e, ""); fp != "" {
 			q.Mine = fp
 		}
 		if q.Remove == "" {
-			r.listKeys(e, k, q.Mine)
+			r.listKeys(e, k, marked, q.Mine)
 			return r, nil
 		}
-	}
-	marked, err := removedKeys(x)
-	if err != nil {
-		return r, fmt.Errorf("%w. Inspect it with sudo cat %s", err, removedKeysPath)
 	}
 	var adding *keysOnBox
 	oldMarks := len(marked)
@@ -87,15 +109,16 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 			}
 			// A key supplied with the machine can also open the admin
 			// outside the managed block. Do not promise agent-only access.
-			b := modules.AuthorizedKeys(e.AdminUser(), k.Admin)
-			text, err := readAuthorized(e, b)
-			if err != nil {
-				return r, fmt.Errorf("cannot check admin access. Inspect the file with sudo -u %s ls -l %s", b.Owner, b.Path)
-			}
 			id := keyBlob(q.Add)
-			for line := range strings.SplitSeq(text+"\n"+b.Content, "\n") {
-				if keyBlob(authorizedLine(line)) == id {
-					return r, fmt.Errorf("this key already opens the admin on %s. Choose a different key with keelbox keys --mine", q.Box)
+			for _, b := range authorizedFiles(e.AdminUser(), k.Admin) {
+				text, err := r.readAuthorized(e, b)
+				if err != nil {
+					return r, fmt.Errorf("cannot check admin access. Inspect the file with sudo -u %s ls -l %s", b.Owner, b.Path)
+				}
+				for line := range strings.SplitSeq(text+"\n"+b.Content, "\n") {
+					if keyBlob(authorizedLine(line)) == id {
+						return r, fmt.Errorf("this key already opens the admin on %s. Choose a different key with keelbox keys --mine", q.Box)
+					}
 				}
 			}
 		}
@@ -117,9 +140,19 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 		if connection != "" && q.Mine == "" && hasSSHKey(k.Admin, r.Removed) {
 			return r, fmt.Errorf("cannot identify the key this computer uses. From a computer with a known admin key run %s", q.retry(q.Box))
 		}
+		// An older config can contain non-printing characters in a comment.
+		if !plain.Safe(r.Removed) {
+			r.Removed = strings.TrimSpace(keyBlob(r.Removed) + " " + keyInfo(r.Removed).Comment)
+		}
+		if privateKey(r.Removed) {
+			r.Removed = keyBlob(r.Removed)
+		}
 		if !validKeyLine(r.Removed) {
 			return r, fmt.Errorf("invalid managed key. Check the config and run keelbox apply %s", q.Box)
 		}
+		// A cut can leave a pending addition in the record alone. Even
+		// if the mark already exists, the retry must clear that grant.
+		r.Changed = hasSSHKey(k.Admin, r.Removed) || hasSSHKey(k.Agent, r.Removed)
 		k.Admin = withoutSSHKey(k.Admin, r.Removed)
 		k.Agent = withoutSSHKey(k.Agent, r.Removed)
 		marked = addSSHKey(marked, r.Removed)
@@ -133,13 +166,29 @@ func runKeys(ctx context.Context, x system.Executor, q keyRequest, lockFile, con
 			return r, fmt.Errorf("finish the interrupted removal first with keelbox keys remove %s %s", q.Box, keyInfo(key).Fingerprint)
 		}
 	}
-	r.Changed, err = writeKeys(e, k, adding, data, marked, oldMarks != len(marked), r.Removed)
+	r.Changed, err = r.writeKeys(e, k, adding, data, marked, oldMarks != len(marked))
 	if err != nil {
 		return r, fmt.Errorf("%w. Check the files and repeat %s", err, q.retry(q.Box))
 	}
 	r.Managed = k
 	if r.Removed != "" {
-		r.Notes = append(r.Notes, endSSHConnections(ctx, e, keyInfo(r.Removed).Fingerprint))
+		fp := keyInfo(r.Removed).Fingerprint
+		r.Notes = append(r.Notes, endSSHConnections(ctx, e, fp))
+		// An agent controls both files. Finish the admin change and
+		// close connections first, then try each agent file independently.
+		agent := e.AgentUser()
+		for _, b := range authorizedFiles(agent, k.Agent) {
+			edit, err := r.prepareEdit(e, b)
+			var fix string
+			if err != nil {
+				fix = "To set the file aside and disable its other keys, run " + shellWords([]string{"sudo", "-u", agent.Name, "mv", "-i", b.Path, b.Path + ".bak"})
+			} else if err = edit.apply(e); err != nil {
+				fix = "Restore directory access with " + shellWords([]string{"sudo", "-u", agent.Name, "chmod", "700", agent.Home + "/.ssh"})
+			}
+			if err != nil {
+				r.AgentErrors = append(r.AgentErrors, fmt.Sprintf("%v. The key may still open %s. %s. Then run keelbox keys remove %s %s", err, agent.Name, fix, q.Box, fp))
+			}
+		}
 	}
 	return r, nil
 }
@@ -181,23 +230,42 @@ func selectKey(k keysOnBox, marked []string, q keyRequest) (string, error) {
 
 const maxAuthorizedKeys = 256 << 10
 
-// Skip a single options field, including quoted commands with spaces.
-// Never interpret, print or execute the options.
-var keyOptions = regexp.MustCompile(`^(?:[^" \t]|"(?:[^"\\]|\\.)*")+[ \t]+`)
-
+// OpenSSH skips one options field. Only a backslash immediately before
+// a double quote escapes it. Never print or execute the options.
 func authorizedLine(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" || s[0] == '#' {
 		return ""
 	}
-	for range 2 {
-		f := strings.Fields(s)
-		if len(f) >= 2 && config.PublicKey(f[0]+" "+f[1]) {
-			return s
+	if config.PublicKey(keyBlob(s)) {
+		return s
+	}
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) && s[i+1] == '"' {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case ' ', '\t':
+			if !quoted {
+				key := strings.TrimSpace(s[i:])
+				if config.PublicKey(keyBlob(key)) {
+					return key
+				}
+				return ""
+			}
 		}
-		s = strings.TrimPrefix(s, keyOptions.FindString(s))
 	}
 	return ""
+}
+
+// Only the first of sshd's two default files has a managed block.
+func authorizedFiles(user system.User, keys []string) [2]engine.Block {
+	b := modules.AuthorizedKeys(user, keys)
+	return [2]engine.Block{b, {Path: b.Path + "2", Owner: b.Owner, Mode: b.Mode}}
 }
 
 func readAuthorized(e *engine.Env, b engine.Block) (string, error) {
@@ -208,41 +276,100 @@ func readAuthorized(e *engine.Env, b engine.Block) (string, error) {
 	return string(data), err
 }
 
-func (r *keyResult) listKeys(e *engine.Env, k keysOnBox, mine string) {
-	r.Keys = []keyRow{}
-	for _, b := range []engine.Block{modules.AuthorizedKeys(e.AdminUser(), k.Admin), modules.AuthorizedKeys(e.AgentUser(), k.Agent)} {
-		add := func(line string, managed bool) {
-			row := keyInfo(line)
-			if !managed && len(row.Comment) > 160 {
-				row.Comment = plain.Line(row.Comment[:160]) + "..."
-			}
-			row.User, row.Managed, row.Mine = b.Owner, managed, row.Fingerprint == mine
-			r.Keys = append(r.Keys, row)
-		}
-		for line := range strings.SplitSeq(b.Content, "\n") {
-			if line != "" {
-				add(line, true)
-			}
-		}
-		text, err := readAuthorized(e, b)
-		if err != nil {
-			r.Notes = append(r.Notes, "could not check other keys in "+b.Path+". Inspect it with sudo -u "+b.Owner+" ls -l "+b.Path)
+func (r *keyResult) readAuthorized(e *engine.Env, b engine.Block) (string, error) {
+	text, err := readAuthorized(e, b)
+	bad := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		before, _, after, _ := b.Split(text)
-		n := 0
-		for line := range strings.SplitSeq(before+after, "\n") {
+		if key := authorizedLine(line); key == "" || !validKeyLine(keyBlob(key)) {
+			bad++
+		}
+	}
+	if bad > 0 {
+		note := fmt.Sprintf("could not parse %s in %s. Check with sudo -u %s less %s", plural(bad, "line", "lines"), b.Path, b.Owner, b.Path)
+		if !slices.Contains(r.Notes, note) {
+			r.Notes = append(r.Notes, note)
+		}
+	}
+	return text, err
+}
+
+func (r *keyResult) listKeys(e *engine.Env, k keysOnBox, marked []string, mine string) {
+	r.Keys = []keyRow{}
+	removed := map[string]bool{}
+	for _, line := range marked {
+		removed[keyBlob(line)] = true
+	}
+	for _, files := range [][2]engine.Block{authorizedFiles(e.AdminUser(), k.Admin), authorizedFiles(e.AgentUser(), k.Agent)} {
+		for _, b := range files {
+			r.listFile(e, b, removed, mine)
+		}
+	}
+}
+
+func (r *keyResult) listFile(e *engine.Env, b engine.Block, removed map[string]bool, mine string) {
+	text, err := r.readAuthorized(e, b)
+	if err != nil {
+		r.Notes = append(r.Notes, "could not check "+b.Path+". Inspect it with sudo -u "+b.Owner+" ls -l "+b.Path)
+	}
+	before, body, after, _ := b.Split(text)
+	present := map[string]bool{}
+	for line := range strings.SplitSeq(body, "\n") {
+		present[keyBlob(authorizedLine(line))] = true
+	}
+	managed := map[string]bool{}
+	add := func(key string, recorded bool) {
+		id := keyBlob(key)
+		if privateKey(key) {
+			key = id
+		}
+		row := keyInfo(key)
+		if !recorded && len(row.Comment) > 160 {
+			row.Comment = plain.Line(row.Comment[:160]) + "..."
+		}
+		row.User, row.File, row.Managed, row.Mine = b.Owner, b.Path, recorded, row.Fingerprint == mine
+		row.Unchecked = err != nil
+		row.Missing = recorded && !row.Unchecked && !present[id]
+		row.Removed = removed[id]
+		r.Keys = append(r.Keys, row)
+	}
+	for line := range strings.SplitSeq(b.Content, "\n") {
+		if line != "" {
+			managed[keyBlob(line)] = true
+			add(line, true)
+		}
+	}
+	// Keep scanning after the display limit. Report every distinct
+	// removed key still present, even if the file is full of duplicates.
+	warned := map[string]bool{}
+	n := 0
+	for i, section := range []string{before, body, after} {
+		for line := range strings.SplitSeq(section, "\n") {
 			key := authorizedLine(line)
-			if key == "" || privateKey(key) {
+			if key == "" {
 				continue
 			}
-			if n == 64 {
-				r.Notes = append(r.Notes, "showing only the first 64 other keys in "+b.Path)
-				break
+			id := keyBlob(key)
+			warn := removed[id] && !warned[id]
+			if warn {
+				warned[id] = true
+				fp := keyInfo(key).Fingerprint
+				r.Notes = append(r.Notes, fmt.Sprintf("REMOVED key %s is still in %s. Run keelbox keys remove %s %s", fp, b.Path, e.Cfg.Box, fp))
 			}
-			add(key, false)
+			if i == 1 && managed[id] {
+				continue
+			}
+			if n < 64 || warn {
+				add(key, false)
+			}
 			n++
 		}
+	}
+	if n > 64 {
+		r.Notes = append(r.Notes, "showing only the first 64 other keys and any remaining removed keys in "+b.Path)
 	}
 }
 
@@ -259,6 +386,9 @@ func renderKeys(b engine.Block, text, remove string) string {
 			}
 		}
 		text = kept.String()
+	}
+	if b.ID == "" {
+		return text
 	}
 	_, body, _, _ := b.Split(text)
 	known := map[string]bool{}
@@ -281,9 +411,39 @@ func sameKeys(a, b keysOnBox) bool {
 	return slices.Equal(a.Admin, b.Admin) && slices.Equal(a.Agent, b.Agent)
 }
 
-// As in apply, the durable record precedes either block and the config
-// copy comes last. A retry must also repair a block missed after a cut.
-func writeKeys(e *engine.Env, k keysOnBox, adding *keysOnBox, data []byte, marked []string, marksChanged bool, remove string) (bool, error) {
+type keyEdit struct {
+	block         engine.Block
+	before, after string
+}
+
+func (r *keyResult) prepareEdit(e *engine.Env, b engine.Block) (keyEdit, error) {
+	cur, err := r.readAuthorized(e, b)
+	if err != nil {
+		return keyEdit{}, fmt.Errorf("cannot read %s", b.Path)
+	}
+	after := renderKeys(b, cur, r.Removed)
+	if len(after) > maxAuthorizedKeys {
+		return keyEdit{}, fmt.Errorf("%s would be too large", b.Path)
+	}
+	return keyEdit{b, cur, after}, nil
+}
+
+func (f keyEdit) apply(e *engine.Env) error {
+	b := f.block
+	if f.before != f.after {
+		if err := e.FS(b.Owner).WriteFile(b.Path, []byte(f.after), b.Mode, b.Owner, ""); err != nil {
+			return fmt.Errorf("cannot write %s", b.Path)
+		}
+	}
+	if got, err := readAuthorized(e, b); err != nil || got != f.after {
+		return fmt.Errorf("could not confirm %s", b.Path)
+	}
+	return nil
+}
+
+// The record precedes the blocks. On removal only the admin's files
+// participate here. Agent failures must never hold up the config copy.
+func (r *keyResult) writeKeys(e *engine.Env, k keysOnBox, adding *keysOnBox, data []byte, marked []string, marksChanged bool) (bool, error) {
 	copied, ok := copyKeys(data)
 	if !ok {
 		return false, &unreadable{modules.ConfigPath}
@@ -292,23 +452,19 @@ func writeKeys(e *engine.Env, k keysOnBox, adding *keysOnBox, data []byte, marke
 	if err != nil {
 		return false, err
 	}
-	type edit struct {
-		block         engine.Block
-		before, after string
+	files := authorizedFiles(e.AdminUser(), k.Admin)
+	if r.Removed == "" {
+		files[1] = modules.AuthorizedKeys(e.AgentUser(), k.Agent)
 	}
-	var files []edit
-	changed := marksChanged || !sameKeys(copied, k) || adding != nil && len(adding.Admin)+len(adding.Agent) > 0
-	for _, b := range []engine.Block{modules.AuthorizedKeys(e.AdminUser(), k.Admin), modules.AuthorizedKeys(e.AgentUser(), k.Agent)} {
-		cur, err := readAuthorized(e, b)
+	var edits []keyEdit
+	changed := r.Changed || marksChanged || !sameKeys(copied, k) || adding != nil && len(adding.Admin)+len(adding.Agent) > 0
+	for _, b := range files {
+		edit, err := r.prepareEdit(e, b)
 		if err != nil {
-			return false, fmt.Errorf("cannot read %s", b.Path)
+			return false, err
 		}
-		after := renderKeys(b, cur, remove)
-		if len(after) > maxAuthorizedKeys {
-			return false, fmt.Errorf("%s would be too large", b.Path)
-		}
-		changed = changed || after != cur
-		files = append(files, edit{b, cur, after})
+		changed = changed || edit.before != edit.after
+		edits = append(edits, edit)
 	}
 	if !changed {
 		return false, nil
@@ -325,21 +481,13 @@ func writeKeys(e *engine.Env, k keysOnBox, adding *keysOnBox, data []byte, marke
 	if err := writeKeyRecord(e.X, k, adding); err != nil {
 		return false, err
 	}
-	for _, f := range files {
-		if f.before != f.after {
-			b := f.block
-			if err := e.FS(b.Owner).WriteFile(b.Path, []byte(f.after), b.Mode, b.Owner, ""); err != nil {
-				return false, fmt.Errorf("cannot write %s", b.Path)
-			}
+	for _, edit := range edits {
+		if err := edit.apply(e); err != nil {
+			return false, err
 		}
 	}
 	if err := e.X.WriteFile(modules.ConfigPath, next, 0600, "root", "root"); err != nil {
 		return false, err
-	}
-	for _, f := range files {
-		if got, err := readAuthorized(e, f.block); err != nil || got != f.after {
-			return false, fmt.Errorf("could not confirm %s", f.block.Path)
-		}
 	}
 	var rec keysRecord
 	raw, err := e.X.ReadFile(KeysRecord)

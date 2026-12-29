@@ -51,7 +51,12 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 	}
 	// The child gets Ctrl-C from the terminal itself; envChild keeps it
 	// from repeating this process's note about it.
-	args = append(args, "env", envChild+"=1", self, cmd, path)
+	if cmd == "keys" {
+		args = append(args, "--preserve-env=SSH_CONNECTION")
+	}
+	args = append(args, "env", envChild+"=1", self)
+	commandAt := len(args)
+	args = append(args, cmd, path)
 	if cmd == "keys" && o.sub != "" {
 		args = append(args[:len(args)-1], o.sub, path, o.keyArg)
 	}
@@ -67,7 +72,11 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 	}
 	code := sudoRun(args, stdout, stderr)
 	if code == 1 && !prompt.IsTerminal(os.Stdin) && sudoNeedsPassword() {
-		failf(stderr, "%s needs root, and sudo asks for a password; in a terminal run: keelbox %s\n", cmd, cmd)
+		if cmd == "keys" {
+			failf(stderr, "sudo asks for a password. In a terminal run keelbox %s", shellWords(args[commandAt:]))
+		} else {
+			failf(stderr, "%s needs root, and sudo asks for a password; in a terminal run: keelbox %s\n", cmd, cmd)
+		}
 	}
 	return code
 }

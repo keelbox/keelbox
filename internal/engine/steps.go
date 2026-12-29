@@ -342,15 +342,16 @@ func (b Block) markers() (string, string) {
 // data, not a boundary. With no block the whole file is outside it.
 func (b Block) Split(existing string) (before, body, after string, found bool) {
 	begin, end := b.markers()
-	start := -1
+	start, content := -1, 0
 	for i := 0; i < len(existing); {
 		line, rest, _ := strings.Cut(existing[i:], "\n")
 		next := len(existing) - len(rest)
+		line = strings.TrimRight(line, " \t\r")
 		if line == begin {
-			start = i
+			start, content = i, next
 		}
 		if start >= 0 && line == end {
-			return existing[:start], existing[start+len(begin)+1 : i], rest, true
+			return existing[:start], existing[content:i], rest, true
 		}
 		i = next
 	}

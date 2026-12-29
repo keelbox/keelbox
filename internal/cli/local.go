@@ -65,15 +65,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		return 1
 	}
 	if cmd == "rollback" {
-		keys, err := configKeys(cfg)
-		if err != nil {
-			failf(stderr, "%v. Check the public key files and run keelbox rollback %s", err, cfg.Box)
-			return 1
-		}
-		if !checkRemoved(&system.Real{}, cfg.Box, keys, stderr) {
-			return 1
-		}
-		return rollback(ctx, cfg.Box, o.removeKeys, stdout, stderr)
+		return rollback(ctx, cfg, o.removeKeys, stdout, stderr)
 	}
 	resolved, err := cfg.Resolve()
 	if err != nil {
@@ -196,7 +188,8 @@ func lock() (func(), error) {
 // upgrade. That binary installs itself again, keeping the newer one as the
 // previous, so a second rollback undoes the first. The laptop's keelbox
 // moves the box forward again on its next apply.
-func rollback(ctx context.Context, box string, removeKeys bool, stdout, stderr io.Writer) int {
+func rollback(ctx context.Context, cfg *config.Config, removeKeys bool, stdout, stderr io.Writer) int {
+	box := cfg.Box
 	if _, err := os.Stat(modules.PreviousBinary); err != nil {
 		failf(stderr, "nothing to roll back to: %s does not exist (it is kept when an apply replaces keelbox)\n", modules.PreviousBinary)
 		return 1
@@ -215,7 +208,7 @@ func rollback(ctx context.Context, box string, removeKeys bool, stdout, stderr i
 		failf(stderr, "rollback: %v. Nothing has changed. Check the disk has room (df -h /var/lib), then: keelbox rollback %s\n", err, box)
 		return 1
 	}
-	path, ok := rollbackConfig(&system.Real{}, box, removeKeys, stderr)
+	path, ok := rollbackConfig(&system.Real{}, cfg, removeKeys, stderr)
 	unlock()
 	if !ok {
 		return 1

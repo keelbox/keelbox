@@ -13,6 +13,35 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// Use the local comments for removals. Another computer may have
+// recorded the same key with a different label.
+func keyEditAdvice(cfg *config.Config, r keyResult) string {
+	local, err := configKeys(cfg)
+	var b strings.Builder
+	if r.Removed != "" {
+		kept := keysOnBox{
+			Admin: withoutSSHKey(slices.Clone(local.Admin), r.Removed),
+			Agent: withoutSSHKey(slices.Clone(local.Agent), r.Removed),
+		}
+		remove := takenOff(local, kept)
+		if err != nil {
+			remove = []removedKey{{"users.admin", r.Removed}, {"users.agent", r.Removed}}
+		}
+		if len(remove) > 0 {
+			b.WriteString("Remove these lines wherever present, including references in ssh_authorized_key_files. Keep any other keys from those files.\n")
+			b.WriteString(keepKeysYAML(remove))
+		}
+	}
+	if add := takenOff(r.Managed, local); len(add) > 0 {
+		b.WriteString("Add the missing lines.\n")
+		b.WriteString(keepKeysYAML(add))
+	}
+	if b.Len() == 0 {
+		b.WriteString("Check the key lists against keelbox keys " + cfg.Box)
+	}
+	return b.String()
+}
+
 // editKeyConfig follows the same read, check and durable replace as
 // addPackagesToConfig. Resolve old file references here so that copying
 // the edited config to another computer cannot change which key it means.

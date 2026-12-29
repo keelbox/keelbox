@@ -140,7 +140,9 @@ keelbox keys remove acme me@laptop
 
 Apply and rollback stop, even with `--remove-keys`. Take the line out of the old config or copy the updated one. Run `keelbox apply acme`. To restore access deliberately, run `keelbox keys add acme laptop.pub`.
 
-If a key change was interrupted or the apply lock was held, repeat the command once the other run finishes. Check with `keelbox keys acme`.
+After an interruption, check `keelbox keys acme` and repeat the change. If an agent file failed, admin revocation stands. Repair the named file and repeat the printed command. If keelbox could not edit your config, change the lines it prints by hand.
+
+After the box sleeps, sshd's journal times can leave connections unmatched and open even after key removal.
 
 ### Another keelbox apply is running
 

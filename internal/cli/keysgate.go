@@ -214,7 +214,7 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 	if removeKeys {
 		return checkRemoved(e.X, e.Cfg.Box, now, stderr)
 	}
-	gone, err := keysTakenOff(e, &now)
+	gone, err := keysTakenOff(e, &now, stderr)
 	if err != nil {
 		path := unreadablePath(err)
 		if path == KeysRecord {
@@ -241,11 +241,20 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 	for _, k := range gone {
 		fmt.Fprintf(stderr, "  %s: %s\n", k.account, keyLabel(k.key))
 	}
-	it, them := "it", "it"
+	them := "it"
 	if !one {
-		it, them = "they", "them"
+		them = "them"
 	}
-	fmt.Fprintf(stderr, "\nA key comes off when ssh_authorized_key_files names a file that holds another key on this computer, as on a second computer, or when it was taken out of the config. If %s belonged to a computer you no longer use: keelbox apply %s --remove-keys\n", it, box)
+	fmt.Fprintln(stderr, "\nA key comes off when it was taken out of the config or ssh_authorized_key_files names a different key on this computer.")
+	fmt.Fprintln(stderr, "For a computer you no longer use, remove its key from both accounts with the matching command below.")
+	seen := map[string]bool{}
+	for _, k := range gone {
+		fp := keyInfo(k.key).Fingerprint
+		if !seen[fp] {
+			fmt.Fprintf(stderr, "  keelbox keys remove %s %s\n", box, fp)
+			seen[fp] = true
+		}
+	}
 	fmt.Fprintf(stderr, "To keep %s, add each line under the account's ssh_authorized_keys in the box's config on this computer:\n\n", them)
 	fmt.Fprint(stderr, keepKeysYAML(gone))
 	fmt.Fprintf(stderr, "\nThen: keelbox apply %s\n", box)
@@ -255,7 +264,7 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 // keysTakenOff compares the keys applies put on the box with this
 // apply's, for the admin and the agent. A box never applied takes nothing
 // off; a record keelbox cannot read is an error.
-func keysTakenOff(e *engine.Env, now *keysOnBox) ([]removedKey, error) {
+func keysTakenOff(e *engine.Env, now *keysOnBox, stderr io.Writer) ([]removedKey, error) {
 	var pending keysOnBox
 	last, found, err := readKeys(e.X, &pending)
 	if err != nil || !found {
@@ -281,6 +290,7 @@ func keysTakenOff(e *engine.Env, now *keysOnBox) ([]removedKey, error) {
 		if k.account == "users.agent" {
 			acct, keys = &e.Cfg.Users.Agent.Account, &now.Agent
 		}
+		notef(stderr, "recovering an interrupted keys add on %s for %s with %s", e.Cfg.Box, k.account, keyLabel(k.key))
 		acct.SSHAuthorizedKeys = append(acct.SSHAuthorizedKeys, k.key)
 		*keys = append(*keys, k.key)
 	}
@@ -403,7 +413,17 @@ func rollbackConfig(x interface {
 	WriteFile(string, []byte, fs.FileMode, string, string) error
 	MkdirAll(string, fs.FileMode, string, string) error
 	Remove(string) error
-}, box string, removeKeys bool, stderr io.Writer) (string, bool) {
+}, cfg *config.Config, removeKeys bool, stderr io.Writer) (string, bool) {
+	box := cfg.Box
+	// Check the incoming config too, under the same lock as the copy.
+	incoming, err := configKeys(cfg)
+	if err != nil {
+		failf(stderr, "%v. Check the public key files and run keelbox rollback %s", err, box)
+		return "", false
+	}
+	if !checkRemoved(x, box, incoming, stderr) {
+		return "", false
+	}
 	last, found, err := lastKeys(x)
 	if err != nil && !removeKeys {
 		failf(stderr, "%v, so keelbox cannot tell which SSH keys applies put on %s. Nothing has changed. See what it holds: sudo cat %s. To roll back to the config applied before, keys as it lists them: keelbox rollback %s --remove-keys\n", err, box, unreadablePath(err), box)

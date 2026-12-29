@@ -832,7 +832,7 @@ Flags:
 ```
 <!-- keelbox keys --help: end -->
 
-`--json` includes full fingerprints and `managed` for each key and user. See [From a second computer](../guides/sessions.md#from-a-second-computer).
+`--json` includes full fingerprints, users, files and `managed`. Flags mark keys `missing` from the block, files `unchecked` and keys marked `removed`. See [From a second computer](../guides/sessions.md#from-a-second-computer).
 
 ### ssh-config
 

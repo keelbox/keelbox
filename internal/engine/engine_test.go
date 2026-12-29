@@ -259,3 +259,14 @@ func TestBlockMarkerInComment(t *testing.T) {
 		t.Fatalf("split %q into %q %q %q", text, before, body, after)
 	}
 }
+
+func TestBlockMarkerWhitespace(t *testing.T) {
+	b := Block{ID: "keys", Content: "new"}
+	for _, end := range []string{"\r\n", " \t\n", " \t\r\n"} {
+		text := "before\n# >>> keelbox keys >>>" + end + "old" + end + "# <<< keelbox keys <<<" + end + "after\n"
+		before, body, after, ok := b.Split(text)
+		if !ok || body != "old"+end || before != "before\n" || after != "after\n" || b.Render(text) != b.Render(before)+after {
+			t.Fatalf("split %q into %q %q %q", text, before, body, after)
+		}
+	}
+}

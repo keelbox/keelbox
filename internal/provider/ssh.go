@@ -457,6 +457,11 @@ func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra .
 	})
 }
 
+// A cut can skip the EXIT trap. Leave fresh files to concurrent
+// uploads, which stage their binary before taking the apply lock.
+// A concurrent cleanup must not stop a revocation.
+const cleanKeyStages = "sudo -n find /var/lib/keelbox/stage -maxdepth 1 -type f -name 'keys.????????' -mmin +60 -delete || :"
+
 // RunKeys uses a private stage so a concurrent apply cannot lose its
 // binary, config or staged secrets, even before the lock is taken.
 // Only the binary and a request containing public data cross the wire.
@@ -476,6 +481,7 @@ func (s *SSH) RunKeys(ctx context.Context, request string) error {
 		return s.Stream(ctx, fmt.Sprintf(`set -e
 s=%s
 sudo -n install -d -m 0700 %s
+`+cleanKeyStages+`
 k=$(sudo -n mktemp %s/keys.XXXXXXXX)
 trap 'sudo -n rm -f "$k"' EXIT
 sudo -n install -m 0755 "$s/keelbox" "$k"
@@ -668,6 +674,7 @@ func RemoteScript(stage, command string, extra []string, addrs string) string {
 	return fmt.Sprintf(`set -e
 s=%[1]s
 sudo -n install -d -m 0700 %[2]s "$(dirname %[3]s)"
+`+cleanKeyStages+`
 sudo -n install -m 0755 "$s/keelbox" %[3]s
 sudo -n install -m 0600 "$s/keelbox.yaml" %[4]s
 %[5]srm -rf "$s"

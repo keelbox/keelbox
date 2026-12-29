@@ -59,7 +59,7 @@ func onBoxAs(t *testing.T, me string) {
 // and never ask sudo for a password.
 func TestAgentOnBoxLaptopCommands(t *testing.T) {
 	onBoxAs(t, "agent")
-	for _, cmd := range []string{"ssh", "attach", "login", "up", "pool", "sessions", "ls", "notify"} {
+	for _, cmd := range []string{"ssh", "attach", "login", "up", "pool", "sessions", "ls", "notify", "keys"} {
 		var out, errb bytes.Buffer
 		if code := Main([]string{cmd}, &out, &errb); code != 2 {
 			t.Errorf("%s: exit %d", cmd, code)

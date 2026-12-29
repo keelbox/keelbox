@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -1200,7 +1201,7 @@ func keysChecks(t *testing.T, host, cfg string) {
 
 	write(second + ".pub")
 	out, err := kb(t, "apply", other)
-	if err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") || !strings.Contains(out, "--remove-keys") {
+	if err == nil || !strings.Contains(out, "this apply would take 1 SSH key off") || !strings.Contains(out, "keelbox keys remove ") {
 		t.Fatalf("an apply from a second computer did not stop: %v\n%s", err, out)
 	}
 	if got := keys(); strings.Count(got, firstKey) != 2 || strings.Contains(got, "kb-e2e-second") {
@@ -1228,17 +1229,29 @@ func keysChecks(t *testing.T, host, cfg string) {
 	if err := os.WriteFile(other, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := kb(t, "keys", "add", other, second+".pub", "--yes"); err != nil || !strings.Contains(out, "Added") {
-		t.Fatalf("keys add: %v\n%s", err, out)
+	ssh := func(ctx context.Context, user, cmd string) *exec.Cmd {
+		return exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-i", second, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+second+".hosts", user+"@"+host, "--", cmd)
 	}
+	defer os.Remove(second + ".hosts")
 	login := func(user, cmd string) (string, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-i", second, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+second+".hosts", user+"@"+host, "--", cmd).CombinedOutput()
+		out, err := ssh(ctx, user, cmd).CombinedOutput()
 		return string(out), err
 	}
-	defer os.Remove(second + ".hosts")
+	if out, err := kb(t, "keys", "add", other, second+".pub", "--agent-only", "--yes"); err != nil {
+		t.Fatalf("keys add --agent-only: %v\n%s", err, out)
+	}
+	if out, err := login("agent", "true"); err != nil {
+		t.Fatalf("agent-only login: %v %s", err, out)
+	}
+	if out, err := login("admin", "true"); err == nil || !strings.Contains(out, "Permission denied") {
+		t.Fatalf("expected admin refusal: %v %s", err, out)
+	}
+	if out, err := kb(t, "keys", "add", other, second+".pub", "--yes"); err != nil || !strings.Contains(out, "Added") {
+		t.Fatalf("keys add: %v\n%s", err, out)
+	}
 	if out, err := login("admin", "sudo -n true"); err != nil {
 		t.Fatalf("second admin: %v %s", err, out)
 	}
@@ -1256,8 +1269,39 @@ func keysChecks(t *testing.T, host, cfg string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Wait for proof of login before removal. A refusal to log in
+	// afterwards alone does not show that an open connection ended.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	live := ssh(ctx, "admin", "echo connected && exec sleep 180")
+	pipe, err := live.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := bufio.NewReader(pipe).ReadString('\n')
+	done := make(chan error, 1)
+	go func() { done <- live.Wait() }()
+	if err != nil || ready != "connected\n" {
+		t.Fatalf("live admin login: %q %v", ready, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("connection closed before removal: %v", err)
+	default:
+	}
 	if out, err := kb(t, "keys", "remove", other, "kb-e2e-second"); err != nil || !strings.Contains(out, "Removed") {
 		t.Fatalf("keys remove: %v\n%s", err, out)
+	}
+	select {
+	case err := <-done:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("unexpected ssh exit: %v, context %v", err, ctx.Err())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("removed key's live admin connection stayed open")
 	}
 	for _, user := range []string{"admin", "agent"} {
 		if out, err := login(user, "true"); err == nil || !strings.Contains(out, "Permission denied") {
@@ -1274,7 +1318,7 @@ func keysChecks(t *testing.T, host, cfg string) {
 	if out, err := kb(t, "apply", other, "--remove-keys"); err == nil || !strings.Contains(out, "was removed from") {
 		t.Fatalf("applied removed key: %v\n%s", err, out)
 	}
-	logf(t, "PASS keys add and remove, first key and tmux pane survive, stale applies refused")
+	logf(t, "PASS agent-only and admin access, removal closes live SSH, first key and tmux pane survive, stale applies refused")
 }
 
 // unattendedChecks: unattended-upgrades updates from the vendor

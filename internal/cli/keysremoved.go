@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"slices"
@@ -17,6 +18,10 @@ const removedKeysPath = "/etc/keelbox/removed-ssh-keys.yaml"
 
 type keyReader interface{ ReadFile(string) ([]byte, error) }
 
+func removedKeysError() error {
+	return fmt.Errorf("%w. Restore the list of removed public keys from backup or repair the YAML list on the box with sudoedit %s", &unreadable{removedKeysPath}, removedKeysPath)
+}
+
 func removedKeys(x keyReader) ([]string, error) {
 	data, err := x.ReadFile(removedKeysPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -24,11 +29,11 @@ func removedKeys(x keyReader) ([]string, error) {
 	}
 	var keys []string
 	if err != nil || yaml.Unmarshal(data, &keys) != nil || keys == nil {
-		return nil, &unreadable{removedKeysPath}
+		return nil, removedKeysError()
 	}
 	for _, key := range keys {
 		if !validKeyLine(key) {
-			return nil, &unreadable{removedKeysPath}
+			return nil, removedKeysError()
 		}
 	}
 	return keys, nil
@@ -56,7 +61,7 @@ func withoutSSHKey(keys []string, k string) []string {
 func checkRemoved(x keyReader, box string, k keysOnBox, stderr io.Writer) bool {
 	removed, err := removedKeys(x)
 	if err != nil {
-		failf(stderr, "%v. Inspect the list on %s with sudo cat %s", err, box, removedKeysPath)
+		failf(stderr, "on %s, %v", box, err)
 		return false
 	}
 	for _, key := range removed {
