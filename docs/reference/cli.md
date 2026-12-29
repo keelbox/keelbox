@@ -225,8 +225,8 @@ Without a terminal every answer comes from a flag or a default. A missing one st
 ```text
 keelbox agent-skill install|remove: teach Claude Code and Codex on this computer to use keelbox.
 Puts keelbox's skill in ~/.claude/skills/keelbox and ~/.codex/skills/keelbox, for the CLIs
-set up here, with rules that ask you before keelbox commands that change a box and refuse
-approve and deny: permissions in ~/.claude/settings.json, and ~/.codex/rules/keelbox.rules.
+set up here. Rules in ~/.claude/settings.json and ~/.codex/rules/keelbox.rules ask
+before commands such as apply, invite and join. They refuse approve and deny.
 
 Examples:
   keelbox agent-skill install
@@ -817,6 +817,7 @@ keelbox keys [box]: list, add or remove SSH keys on a box.
 Add a public key for the admin (with sudo) and the agent, or just the agent.
 Give one quoted public key line or a .pub file. Remove by fingerprint or exact
 comment. Both commands update this computer's config without running apply.
+They also copy missing keys from the box's record and show how to remove each one.
 
 Examples:
   keelbox keys --mine                           on the new computer
@@ -850,6 +851,8 @@ Invite covers all registered boxes unless you name some. Limit 128.
 The code works once for 15 minutes. Check the Tailscale device and
 compare SSH fingerprints before granting admin and agent access.
 Invite checks each export and local config edit before adding the key.
+If it copies other keys from the box into this computer's config, it asks
+before sending that file. Declining leaves the keys and access in place.
 Invite allows five minutes per box and 30 minutes for all grants.
 
 Examples:
@@ -870,6 +873,7 @@ If no invitation matches, decline any key request on the first computer.
 You have 15 minutes to check addresses, host keys, SSH logins and
 permissions. Existing registrations stay unchanged. To confirm one,
 the computers must share a host key and agree on every shared type.
+If the keys differ, check for a different box with the same name.
 
 Examples:
   keelbox join K7Q-2M9  use the code from the first computer

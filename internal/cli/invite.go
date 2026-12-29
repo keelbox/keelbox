@@ -141,12 +141,17 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 			break
 		}
 		grant, cancel := context.WithTimeout(batch, transferWait)
-		data, err := grantBox(grant, box, req.key, p, stderr, pending)
+		data, err := grantBox(grant, box, req.key, p, out, stderr, pending)
 		expired := grant.Err() != nil
 		cancel()
 		if stoppedAtQuestion.Load() {
-			stopSaid.Store(len(pending) != 0)
-			return exitInterrupted
+			if ctx.Err() != nil {
+				stopSaid.Store(len(pending) != 0)
+				return exitInterrupted
+			}
+			// The grant expired at a prompt. Finish the earlier transfers.
+			stoppedAtQuestion.Store(false)
+			break
 		}
 		if expired {
 			break
@@ -212,7 +217,7 @@ func offerBoxes(ctx context.Context, conn net.Conn, tailName string, boxes []str
 	return 0
 }
 
-func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr io.Writer, pending map[string]bool) ([]byte, error) {
+func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, out, stderr io.Writer, pending map[string]bool) ([]byte, error) {
 	if _, parked := loadParkMark(box); parked {
 		return nil, fmt.Errorf("parked. Run keelbox resume %s, then keelbox invite %s", box, box)
 	}
@@ -230,7 +235,7 @@ func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr i
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, stderr, func() {
+	result, code := applyKeyRequest(ctx, cfg, options{configFile: path}, q, p, out, stderr, func() {
 		pending[box] = true
 	})
 	if code != 0 {
@@ -240,9 +245,21 @@ func grantBox(ctx context.Context, box, key string, p *prompt.Prompter, stderr i
 		return nil, fmt.Errorf("add failed. Check with keelbox keys %s", box)
 	}
 	pending[box] = result.Changed
-	// Read back the edited config, including any grants recovered from the box.
+	// The reply is the first time we see other grants. Ask about the
+	// finished file so a later edit cannot change what the user approves.
 	_, data, err := exportGrant(ctx, box, key)
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	if result.recovered {
+		ask := *p
+		ask.OnInterrupt(ctx.Done()).OnStop(func() { stoppedAtQuestion.Store(true) })
+		yes, err := ask.Confirm("Send the box file with these extra keys?", false)
+		if err != nil || !yes {
+			return nil, fmt.Errorf("file withheld. The joining key still has access. Check with keelbox keys %s", box)
+		}
+	}
+	return data, nil
 }
 
 func exportGrant(ctx context.Context, box, key string) (*config.Config, []byte, error) {

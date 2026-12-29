@@ -31,7 +31,7 @@ func onBoxAs(t *testing.T, me string) {
 	})
 	onBox = func() (string, string, bool) { return "devbox", "agent", true }
 	currentUser = func() string { return me }
-	sudoRun = func(args []string, _, _ io.Writer) int {
+	sudoRun = func(_ context.Context, args []string, _, _ io.Writer) int {
 		t.Errorf("keelbox called sudo %v", args)
 		return 1
 	}

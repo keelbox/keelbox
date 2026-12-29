@@ -186,7 +186,9 @@ func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *p
 				fmt.Fprintf(out, "%s already here, %s. Kept local settings.\n", file.Box, status)
 			} else {
 				code = 1
-				fmt.Fprintf(stderr, "%s already registered here. Could not match the SSH host keys. Check with keelbox doctor %s\n", file.Box, file.Box)
+				fmt.Fprintf(stderr, "%[1]s already registered here. Could not match the SSH host keys. This may be a different box with the same name.\n"+
+					"To replace the registration, run keelbox forget %[1]s here. This removes this computer's registration of the existing box.\n"+
+					"Then run keelbox invite %[1]s on the first computer and keelbox join here with the new code.\n", file.Box)
 			}
 			existing = append(existing, receipt{file.Box, kind})
 			continue

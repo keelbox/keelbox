@@ -34,6 +34,7 @@ type keyResult struct {
 	Removed     string
 	Notes       []string
 	AgentErrors []string
+	recovered   bool // this computer added other keys to its config
 }
 
 type keyRow struct {
@@ -232,7 +233,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 	case "remove":
 		q.Remove = o.keyArg
 	}
-	r, code := applyKeyRequest(ctx, cfg, o, q, p, stderr, nil)
+	r, code := applyKeyRequest(ctx, cfg, o, q, p, out, stderr, nil)
 	if code != 0 {
 		return code
 	}
@@ -277,7 +278,7 @@ func cmdKeys(ctx context.Context, cfg *config.Config, o options, p *prompt.Promp
 }
 
 // applyKeyRequest is shared by keys and an approved invitation.
-func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, stderr io.Writer, beforeSend func()) (keyResult, int) {
+func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRequest, p *prompt.Prompter, out, stderr io.Writer, beforeSend func()) (keyResult, int) {
 	var r keyResult
 	ref := boxRef(cfg, o.configFile)
 	// An invitation gives its own warning for all outstanding requests.
@@ -321,7 +322,7 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 			args = append([]string{"-n"}, args...)
 		}
 		beforeSend()
-		if code := sudoRun(args, &result, stderr); code != 0 {
+		if code := sudoRun(ctx, args, &result, stderr); code != 0 {
 			if code == 1 && !p.Interactive() && sudoNeedsPassword() {
 				failf(stderr, "sudo asks for a password. In a terminal run %s", q.retry(ref))
 			}
@@ -346,9 +347,18 @@ func applyKeyRequest(ctx context.Context, cfg *config.Config, o options, q keyRe
 		failf(stderr, "admin revocation finished, agent revocation incomplete. %s", problem)
 	}
 	if real, _ := filepath.EvalSymlinks(o.configFile); real != modules.ConfigPath {
-		if err := editKeyConfig(o.configFile, q, r); err != nil {
+		extra, err := editKeyConfig(o.configFile, q, r)
+		if err != nil {
 			failf(stderr, "confirmed the key record on %s, but could not update %s (%v). Edit it by hand.\n%s%s", cfg.Box, displayPath(o.configFile), err, keyEditAdvice(cfg, r), warning)
 			return r, 1
+		}
+		r.recovered = len(extra) > 0
+		for _, k := range extra {
+			if _, err := fmt.Fprintf(out, "Copied %s key %s from the box to this computer's config. To revoke it, run keelbox keys remove %s %s\n",
+				k.account, keyLabel(k.key), ref, keyInfo(k.key).Fingerprint); err != nil {
+				failf(stderr, "could not show the other keys added to this config. Check with keelbox keys %s", ref)
+				return r, 1
+			}
 		}
 	}
 	if len(r.AgentErrors) > 0 {

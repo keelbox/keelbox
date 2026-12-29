@@ -134,6 +134,47 @@ func TestInviteJoin(t *testing.T) {
 	}
 }
 
+func TestInviteConfirmsRecoveredKeys(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("uses the non-root sudo seam")
+	}
+	for _, answer := range []string{"", "\n", "no\n", "yes\n"} {
+		cfg := exportFixture(t, "local", false)
+		// The agent already has this key here under a different comment.
+		cfg.Users.Agent.SSHAuthorizedKeys = append(cfg.Users.Agent.SSHAuthorizedKeys, keyBlob(laptopC)+" other label")
+		data, err := cfg.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeBoxFileTest(t, boxConfigPath("acme"), string(data))
+		x := newKeyBox(t, laptopA, laptopC)
+		x.stubKeySudo(t)
+		f := &frames{}
+		f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
+		f.queue(msgPresent, nil)
+		send := answer == "yes\n"
+		if send {
+			f.queue(msgImported, []byte("acme"))
+		}
+		f.queue(msgFinished, nil)
+		var out, errs bytes.Buffer
+		p := prompt.New(strings.NewReader("yes\n"+answer), &out, true)
+		code := offerBoxes(t.Context(), f, "maya", []string{"acme"}, p, &out, &errs)
+		fp := keyInfo(laptopC).Fingerprint
+		notice := strings.Index(out.String(), "users.admin key "+keyLabel(laptopC))
+		remove := strings.Index(out.String(), "keelbox keys remove acme "+fp)
+		ask := strings.Index(out.String(), "Send the box file with these extra keys?")
+		if notice < 0 || remove < notice || ask < remove || strings.Count(out.String(), "keelbox keys remove ") != 1 ||
+			(code == 0) != send || bytes.Contains(f.out.Bytes(), []byte(laptopC)) != send ||
+			strings.Contains(errs.String(), "keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) == send {
+			t.Fatal(answer, code, out.String(), errs.String())
+		}
+		if !send && !bytes.Equal(f.out.Bytes(), []byte{msgProbe, 0, 0, 0, 0, msgFinished, 0, 0, 0, 0}) {
+			t.Fatal("sent file without approval")
+		}
+	}
+}
+
 func TestJoinChecksEachBox(t *testing.T) {
 	c := exportFixture(t, "ssh", false)
 	c.Users.Agent.Sudo = new(true)
@@ -397,7 +438,7 @@ func TestInviteBeforeGrant(t *testing.T) {
 			}
 			before, _ := os.ReadFile(boxConfigPath("acme"))
 			pending := map[string]bool{}
-			data, err := grantBox(t.Context(), "acme", laptopB, noPrompt(), io.Discard, pending)
+			data, err := grantBox(t.Context(), "acme", laptopB, noPrompt(), io.Discard, io.Discard, pending)
 			after, _ := os.ReadFile(boxConfigPath("acme"))
 			if data != nil || err == nil || !strings.Contains(err.Error(), tc.want) || !bytes.Equal(before, after) || len(x.UserWrites) != 0 || len(pending) != 0 {
 				t.Fatal(err, pending, x.UserWrites)
@@ -447,13 +488,13 @@ func TestInvitePendingBeforeWrite(t *testing.T) {
 	pending := map[string]bool{}
 	old := sudoRun
 	t.Cleanup(func() { sudoRun = old })
-	sudoRun = func(_ []string, _, _ io.Writer) int {
+	sudoRun = func(_ context.Context, _ []string, _, _ io.Writer) int {
 		if !pending["acme"] {
 			t.Error("no grant recorded when the request arrived")
 		}
 		return 1 // reply lost
 	}
-	_, err := grantBox(t.Context(), "acme", laptopB, prompt.New(nil, io.Discard, true), io.Discard, pending)
+	_, err := grantBox(t.Context(), "acme", laptopB, prompt.New(nil, io.Discard, true), io.Discard, io.Discard, pending)
 	if err == nil || !pending["acme"] {
 		t.Fatal(err, pending)
 	}
@@ -577,6 +618,11 @@ func TestJoinExistingPins(t *testing.T) {
 			strings.Contains(out.String(), "Could not match the SSH host keys") == same {
 			t.Fatal(tc, code, out.String())
 		}
+		for _, want := range []string{"different box with the same name", "keelbox forget acme here", "removes this computer's registration of the existing box", "keelbox invite acme on the first computer", "keelbox join here"} {
+			if strings.Contains(out.String(), want) == same {
+				t.Errorf("match %t, advice %q in %s", same, want, out.String())
+			}
+		}
 		ack := &frames{}
 		ack.in.Write(f.out.Bytes())
 		for _, k := range []byte{msgPresent, map[bool]byte{true: msgMatched, false: msgExisting}[same], msgFinished} {
@@ -634,12 +680,15 @@ func TestInviteStopAfterGrant(t *testing.T) {
 	x.stubKeySudo(t)
 	t.Cleanup(func() { stoppedAtQuestion.Store(false); stopSaid.Store(false) })
 	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	runKeys := sudoRun
-	sudoRun = func(args []string, result, stderr io.Writer) int {
+	sudoRun = func(grant context.Context, args []string, result, stderr io.Writer) int {
 		if len(x.UserWrites) == 0 {
-			return runKeys(args, result, stderr)
+			return runKeys(grant, args, result, stderr)
 		}
 		// Model Ctrl-C at a later host-key question.
+		cancel()
 		stoppedAtQuestion.Store(true)
 		return 1
 	}
@@ -647,7 +696,7 @@ func TestInviteStopAfterGrant(t *testing.T) {
 	f.queue(msgRequestAccess, []byte("maya\nlinux\n"+laptopB))
 	f.queue(msgPresent, nil)
 	f.queue(msgPresent, nil)
-	code := offerBoxes(t.Context(), f, "maya", []string{"acme", "lab"}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
+	code := offerBoxes(ctx, f, "maya", []string{"acme", "lab"}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
 	if code = stoppedExit("invite", code, &out); code != exitInterrupted || !strings.Contains(out.String(), "keelbox keys remove acme ") || strings.Contains(strings.ToLower(out.String()), "nothing changed") {
 		t.Fatal(code, out.String())
 	}
@@ -675,24 +724,34 @@ func TestInviteBatchDeadline(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		completed int
+		prompt    bool
 		want      time.Duration
 	}{
-		{1, 9 * time.Minute},  // four minutes, then one grant times out
-		{7, 30 * time.Minute}, // only two minutes left in the batch
+		{1, false, 9 * time.Minute},  // four minutes, then one grant times out
+		{1, true, 9 * time.Minute},   // grant expires while reviewing extra keys
+		{7, false, 30 * time.Minute}, // only two minutes left in the batch
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			cfg := exportFixture(t, "local", false)
 			old := sudoRun
 			t.Cleanup(func() { sudoRun = old })
-			sudoRun = func(_ []string, result, _ io.Writer) int {
+			grants := 0
+			sudoRun = func(ctx context.Context, _ []string, result, _ io.Writer) int {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != transferWait {
+					t.Fatal("sudo missing grant deadline", deadline)
+				}
 				time.Sleep(4 * time.Minute)
 				keys := []string{laptopA, laptopB}
+				grants++
+				if grants > tc.completed {
+					keys = append(keys, laptopC)
+				}
 				if err := json.NewEncoder(result).Encode(keyResult{Changed: true, Managed: keysOnBox{keys, keys}}); err != nil {
 					t.Fatal(err)
 				}
 				return 0
 			}
-			// Only the slow box has to look up its address during export.
+			// Expire during export unless the slow box has a prompt.
 			tailnetSelf = func(ctx context.Context) modules.TailnetSelf {
 				select {
 				case <-ctx.Done():
@@ -707,8 +766,11 @@ func TestInviteBatchDeadline(t *testing.T) {
 				cfg.Box = fmt.Sprintf("box%d", i)
 				if i == tc.completed {
 					cfg.Box = "slow"
-				} else if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
-					t.Fatal(err)
+				}
+				if i < tc.completed || tc.prompt {
+					if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				data, err := cfg.Marshal()
 				if err != nil {
@@ -723,10 +785,15 @@ func TestInviteBatchDeadline(t *testing.T) {
 			}
 			f.queue(msgFinished, nil)
 			var out bytes.Buffer
+			r, w := io.Pipe()
+			defer r.Close()
+			defer w.Close()
+			p := prompt.New(io.MultiReader(strings.NewReader("y\n"), r), &out, true)
 			start := time.Now()
-			code := offerBoxes(t.Context(), f, "maya", append(boxes, "later"), prompt.New(strings.NewReader("y\n"), &out, true), &out, &out)
-			if code != 1 || time.Since(start) != tc.want || time.Until(f.writeBy) != transferIO ||
-				!strings.Contains(out.String(), "keelbox invite slow later") || strings.Contains(out.String(), "No import confirmed") ||
+			code := offerBoxes(t.Context(), f, "maya", append(boxes, "later"), p, &out, &out)
+			if code != 1 || stoppedAtQuestion.Load() || time.Since(start) != tc.want || time.Until(f.writeBy) != transferIO ||
+				!strings.Contains(out.String(), "keelbox invite slow later") || strings.Contains(out.String(), "No import confirmed for box") ||
+				strings.Contains(out.String(), "Send the box file") != tc.prompt || strings.Contains(out.String(), "No import confirmed for slow") != tc.prompt ||
 				!strings.Contains(out.String(), "Waiting for the other computer to review the boxes (up to 15 minutes) and import them (up to 5 minutes)") {
 				t.Fatal(code, time.Since(start), f.writeBy, out.String())
 			}

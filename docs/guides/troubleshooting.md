@@ -41,9 +41,13 @@ An older keelbox is reading a box that `join` or `import` added. Run `keelbox se
 
 ### No import confirmed
 
-The key may already grant admin access. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command. If join cannot match an existing registration's host keys, check both computers' fingerprints against the box's console before retrying.
+The key may already grant admin access, even if you declined to send a file with extra keys. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command.
 
-Each review lasts 15 minutes. After an interruption, repeat `keelbox invite acme` and `keelbox join`. Invite allows five minutes per box and 30 minutes for all grants. On timeout, review the files already sent. Run the printed `keelbox invite` command for the remaining boxes, then `keelbox join` with the new code. A failed check before the grant leaves the box unchanged. For a parked box run `keelbox resume acme` first.
+Each computer has 15 minutes for its initial review. Invite allows five minutes per box, including questions about extra keys, and 30 minutes for all grants. On timeout, review the files already sent. Run the printed `keelbox invite` command for the remaining boxes, then `keelbox join` with the new code. For a parked box run `keelbox resume acme` first.
+
+### Join cannot match the SSH host keys
+
+Two boxes may share a name. Check the fingerprints against the box's console. If you want to replace the existing registration, save any local edits first. On the new computer, `keelbox forget acme` removes that computer's registration of the existing box. Run `keelbox invite acme` on the first computer, then `keelbox join` on the new one.
 
 ### Public SSH stays open
 

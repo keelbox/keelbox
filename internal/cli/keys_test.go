@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +109,40 @@ func TestKeysAddRemove(t *testing.T) {
 		}
 		if marks, err := removedKeys(x); err != nil || len(marks) != 0 {
 			t.Fatal(marks, err)
+		}
+	}
+}
+
+// Older doctors compare the applied copy byte for byte with Marshal.
+func TestKeysAppliedCopy(t *testing.T) {
+	const header = "# Applied by keelbox; edit the source config and re-apply.\n"
+	a := keyBlob(laptopA) + " home laptop: desk #1"
+	for _, agent := range [][]string{{a}, nil} {
+		x := newKeyBox(t, a)
+		cfg, err := config.Parse(x.Files[modules.ConfigPath].Data, modules.ConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Users.Agent.SSHAuthorizedKeys = agent
+		cfg.Users.Agent.Permissions = "auto"
+		copyBytes := func() []byte {
+			data, err := cfg.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return append([]byte(header), data...)
+		}
+		x.Files[modules.ConfigPath].Data = copyBytes()
+		for _, q := range []keyRequest{{Add: laptopB}, {Remove: "laptop-b"}} {
+			r, err := x.run(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Users.Admin.SSHAuthorizedKeys = r.Managed.Admin
+			cfg.Users.Agent.SSHAuthorizedKeys = r.Managed.Agent
+			if got, want := x.Files[modules.ConfigPath].Data, copyBytes(); !bytes.Equal(got, want) {
+				t.Errorf("after %+v, got\n%s\nwant\n%s", q, got, want)
+			}
 		}
 	}
 }
@@ -461,7 +496,7 @@ func TestKeyConfigEditing(t *testing.T) {
 			t.Fatal(err)
 		}
 		existing := []string{laptopA}
-		if err := editKeyConfig(path, keyRequest{Box: "acme", Add: laptopA}, keyResult{Managed: keysOnBox{existing, existing}}); err != nil {
+		if _, err := editKeyConfig(path, keyRequest{Box: "acme", Add: laptopA}, keyResult{Managed: keysOnBox{existing, existing}}); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := os.ReadFile(path); string(got) != text {
@@ -472,7 +507,7 @@ func TestKeyConfigEditing(t *testing.T) {
 			if removed == "" {
 				keep = append(keep, laptopB)
 			}
-			if err := editKeyConfig(path, keyRequest{Box: "acme", Add: laptopB}, keyResult{Removed: removed, Managed: keysOnBox{keep, keep}}); err != nil {
+			if _, err := editKeyConfig(path, keyRequest{Box: "acme", Add: laptopB}, keyResult{Removed: removed, Managed: keysOnBox{keep, keep}}); err != nil {
 				t.Fatalf("%s: %v", form, err)
 			}
 			b, _ := os.ReadFile(path)
@@ -548,6 +583,44 @@ func TestKeysCLI(t *testing.T) {
 		if code != 0 || !strings.Contains(out, a.want) {
 			t.Fatalf("%v: %d %s%s", a.args, code, out, errs)
 		}
+	}
+}
+
+const laptopC = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICcccccccccccccccccccccccccccccccccccccccccc lost laptop"
+
+func TestKeysShowRecovered(t *testing.T) {
+	for _, sub := range []string{"add", "remove"} {
+		t.Run(sub, func(t *testing.T) {
+			keys, arg := []string{laptopA}, laptopB
+			if sub == "remove" {
+				keys, arg = append(keys, laptopB), "laptop-b"
+			}
+			x := newKeyBox(t, keys...)
+			x.client(t)
+			path := boxConfigPath("acme")
+			writeBoxFileTest(t, path, string(x.Files[modules.ConfigPath].Data))
+			extra := laptopC + "\x1b[2J\u202e"
+			recorded(t, x.Fake, append(keys, extra)...)
+			code, out, errs := run("keys", sub, "acme", arg, "--yes")
+			fp := keyInfo(extra).Fingerprint
+			if code != 0 || strings.ContainsAny(out, "\x1b\u202e") || strings.Count(out, "keelbox keys remove ") != 2 {
+				t.Fatal(code, out, errs)
+			}
+			for _, role := range []string{"users.admin", "users.agent"} {
+				_, line, _ := strings.Cut(out, role)
+				line, _, _ = strings.Cut(line, "\n")
+				if !strings.Contains(line, fp+` lost laptop\x1b[2J\u202e`) || !strings.HasSuffix(line, "keelbox keys remove acme "+fp) {
+					t.Errorf("missing details for %s in %s", role, out)
+				}
+			}
+			cfg, err := config.Load(path)
+			if err != nil || !hasSSHKey(cfg.Users.Admin.SSHAuthorizedKeys, extra) || !hasSSHKey(cfg.Users.Agent.SSHAuthorizedKeys, extra) {
+				t.Fatal(cfg, err)
+			}
+			if code, out, errs := run("keys", sub, "acme", arg, "--yes"); code != 0 || strings.Contains(out, fp) {
+				t.Fatal("repeat", code, out, errs)
+			}
+		})
 	}
 }
 
@@ -826,7 +899,7 @@ func TestKeysAsRoot(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", testKeyPeer)
 	old := sudoRun
 	t.Cleanup(func() { sudoRun = old })
-	sudoRun = func(args []string, _, _ io.Writer) int {
+	sudoRun = func(_ context.Context, args []string, _, _ io.Writer) int {
 		if !slices.Contains(args, "--preserve-env=SSH_CONNECTION,TMUX,STY") || !slices.Equal(args[len(args)-5:], []string{"keys", "add", modules.ConfigPath, laptopB, "--agent-only=true"}) {
 			t.Errorf("sudo %q", args)
 		}
@@ -960,20 +1033,20 @@ func (x *keyBox) stubKeySudo(t *testing.T) {
 	t.Setenv("STY", "")
 	old, needs := sudoRun, sudoNeedsPassword
 	t.Cleanup(func() { sudoRun, sudoNeedsPassword = old, needs })
-	sudoRun = func(args []string, out, stderr io.Writer) int {
+	sudoRun = func(ctx context.Context, args []string, out, stderr io.Writer) int {
 		if args[len(args)-2] != "__keys" || !slices.Contains(args, "--preserve-env=SSH_CONNECTION,TMUX,STY") || !slices.Contains(args, envChild+"=1") {
 			t.Fatal(args)
 		}
 		t.Setenv("SUDO_USER", "admin")
 		t.Setenv(envChild, "1")
-		return serveKeyRequest(t.Context(), x, x.lock, args[len(args)-1], out, stderr)
+		return serveKeyRequest(ctx, x, x.lock, args[len(args)-1], out, stderr)
 	}
 }
 
 func TestKeysClientConfirmation(t *testing.T) {
 	x := newKeyBox(t, laptopA)
 	path := x.client(t)
-	sudoRun = func(_ []string, out, _ io.Writer) int {
+	sudoRun = func(_ context.Context, _ []string, out, _ io.Writer) int {
 		_ = json.NewEncoder(out).Encode(keyResult{Managed: keysOnBox{[]string{laptopA}, []string{laptopA, laptopB}}})
 		return 0
 	}
@@ -1018,7 +1091,7 @@ func TestKeysLocalSudo(t *testing.T) {
 		t.Fatal(code, errs)
 	}
 	sudoNeedsPassword = func() bool { return true }
-	sudoRun = func(args []string, _, _ io.Writer) int {
+	sudoRun = func(_ context.Context, args []string, _, _ io.Writer) int {
 		if args[0] != "-n" {
 			t.Fatal(args)
 		}

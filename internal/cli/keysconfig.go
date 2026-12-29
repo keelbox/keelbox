@@ -27,7 +27,7 @@ func keyEditAdvice(cfg *config.Config, r keyResult) string {
 		}
 		remove := takenOff(local, kept)
 		if err != nil {
-			remove = []removedKey{{"users.admin", r.Removed}, {"users.agent", r.Removed}}
+			remove = []accountKey{{"users.admin", r.Removed}, {"users.agent", r.Removed}}
 		}
 		if len(remove) > 0 {
 			b.WriteString("Remove these lines wherever present, including references in ssh_authorized_key_files. Keep any other keys from those files.\n")
@@ -65,25 +65,33 @@ func checkGrantConfig(path string, q keyRequest) error {
 
 // editKeyConfig follows the same read, check and durable replace as
 // addPackagesToConfig.
-func editKeyConfig(path string, q keyRequest, r keyResult) error {
+func editKeyConfig(path string, q keyRequest, r keyResult) ([]accountKey, error) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	doc, err := editedKeyConfig(real, q, r)
-	if err != nil || doc == nil {
-		return err
+	edit, err := editedKeyConfig(real, q, r)
+	if err != nil || edit == nil {
+		return nil, err
 	}
 	fi, err := os.Stat(real)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return replaceFile(real, doc, fi)
+	if err := replaceFile(real, edit.data, fi); err != nil {
+		return nil, err
+	}
+	return edit.recovered, nil
+}
+
+type keyConfigEdit struct {
+	data      []byte
+	recovered []accountKey
 }
 
 // Resolve old file references here so that copying the edited config to
 // another computer cannot change which key it means. Nil means no edit.
-func editedKeyConfig(real string, q keyRequest, r keyResult) ([]byte, error) {
+func editedKeyConfig(real string, q keyRequest, r keyResult) (*keyConfigEdit, error) {
 	data, err := os.ReadFile(real)
 	if err != nil {
 		return nil, err
@@ -109,6 +117,7 @@ func editedKeyConfig(real string, q keyRequest, r keyResult) ([]byte, error) {
 	}
 	// This computer may have missed a key added from another one. Keep
 	// those grants as well as any local edits waiting to be applied.
+	local := k
 	for _, key := range r.Managed.Admin {
 		k.Admin = addSSHKey(k.Admin, key)
 	}
@@ -142,7 +151,11 @@ func editedKeyConfig(real string, q keyRequest, r keyResult) ([]byte, error) {
 	if err != nil || !sameKeys(got, k) {
 		return nil, errors.New("the edited file would give different keys")
 	}
-	return []byte(doc), nil
+	// Compare the actual edit per account, ignoring changes of comment.
+	recovered := slices.DeleteFunc(takenOff(got, local), func(k accountKey) bool {
+		return keyBlob(k.key) == keyBlob(q.Add) && (!q.AgentOnly || k.account == "users.agent")
+	})
+	return &keyConfigEdit{[]byte(doc), recovered}, nil
 }
 
 func yamlPair(m *yaml.Node, key string) (*yaml.Node, *yaml.Node) {

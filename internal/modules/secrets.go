@@ -25,8 +25,8 @@ func CheckOnBoxSecrets(e *engine.Env) error {
 }
 
 // appliedCopy keeps the installed YAML when the only differences are
-// key formatting (keys add quotes the public lines) and references to
-// the same installed secrets. No old path is ever used as input to a step.
+// key formatting and references to the same installed secrets. No old
+// path is ever used as input to a step.
 func appliedCopy(e *engine.Env) []byte {
 	data, _ := e.Cfg.Marshal()
 	formatted := append([]byte("# Applied by keelbox; edit the source config and re-apply.\n"), data...)

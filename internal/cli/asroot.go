@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"sort"
+	"syscall"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/prompt"
 )
@@ -17,8 +20,14 @@ import (
 // failing on a file it cannot read.
 
 // sudoRun runs sudo with args on this terminal; tests replace it.
-var sudoRun = func(args []string, stdout, stderr io.Writer) int {
-	cmd := exec.Command("sudo", args...)
+var sudoRun = func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	cmd := exec.CommandContext(ctx, "sudo", args...)
+	if ctx.Done() != nil {
+		// Let sudo restore the terminal and forward the signal. A child
+		// holding the output pipe must not stall the rest of an invitation.
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = time.Second
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 	err := cmd.Run()
 	var ee *exec.ExitError
@@ -70,7 +79,7 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 	if o.add != "" {
 		args = append(args, o.add)
 	}
-	code := sudoRun(args, stdout, stderr)
+	code := sudoRun(context.Background(), args, stdout, stderr)
 	if code == 1 && !prompt.IsTerminal(os.Stdin) && sudoNeedsPassword() {
 		if cmd == "keys" {
 			failf(stderr, "sudo asks for a password. In a terminal run keelbox %s", shellWords(args[commandAt:]))

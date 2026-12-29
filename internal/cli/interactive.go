@@ -54,7 +54,7 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		if err := vmDown(ctx, cfg, boxRef(cfg, o.configFile)); err != nil {
 			return nil, err
 		}
-		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+		return &shell{ssh: sshTargetFor(ctx, cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
 		_, srv, public, err := cloudTarget(ctx, cfg, o, !o.requireCloud, stdout)
@@ -64,7 +64,7 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		if srv != nil && srv.stopped {
 			return nil, fmt.Errorf("%s is stopped. Start it with keelbox resume %s", cfg.Box, boxRef(cfg, o.configFile))
 		}
-		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, public, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
+		return &shell{ssh: sshTargetFor(ctx, cfg, reach(ctx, cfg, public, stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	return nil, fmt.Errorf("unknown provider %q", cfg.Target.Provider)
 }

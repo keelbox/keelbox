@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -191,9 +192,8 @@ func writeKeyRecord(x keyWriter, k keysOnBox, adding *keysOnBox) error {
 	return x.WriteFile(KeysRecord, append([]byte("# Managed by keelbox: the SSH keys applies put on this box.\n"), data...), 0o600, "root", "root")
 }
 
-// removedKey is an SSH key the box's last apply put in an account's
-// authorized_keys that this apply would take off.
-type removedKey struct {
+// An accountKey identifies one public key in one account's config.
+type accountKey struct {
 	account, key string
 }
 
@@ -264,7 +264,7 @@ func keysGate(e *engine.Env, removeKeys bool, stderr io.Writer) bool {
 // keysTakenOff compares the keys applies put on the box with this
 // apply's, for the admin and the agent. A box never applied takes nothing
 // off; a record keelbox cannot read is an error.
-func keysTakenOff(e *engine.Env, now *keysOnBox, stderr io.Writer) ([]removedKey, error) {
+func keysTakenOff(e *engine.Env, now *keysOnBox, stderr io.Writer) ([]accountKey, error) {
 	var pending keysOnBox
 	last, found, err := readKeys(e.X, &pending)
 	if err != nil || !found {
@@ -298,8 +298,8 @@ func keysTakenOff(e *engine.Env, now *keysOnBox, stderr io.Writer) ([]removedKey
 }
 
 // takenOff are the keys in last that now lacks, per account.
-func takenOff(last, now keysOnBox) []removedKey {
-	var gone []removedKey
+func takenOff(last, now keysOnBox) []accountKey {
+	var gone []accountKey
 	for _, a := range []struct {
 		name      string
 		was, will []string
@@ -313,7 +313,7 @@ func takenOff(last, now keysOnBox) []removedKey {
 		}
 		for _, k := range a.was {
 			if !keep[keyBlob(k)] {
-				gone = append(gone, removedKey{a.name, k})
+				gone = append(gone, accountKey{a.name, k})
 			}
 		}
 	}
@@ -330,7 +330,7 @@ func unreadablePath(err error) string {
 }
 
 // distinctKeys counts the keys in gone, a key on both accounts once.
-func distinctKeys(gone []removedKey) int {
+func distinctKeys(gone []accountKey) int {
 	seen := map[string]bool{}
 	for _, k := range gone {
 		seen[keyBlob(k.key)] = true
@@ -355,7 +355,7 @@ func keyLabel(line string) string {
 }
 
 // keepKeysYAML is a list item per key, under the account it is for.
-func keepKeysYAML(gone []removedKey) string {
+func keepKeysYAML(gone []accountKey) string {
 	var b strings.Builder
 	for _, acct := range []string{"users.admin", "users.agent"} {
 		var keys []string
@@ -497,25 +497,19 @@ func setKeys(data []byte, k keysOnBox) ([]byte, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("not a YAML mapping")
 	}
-	child := func(m *yaml.Node, key string, kind yaml.Kind) (*yaml.Node, error) {
-		tag := map[yaml.Kind]string{yaml.MappingNode: "!!map", yaml.SequenceNode: "!!seq"}[kind]
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			if m.Content[i].Value == key {
-				v := m.Content[i+1]
-				if v.Tag == "!!null" { // "admin:" with nothing after it
-					v.Kind, v.Tag, v.Value = kind, tag, ""
-				}
-				if v.Kind != kind {
-					return nil, fmt.Errorf("%s is not a %s", key, map[yaml.Kind]string{yaml.MappingNode: "mapping", yaml.SequenceNode: "list"}[kind])
-				}
-				return v, nil
-			}
+	mapping := func(m *yaml.Node, key string) (*yaml.Node, error) {
+		_, v := yamlPair(m, key)
+		if v == nil {
+			v = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
+		} else if v.Tag == "!!null" { // "admin:" with nothing after it
+			v.Kind, v.Tag, v.Value = yaml.MappingNode, "!!map", ""
+		} else if v.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s is not a mapping", key)
 		}
-		v := &yaml.Node{Kind: kind, Tag: tag}
-		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
 		return v, nil
 	}
-	users, err := child(doc.Content[0], "users", yaml.MappingNode)
+	users, err := mapping(doc.Content[0], "users")
 	if err != nil {
 		return nil, err
 	}
@@ -523,17 +517,34 @@ func setKeys(data []byte, k keysOnBox) ([]byte, error) {
 		name string
 		keys []string
 	}{{"admin", k.Admin}, {"agent", k.Agent}} {
-		acct, err := child(users, a.name, yaml.MappingNode)
+		acct, err := mapping(users, a.name)
 		if err != nil {
 			return nil, err
 		}
-		list, err := child(acct, "ssh_authorized_keys", yaml.SequenceNode)
-		if err != nil {
-			return nil, err
+		// Older doctors compare bytes. Match Config.Marshal's field
+		// order, omitempty and quoting without changing other settings.
+		const field = "ssh_authorized_keys"
+		name, list := yamlPair(acct, field)
+		if list != nil && list.Kind != yaml.SequenceNode && list.Tag != "!!null" {
+			return nil, errors.New(field + " is not a list")
 		}
-		list.Content = nil
-		for _, key := range a.keys {
-			list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: key})
+		if len(a.keys) == 0 {
+			if name != nil {
+				i := slices.Index(acct.Content, name)
+				acct.Content = slices.Delete(acct.Content, i, i+2)
+			}
+			continue
+		}
+		if list == nil {
+			i := 0
+			if len(acct.Content) > 0 && acct.Content[0].Value == "name" {
+				i = 2
+			}
+			list = &yaml.Node{}
+			acct.Content = slices.Insert(acct.Content, i, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field}, list)
+		}
+		if err := list.Encode(a.keys); err != nil {
+			return nil, err
 		}
 	}
 	return yaml.Marshal(&doc)

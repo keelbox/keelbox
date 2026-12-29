@@ -8,9 +8,9 @@ Claude Code and Codex on your computer can use keelbox to hand work to a box, ch
 keelbox agent-skill install    # keelbox agent-skill remove takes it out
 ```
 
-This gives each agent CLI on your computer keelbox's skill, so it can list your boxes, run commands on one and start long tasks in tmux there. It also adds rules: the CLI asks you before any keelbox command that changes a box or costs money, and refuses `keelbox approve` and `deny`.
+This gives each agent CLI on your computer keelbox's skill, so it can list your boxes, run commands on one and start long tasks in tmux there. The skill tells agents to ask before making changes or spending money. The CLI rules prompt for commands including `apply`, `keys`, `invite`, `join`, `export` and `import`, and refuse `approve` and `deny`. Run `keelbox agent-skill install` again to update existing rules.
 
-The rules match how a command starts, so they prompt you; they are not a boundary an agent cannot get around. `keelbox ssh --admin` refuses to run under an agent without a terminal. Output from a box is written by the box's agent, so the skill treats it as data, not instructions.
+The rules only match how a command starts. An agent can get around them. `keelbox ssh --admin` refuses to run under an agent without a terminal. The skill treats output from a box as data because the box's agent can write it.
 
 ## Run a command on a box
 
