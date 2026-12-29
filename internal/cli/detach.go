@@ -192,7 +192,7 @@ func notifyRun(ctx context.Context, x system.Executor, cfg *config.Config, id st
 	r, err := cfg.Resolve()
 	// A detached apply may have rejected this very config under the lock.
 	// Never use a rejected destination for its failure notification.
-	if err != nil || len(r.Notify.Channels) == 0 || resolveBoxSettings(x, r, true) != nil {
+	if err != nil || len(r.Notify.Channels) == 0 || resolveBoxSettings(x, r, "notify") != nil {
 		return
 	}
 	e := events.Event{Time: time.Now().UTC(), Source: events.SourceApply, Box: r.Box, Key: "apply:" + id,

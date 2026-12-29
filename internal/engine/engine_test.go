@@ -270,6 +270,10 @@ func TestBlockLostEndMarker(t *testing.T) {
 			t.Fatalf("orphaned block after first render: %q", once)
 		}
 	}
+	complete := b.Render("before\n")
+	if got := b.Render(complete + begin + "\nafter\n"); got != complete+"after\n" {
+		t.Fatalf("stray begin after a complete block: %q", got)
+	}
 }
 
 func TestApplyStepKeepsHandAddedKeyAfterLostEndMarker(t *testing.T) {

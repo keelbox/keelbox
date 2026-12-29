@@ -254,6 +254,7 @@ func doctorSignIns(ctx context.Context, cfg *config.Config, o options, failed bo
 	if len(signIns(cfg)) == 0 {
 		return
 	}
+	o.requireCloud = true
 	states := signInStates(ctx, cfg, o, "", io.Discard)
 	refreshSignIns(cfg, o, signedInAlready(states), func() bool {
 		for _, st := range states {

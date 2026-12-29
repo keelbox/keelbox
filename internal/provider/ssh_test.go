@@ -10,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/config"
-	"github.com/keelbox/keelbox/internal/notify"
 )
 
 const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"
@@ -428,8 +426,8 @@ func TestOnBoxDoesNotStageAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	shipped, files, err := ShipConfig(c)
-	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != notify.SecretPath("phone", "topic_file") ||
-		shipped.Backup.CredentialsFile != backup.CredentialsPath || shipped.Backup.PasswordFile != backup.PasswordPath || *f.Path != config.OnBox {
+	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != config.OnBox ||
+		shipped.Backup.CredentialsFile != config.OnBox || shipped.Backup.PasswordFile != config.OnBox || *f.Path != config.OnBox {
 		t.Fatalf("staging: %v %v", files, err)
 	}
 }

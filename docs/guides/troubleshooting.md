@@ -130,7 +130,13 @@ keelbox apply acme
 
 ### Import reports a host key conflict
 
-Stop and compare both fingerprints with the box's console. Check the first computer has the right address with `keelbox doctor acme`. Once you have verified its keys, export again with `keelbox export acme fresh.keelbox`. Import always refuses a different pin or an existing config.
+This can also happen after a server changes address. A pinned tailnet route still works. Check the address and compare both sets of fingerprints with the box's console. Only if the local pin is stale, remove it with the command in the error. Use the exact name shown, including brackets and port where present.
+
+```sh
+ssh-keygen -R '[203.0.113.9]:2222' -f ~/.config/keelbox/known_hosts
+```
+
+Retry `keelbox import acme.keelbox` or, for an existing box, `keelbox doctor acme`.
 
 ### A backup or notification destination changed
 

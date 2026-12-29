@@ -216,7 +216,7 @@ func listRow(name string) boxRow {
 	case cfg.Target.SSH.Host != "":
 		row.address = cfg.Target.SSH.Host
 	}
-	if r, ok := loadRecord(cfg); ok {
+	if r, ok := loadRecord(cfg); ok && mine == nil {
 		row.address = r.TailnetHost + " (tailnet)"
 	}
 	row.status = "-"

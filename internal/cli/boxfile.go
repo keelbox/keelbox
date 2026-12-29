@@ -42,7 +42,7 @@ var boxFields = map[string]string{
 	"":                               "version box address host_keys tailnet parked sign_ins_left config",
 	"tailnet":                        "tailnet_host tailnet_port tailnet_name reached",
 	"parked":                         "since address snapshot server",
-	"config":                         "version box channel target host users runtime agents sessions access primer previews backup notify doctor reports keep_on_box",
+	"config":                         "version box channel target host users runtime agents sessions access primer previews backup notify doctor reports",
 	"config.target":                  "provider ssh hetzner aws digitalocean gcp",
 	"config.target.ssh":              "host port user host_key tailnet_host",
 	"config.target.hetzner":          "server_type location image ssh_keys labels",
@@ -200,6 +200,10 @@ func readBoxFile(r io.Reader) (*boxFile, error) {
 	if err := b.validate(); err != nil {
 		return nil, err
 	}
+	// Paths and notes belong to the box, even if first set after export.
+	c.KeepOnBox = true
+	// Leave the choice of credential to this computer at load time.
+	c.Target.Hetzner.Credential = ""
 	return &b, nil
 }
 

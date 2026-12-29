@@ -918,6 +918,8 @@ func dedupe(in []string) []string {
 // owns the copy.
 func (c *Config) Resolve() (*Config, error) {
 	out := *c
+	// Staging and on-box resolution both rewrite channel file names.
+	out.Notify.Channels = append([]Channel(nil), c.Notify.Channels...)
 	if c.Agents != nil {
 		// Copied as an empty list, not nil: nil means the default agents.
 		out.Agents = append([]string{}, c.Agents...)

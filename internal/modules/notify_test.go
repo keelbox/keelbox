@@ -137,6 +137,16 @@ func TestNotifyDoctorWarnsOnAFailedSend(t *testing.T) {
 	}
 }
 
+func TestAppliedCopyDropsRemovedAuthKeyFile(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "access: {tailscale: {auth_key_file: /root/join}}\n"))
+	s.AddFile(ConfigPath, string(appliedCopy(e)), 0600)
+	e.Cfg.Access.Tailscale.AuthKeyFile = ""
+	if strings.Contains(string(appliedCopy(e)), "auth_key_file") {
+		t.Fatal("kept removed Tailscale key path")
+	}
+}
+
 func TestOnBoxKeepsInstalledSecrets(t *testing.T) {
 	s := newSim(t)
 	stageNotify(s)
@@ -163,6 +173,10 @@ func TestOnBoxKeepsInstalledSecrets(t *testing.T) {
 	e.Cfg = shipped
 	if err := CheckOnBoxSecrets(e); err != nil {
 		t.Fatal(err)
+	}
+	// The CLI resolves the markers after checking the applied destinations.
+	for _, f := range provider.BoxSecrets(e.Cfg) {
+		*f.Path = f.Installed
 	}
 	if r, err := engine.Apply(t.Context(), e, All()); err != nil || len(r.Changes) != 0 || before != s.content(ConfigPath) {
 		t.Fatalf("second computer changed the box: %v %v", r.Changes, err)

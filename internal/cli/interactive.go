@@ -57,7 +57,7 @@ func boxShell(ctx context.Context, cfg *config.Config, o options, user string, s
 		return &shell{ssh: sshTarget(cfg, reach(ctx, cfg, publicAddr(cfg, ""), stderr), o, stdout, stderr).As(user), user: user, configFile: o.configFile}, nil
 	}
 	if isCloud(cfg.Target.Provider) {
-		_, srv, public, err := cloudTarget(ctx, cfg, o, true, stdout)
+		_, srv, public, err := cloudTarget(ctx, cfg, o, !o.requireCloud, stdout)
 		if err != nil {
 			return nil, err
 		}

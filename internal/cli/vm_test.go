@@ -228,6 +228,9 @@ func TestVMLifecycle(t *testing.T) {
 	if len(lima.Calls) != calls {
 		t.Errorf("commands that only use the box ran %v", lima.Calls[calls:])
 	}
+	if err := saveRecord(cfg, boxRecord{TailnetHost: "100.64.0.9", TailnetPort: 22}); err != nil {
+		t.Fatal(err)
+	}
 	if row := listRow("devbox"); row.state != stateStopped || row.address != "this computer" {
 		t.Errorf("ls: %+v", row)
 	}

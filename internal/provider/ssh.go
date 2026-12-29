@@ -406,8 +406,8 @@ type BoxSecret struct {
 	Channel           *config.Channel
 }
 
-// OnBox recognises both a local on-box setting and its shipped path.
-func (f BoxSecret) OnBox() bool { return *f.Path == config.OnBox || *f.Path == f.Installed }
+// OnBox requests reuse. An explicit path is a source even at the install location.
+func (f BoxSecret) OnBox() bool { return *f.Path == config.OnBox }
 
 // BoxSecrets lists the files which can be reused on a second computer.
 // The Tailscale join key has no installed copy.
@@ -428,23 +428,20 @@ func BoxSecrets(c *config.Config) []BoxSecret {
 	return files
 }
 
-// ShipConfig inlines login keys, points secrets at their staged or installed
-// copies and sets the target to local. Only staged files need uploading.
+// ShipConfig inlines login keys, points uploads at their staged copies and
+// sets the target to local. Only the box resolves on-box.
 func ShipConfig(c *config.Config) (*config.Config, []Secret, error) {
 	r, err := c.Resolve()
 	if err != nil {
 		return nil, nil, err
 	}
-	// Resolve shares the slice with c: copy it before re-pointing paths.
-	r.Notify.Channels = append([]config.Channel(nil), r.Notify.Channels...)
 	var secrets []Secret
 	var files []BoxSecret
 	if r.Access.Tailscale.AuthKeyFile != "" {
 		files = append(files, BoxSecret{Field: "access.tailscale.auth_key_file", Path: &r.Access.Tailscale.AuthKeyFile, Staged: RemoteAuthKey})
 	}
 	for _, f := range append(files, BoxSecrets(r)...) {
-		if *f.Path == config.OnBox && f.Installed != "" {
-			*f.Path = f.Installed
+		if f.OnBox() && f.Installed != "" {
 			continue
 		}
 		local, err := secretSource(f.Field, *f.Path)

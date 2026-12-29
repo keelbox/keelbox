@@ -84,10 +84,6 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		fail(stderr, err)
 		return 1
 	}
-	if err := prepareBoxSettings(cmd, env); err != nil {
-		fail(stderr, err)
-		return 1
-	}
 	// /proc/self/exe opens the binary that is running, whatever happens to
 	// the path it was started from, which may be in a user's home.
 	env.Self = "/proc/self/exe"
@@ -97,6 +93,14 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 	// Set by the remote script: where the laptop reaches this box's sshd.
 	env.SSHAddrs = os.Getenv(provider.EnvSSHAddrs)
 	env.Adopt = o.adopt
+	return runLocalCommand(ctx, cmd, env, o, stdout, stderr)
+}
+
+func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options, stdout, stderr io.Writer) int {
+	if err := prepareBoxSettings(cmd, env); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	switch cmd {
 	case "reboot":
 		return rebootHere(ctx, env, stdout, stderr)
@@ -138,7 +142,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 			return 1
 		}
 		return applyKeepingKeys(env, o.removeKeys, stderr, func() int {
-			out, errOut, done := applyView(resolved, o, stdout, stderr)
+			out, errOut, done := applyView(env.Cfg, o, stdout, stderr)
 			defer done()
 			env.Log = out
 			return Apply(ctx, env, modules.All(), from, out, errOut)
@@ -564,36 +568,38 @@ func memUsed(free string) string {
 // prepareBoxSettings checks apply before starting even a detached run.
 // Leave omitted settings unresolved until apply holds the lock.
 func prepareBoxSettings(cmd string, e *engine.Env) error {
-	switch cmd {
-	case "apply":
+	if cmd == "apply" {
 		preview := *e.Cfg
 		preview.Notify.Channels = slices.Clone(preview.Notify.Channels)
 		return applyBoxSettings(&engine.Env{X: e.X, Cfg: &preview})
-	case "notify", "backup", "restore":
-		return resolveBoxSettings(e.X, e.Cfg, true)
-	default:
-		return resolveBoxSettings(e.X, e.Cfg, false)
 	}
+	return resolveBoxSettings(e.X, e.Cfg, cmd)
 }
 
 func applyBoxSettings(e *engine.Env) error {
 	if err := modules.CheckOnBoxSecrets(e); err != nil {
 		return err
 	}
-	return resolveBoxSettings(e.X, e.Cfg, true)
+	return resolveBoxSettings(e.X, e.Cfg, "apply")
 }
 
 // Only root's applied config supplies omitted paths and free text. Check
 // destinations for commands that install or use the secrets.
-func resolveBoxSettings(x system.Executor, c *config.Config, check bool) error {
+func resolveBoxSettings(x system.Executor, c *config.Config, cmd string) error {
+	backups := cmd == "backup" || cmd == "restore"
+	check := backups || cmd == "notify" || cmd == "apply"
 	var reused []provider.BoxSecret
 	for _, f := range provider.BoxSecrets(c) {
-		if f.OnBox() {
-			*f.Path = f.Installed
-			reused = append(reused, f)
+		if !f.OnBox() {
+			continue
 		}
+		if !check {
+			*f.Path = f.Installed
+			continue
+		}
+		reused = append(reused, f)
 	}
-	if !c.KeepOnBox && (!check || len(reused) == 0) {
+	if !c.KeepOnBox && len(reused) == 0 {
 		return nil
 	}
 	raw, err := x.ReadFile(modules.ConfigPath)
@@ -601,15 +607,22 @@ func resolveBoxSettings(x system.Executor, c *config.Config, check bool) error {
 	if err != nil || parseErr != nil || old.Box != c.Box || old.KeepOnBox {
 		return fmt.Errorf("reusing settings or secrets needs the applied config for %s at %s. On the first computer run keelbox apply %s", c.Box, modules.ConfigPath, c.Box)
 	}
-	if check && len(reused) > 0 {
+	if len(reused) > 0 {
 		if err := checkDestinations(c, old, reused); err != nil {
 			return err
+		}
+		for _, f := range reused {
+			*f.Path = f.Installed
 		}
 	}
 	if !c.KeepOnBox {
 		return nil
 	}
 	if c.BackupEnabled() {
+		if backups {
+			// An imported retention policy takes effect only after apply.
+			c.Backup.Keep = old.Backup.Keep
+		}
 		if c.Backup.Paths == nil {
 			c.Backup.Paths = old.Backup.Paths
 		}

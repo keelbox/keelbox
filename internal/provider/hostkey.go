@@ -421,6 +421,16 @@ func (s *SSH) CheckPins(names []string, keys []HostKey) error {
 	return err
 }
 
+// PinConflict names the exact known_hosts entry that prevented a transfer.
+type PinConflict struct {
+	Name         string
+	pinned, keys []HostKey
+}
+
+func (e *PinConflict) Error() string {
+	return fmt.Sprintf("host key conflict for %s. Pinned here %s. Box keys %s", e.Name, fingerprints(e.pinned), fingerprints(e.keys))
+}
+
 func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
 	var add bytes.Buffer
 	for _, name := range names {
@@ -430,7 +440,7 @@ func (s *SSH) newPins(names []string, keys []HostKey) ([]byte, error) {
 		}
 		if len(pinned) > 0 {
 			if !samePins(pinned, keys) {
-				return nil, fmt.Errorf("host key conflict for %s. Pinned here %s. Box keys %s", name, fingerprints(pinned), fingerprints(keys))
+				return nil, &PinConflict{name, pinned, keys}
 			}
 			continue
 		}

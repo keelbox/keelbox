@@ -25,9 +25,8 @@ func CheckOnBoxSecrets(e *engine.Env) error {
 }
 
 // appliedCopy keeps the installed YAML when the only differences are
-// key formatting (keys add quotes the public lines), a spent join key
-// and references to the same installed secrets. No old path is ever used
-// as input to a step.
+// key formatting (keys add quotes the public lines) and references to
+// the same installed secrets. No old path is ever used as input to a step.
 func appliedCopy(e *engine.Env) []byte {
 	data, _ := e.Cfg.Marshal()
 	formatted := append([]byte("# Applied by keelbox; edit the source config and re-apply.\n"), data...)
@@ -39,17 +38,14 @@ func appliedCopy(e *engine.Env) []byte {
 	if err != nil {
 		return formatted
 	}
-	if e.Cfg.Access.Tailscale.AuthKeyFile == "" {
-		old.Access.Tailscale.AuthKeyFile = ""
-	}
 	// An unchanged second apply may refer to root's copy instead of
 	// the source used to install it. Never write an old path to a step.
 	reused := make(map[string]bool)
 	for _, f := range provider.BoxSecrets(e.Cfg) {
-		reused[f.Installed] = f.OnBox()
+		reused[f.Installed] = *f.Path == f.Installed
 	}
 	for _, f := range provider.BoxSecrets(old) {
-		if *f.Path == config.OnBox {
+		if f.OnBox() {
 			return formatted // replace a pre-release copy that rollback cannot read
 		}
 		if reused[f.Installed] {

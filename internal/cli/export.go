@@ -49,6 +49,10 @@ func cmdExport(ctx context.Context, pos []string, stdout, stderr io.Writer) int 
 		return 1
 	}
 	if b == nil {
+		if isCloud(c.Target.Provider) {
+			failf(stderr, "no address for %s. Set target.ssh.host in %s to the server's address, then run keelbox export %s", c.Box, tildePath(path), shellWords(pos))
+			return 1
+		}
 		failf(stderr, "%s needs a tailnet address. Run keelbox login %s tailscale", c.Box, ref)
 		return 1
 	}
@@ -105,11 +109,6 @@ func exportBox(ctx context.Context, cfg *config.Config, st upState) (*boxFile, e
 	if err != nil {
 		return nil, err
 	}
-	// These settings belong to the box. A file must not be able to
-	// choose paths or supply instructions for a later apply.
-	if c.Backup.Paths != nil || c.Backup.Exclude != nil || c.Sessions.RemoteControl.Directory != "" || c.Primer.Notes != "" {
-		c.KeepOnBox = true
-	}
 	b := &boxFile{Version: boxFileVersion, Box: c.Box, Config: *c, Address: c.Target.SSH.Host, Left: st.Left}
 	if t, ok := loadRecord(c); ok && c.Tailscale() {
 		b.Tailnet = &t
@@ -142,6 +141,9 @@ func exportBox(ctx context.Context, cfg *config.Config, st upState) (*boxFile, e
 		}}
 	}
 	names := b.names()
+	if len(names) == 0 {
+		return nil, nil
+	}
 	if r, err := vmOf(c); err != nil {
 		return nil, err
 	} else if r != nil {

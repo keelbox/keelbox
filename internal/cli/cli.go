@@ -38,6 +38,7 @@ type options struct {
 	cpus, memory, disk                                                   int    // the size of a VM on this computer, --memory and --disk in GB
 	autostart                                                            string // when a VM on this computer starts by itself
 	publicIP                                                             string // a cloud box's public address, from its provider: the box is told it (outsideAddrs)
+	requireCloud                                                         bool   // doctor's sign-in checks also require the provider
 	list, overwrite                                                      bool
 	impact, all, json                                                    bool     // plan --impact, status --all; --json with either
 	api                                                                  bool     // login --api: the sign-in for API billing

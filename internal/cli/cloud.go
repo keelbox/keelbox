@@ -536,11 +536,10 @@ func forgetBox(cfg *config.Config, ip string) {
 	if r, _ := vmOf(cfg); r != nil {
 		provider.ForgetHost(kh, r.Alias())
 	}
-	if ip != "" {
-		provider.ForgetHost(kh, ip)
-	}
-	if name := cfg.Target.SSH.Host; name != "" {
-		provider.ForgetHost(kh, name)
+	for _, host := range []string{ip, cfg.Target.SSH.Host} {
+		if host != "" {
+			provider.ForgetHost(kh, knownHostsName(addr{host, cfg.Target.SSH.Port}))
+		}
 	}
 	if t, ok := tailnetAddr(cfg); ok {
 		provider.ForgetHost(kh, knownHostsName(t))
@@ -579,11 +578,20 @@ func cloudPublic(ctx context.Context, cl cloud, cfg *config.Config, ref string) 
 	// The cloud has a server: whatever this computer noted about the box
 	// being parked or destroyed is out of date (it was resumed or created
 	// again from another one).
-	forgetParkMark(cfg.Box)
-	forgetDestroyedMark(cfg.Box)
+	if noServerNoted(cfg, ref) != nil {
+		forgetParkMark(cfg.Box)
+		forgetDestroyedMark(cfg.Box)
+		refreshExistingSSHConfig()
+	}
 	ip := addr{srv.ip, cfg.Target.SSH.Port}
 	if err := updateImportedAddress(cfg, ip); err != nil {
-		return addr{}, nil, fmt.Errorf("%w. Check the host keys on the first computer with keelbox doctor %s", err, ref)
+		// reach would copy the conflicting public pin over the tailnet pin.
+		if _, conflict := errors.AsType[*provider.PinConflict](err); conflict && cfg.Tailscale() {
+			if t, ok := tailnetAddr(cfg); ok && t != ip && sshTarget(cfg, t, options{}, io.Discard, io.Discard).IsKnown() && dialable(ctx, t, 8*time.Second) == nil {
+				return t, srv, nil
+			}
+		}
+		return addr{}, nil, pinFix(cfg, err, "keelbox doctor "+ref)
 	}
 	name := cfg.Target.SSH.Host
 	if name == "" {
