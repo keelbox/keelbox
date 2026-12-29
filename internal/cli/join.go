@@ -262,7 +262,7 @@ func receiveBoxes(ctx context.Context, conn net.Conn, key string, yes bool, p *p
 		return 1
 	}
 	if first != "" {
-		fmt.Fprintf(out, "Run keelbox attach %s\n", first)
+		fmt.Fprintf(out, "Run %s attach %s\n", keelboxCommand(), first)
 	}
 	return code
 }

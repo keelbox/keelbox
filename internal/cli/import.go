@@ -63,21 +63,22 @@ func cmdImport(ctx context.Context, o options, pos []string, in io.Reader, p *pr
 		return 1
 	}
 	fmt.Fprintf(stdout, "Imported %s.\n", b.Box)
+	kb := keelboxCommand()
 	if b.tailnetOnly() && !liveTailnet(ctx) {
 		fmt.Fprintln(stdout, "This computer is not on a tailnet. Join the box's tailnet with tailscale up")
 	}
 	if b.Parked != nil {
-		fmt.Fprintf(stdout, "Bring it back with keelbox resume %s\n", b.Box)
+		fmt.Fprintf(stdout, "Bring it back with %s resume %s\n", kb, b.Box)
 	}
 	switch {
 	case key == "":
-		fmt.Fprintln(stdout, "No public key here. Run ssh-keygen -t ed25519 then keelbox keys --mine")
+		fmt.Fprintf(stdout, "No public key here. Run ssh-keygen -t ed25519 then %s keys --mine\n", kb)
 	case hasSSHKey(c.Users.Agent.SSHAuthorizedKeys, key):
-		fmt.Fprintf(stdout, "Run keelbox attach %s\n", b.Box)
+		fmt.Fprintf(stdout, "Run %s attach %s\n", kb, b.Box)
 	default:
 		fmt.Fprintf(stdout, "On the first computer run %s\n", keyRequest{Add: key}.retry(b.Box))
 	}
-	fmt.Fprintf(stdout, "Review %s, then keelbox plan %s\n", tildePath(boxConfigPath(b.Box)), b.Box)
+	fmt.Fprintf(stdout, "Review %s, then %s plan %s\n", tildePath(boxConfigPath(b.Box)), kb, b.Box)
 	return 0
 }
 

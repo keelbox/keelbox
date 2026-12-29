@@ -35,6 +35,10 @@ sudo tail -n 5 /var/lib/keelbox/logbook.jsonl | jq .
 
 If the first computer asks to add a key, decline. Someone else may have used the code. Check `tailscale status` on both computers. Use the same account, untagged devices and IPv4. Allow TCP port 42763 between them. An invitation ends after one use, three failed attempts or 15 minutes. Run `keelbox invite acme` again and use the new code, or [transfer by hand](sessions.md#by-hand).
 
+### Unknown field keep_on_box
+
+An older keelbox is reading a box that `join` or `import` added. Run `keelbox self-update`. If that finds nothing newer, use the copy of keelbox that added the box.
+
 ### No import confirmed
 
 The key may already grant admin access. Check `keelbox keys acme`. To withdraw access, run the printed `keelbox keys remove` command. If join cannot match an existing registration's host keys, check both computers' fingerprints against the box's console before retrying.
