@@ -9,11 +9,11 @@ keelbox init acme.yaml --box acme --provider ssh
 ## Rules for the whole file
 
 - `version: 1` is required. Only a change that breaks old files bumps it.
-- Unknown keys and other errors are reported together with their key paths (exit 2).
+- Errors, unknown keys included, are reported together with their key paths (exit 2).
 - A toggle left out takes its default, not `false`.
 - `~/` resolves where keelbox runs. Under `sudo`, that is the home of the user who ran sudo.
 - Key files are read where keelbox runs and inlined before the config goes to the box.
-- Name secrets only by file path. keelbox refuses files readable by the group or others. Run `chmod 600 FILE`.
+- Name secrets only by file path. Files others can read are refused: `chmod 600 FILE`.
 - Root keeps the applied config in `/etc/keelbox/keelbox.yaml` (mode 600) with keys inlined and `target.provider: local`.
 - An older keelbox rejects keys it does not know. Remove them before `keelbox rollback` to it.
 
@@ -23,7 +23,7 @@ keelbox init acme.yaml --box acme --provider ssh
 |---|---|---|---|
 | `version` | int | none | Required. Must be `1`. |
 | `box` | string | none | Required. Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters. Names the cloud server, the tmux status label and, unless `host.hostname` is set, the host. On AWS at least 2 characters; on Google Cloud it starts with a letter and has at most 49. |
-| `keep_on_box` | bool | `false` | Import sets this to `true`. Keeps omitted backup paths, exclusions, primer notes and, when Remote Control is enabled, its directory from the applied config. |
+| `keep_on_box` | bool | `false` | Import sets it to `true`. Keeps omitted backup paths, exclusions, primer notes and the enabled Remote Control's directory from the applied config. |
 | `channel` | string | `stable` | Only `stable` exists. |
 | `agents` | list | `[claude-code, codex]` | Each of `claude-code`, `codex`, at most once. `[]` installs no agent CLI. Each is installed by its vendor's installer into the agent's home and updates itself. |
 
@@ -239,7 +239,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 |---|---|---|---|
 | `backup.repository` | string | none | A restic S3 repository on Backblaze B2, Cloudflare R2, AWS S3 or MinIO: `s3:https://HOST[:PORT]/BUCKET[/PREFIX]`, such as `s3:https://s3.eu-central-003.backblazeb2.com/my-bucket/acme` on B2. `s3:http://` is accepted. No credentials in the URL. The first backup creates the bucket if it can. |
 | `backup.credentials_file` | path | none | Required. A mode 600 AWS-style credentials file with a `[default]` profile holding `aws_access_key_id` and `aws_secret_access_key`. Copied root-only to `/etc/keelbox/backup/s3.credentials`. With provider `local` it must be in a directory only root can change. |
-| `backup.password_file` | path | none | Required. The restic repository password, mode 600, copied to `/etc/keelbox/backup/restic.password`. Without it no snapshot can be read: keep a copy off the box. Use different files. The same directory rule holds with provider `local`. |
+| `backup.password_file` | path | none | Required. The restic repository password, mode 600, copied to `/etc/keelbox/backup/restic.password`. Without it no snapshot can be read: keep a copy off the box. Must differ from `credentials_file`. The same directory rule holds with provider `local`. |
 | `backup.schedule` | string | `daily` | A systemd `OnCalendar` expression for `keelbox-backup.timer`, such as `hourly` or `*-*-* 03:00`. A run missed while the box was off happens at the next boot. |
 | `backup.keep.daily` | int | `7` | `restic forget --keep-daily`, per path. `0` leaves the rule out. |
 | `backup.keep.weekly` | int | `4` | `--keep-weekly`. |
@@ -250,7 +250,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 
 ### Secrets already on the box
 
-[`keelbox export`](cli.md#export) sets both backup file fields and each configured channel `*_file` to `on-box`. Apply keeps each non-empty, root-owned mode 600 copy. Reuse requires the same box name and destinations in the applied config. Supply local paths to replace secrets or change destinations. Export omits `access.tailscale.auth_key_file`.
+[`keelbox export`](cli.md#export) sets both backup file fields and each configured channel `*_file` to `on-box`. Apply keeps each non-empty, root-owned mode 600 copy. The box name and destinations must match the applied config. To replace secrets or change destinations, give local paths. Export omits `access.tailscale.auth_key_file`.
 
 With an imported config, backups use the box's applied `backup.keep` until you run `keelbox apply`.
 
