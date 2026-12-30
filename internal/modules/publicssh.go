@@ -306,16 +306,18 @@ func sshdTailnetOnlyStep() engine.Step {
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			if planPublicSSH(ctx, e).closed {
-				if err := requireAdmin(e); err != nil {
-					return err
-				}
 				if client, server, over := parseSSHConnection(e.SSHConnection); over && e.Cfg.PublicSSHMode() == config.PublicSSHClosed {
 					// An earlier proof still holds, but this session would lose
 					// its way back in. The LAN keeps access until a tailnet run.
+					// Not only the admin's: a deferred step would still let the
+					// firewall step remove the LAN rules.
 					addr, err := netip.ParseAddr(server)
 					if (err != nil || !addr.Unmap().IsLoopback()) && !readTailnetFacts(ctx, e).isTailnetAddr(server) {
 						return fmt.Errorf("host.firewall.public_ssh: closed would refuse your own connection from %s. SSH stays as it was. Run keelbox apply %s over Tailscale", client, e.Cfg.Box)
 					}
+				}
+				if err := requireAdmin(e); err != nil {
+					return err
 				}
 				return present(e).Apply(ctx, e)
 			}

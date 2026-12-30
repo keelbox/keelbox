@@ -456,17 +456,19 @@ func TestPublicSSHClosedFromTheLAN(t *testing.T) {
 	before := s.content(sshdTailnetOnly)
 
 	closed := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: closed}}\n"))
-	closed.SSHConnection, closed.Facts.InvokingUser = lan, "admin"
-	_, err := engine.Apply(t.Context(), closed, All())
-	if err == nil || !strings.Contains(err.Error(), "over Tailscale") || strings.Contains(err.Error(), "DenyUsers") {
-		t.Fatalf("expected apply to ask for a run over the tailnet: %v", err)
-	}
-	if s.content(sshdTailnetOnly) != before {
-		t.Error("a refused change was written")
-	}
-	state, _ := readUFW(t.Context(), closed)
-	if !slices.ContainsFunc(managedAllows(state.added), func(r allowRule) bool { return r.label == "ssh-lan" }) {
-		t.Error("the LAN lost SSH in UFW")
+	for _, user := range []string{"admin", "ubuntu"} {
+		closed.SSHConnection, closed.Facts.InvokingUser = lan, user
+		_, err := engine.Apply(t.Context(), closed, All())
+		if err == nil || !strings.Contains(err.Error(), "over Tailscale") || strings.Contains(err.Error(), "DenyUsers") {
+			t.Fatalf("%s: expected apply to ask for a run over the tailnet: %v", user, err)
+		}
+		if s.content(sshdTailnetOnly) != before {
+			t.Errorf("%s: a refused change was written", user)
+		}
+		state, _ := readUFW(t.Context(), closed)
+		if !slices.ContainsFunc(managedAllows(state.added), func(r allowRule) bool { return r.label == "ssh-lan" }) {
+			t.Errorf("%s: the LAN lost SSH in UFW", user)
+		}
 	}
 
 	applyVia(t, closed, overTailnet, "admin")
