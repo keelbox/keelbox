@@ -309,6 +309,14 @@ func sshdTailnetOnlyStep() engine.Step {
 				if err := requireAdmin(e); err != nil {
 					return err
 				}
+				if client, server, over := parseSSHConnection(e.SSHConnection); over && e.Cfg.PublicSSHMode() == config.PublicSSHClosed {
+					// An earlier proof still holds, but this session would lose
+					// its way back in. The LAN keeps access until a tailnet run.
+					addr, err := netip.ParseAddr(server)
+					if (err != nil || !addr.Unmap().IsLoopback()) && !readTailnetFacts(ctx, e).isTailnetAddr(server) {
+						return fmt.Errorf("host.firewall.public_ssh: closed would refuse your own connection from %s. SSH stays as it was. Run keelbox apply %s over Tailscale", client, e.Cfg.Box)
+					}
+				}
 				return present(e).Apply(ctx, e)
 			}
 			if err := e.X.Remove(sshdTailnetOnly); err != nil {

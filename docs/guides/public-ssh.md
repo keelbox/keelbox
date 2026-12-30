@@ -37,7 +37,7 @@ keelbox doctor acme    # public-ssh, public-ssh-firewall and public-ssh-sshd
 | `auto` (default) | An admin apply over Tailscale closes SSH outside the tailnet. | An apply arrives outside the tailnet, the tailnet goes down or the box loses its proven address. |
 | `lan` | Closure follows `auto`, but `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` keep SSH. | Reopening follows `auto` unless a LAN apply keeps its access. |
 | `open` | never | |
-| `closed` | once keelbox has reached the box over the tailnet; doctor fails until then | a valid proof keeps SSH closed even on a run outside the tailnet or while Tailscale is down |
+| `closed` | An admin apply over Tailscale closes SSH outside the tailnet. An apply from elsewhere stops. Doctor fails until SSH is closed. | a valid proof keeps SSH closed even on a run outside the tailnet or while Tailscale is down |
 
 In `lan`, both ends of the connection must be in those private ranges. Link-local addresses and a public client forwarded to a private address do not qualify. If the remaining UFW rules might block this client on this port, apply keeps public SSH open and explains why.
 

@@ -2,6 +2,7 @@ package modules
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -441,5 +442,38 @@ func TestPublicSSHLANCannotRelyOnFuturePermission(t *testing.T) {
 	st, _ := ReadPublicSSHStatus(s)
 	if s.publicSSHClosed(t) || st.Proof != nil || !strings.Contains(st.Reason, "UFW") {
 		t.Errorf("The public rule was needed during apply. Got %+v.", st)
+	}
+}
+
+// The proof from the tailnet still holds, but closing SSH here would
+// refuse the session making the change.
+func TestPublicSSHClosedFromTheLAN(t *testing.T) {
+	const lan = "192.168.1.1 49999 192.168.1.2 22"
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: lan}}\n"))
+	applyVia(t, e, overTailnet, "admin")
+	before := s.content(sshdTailnetOnly)
+
+	closed := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: closed}}\n"))
+	closed.SSHConnection, closed.Facts.InvokingUser = lan, "admin"
+	_, err := engine.Apply(t.Context(), closed, All())
+	if err == nil || !strings.Contains(err.Error(), "over Tailscale") || strings.Contains(err.Error(), "DenyUsers") {
+		t.Fatalf("expected apply to ask for a run over the tailnet: %v", err)
+	}
+	if s.content(sshdTailnetOnly) != before {
+		t.Error("a refused change was written")
+	}
+	state, _ := readUFW(t.Context(), closed)
+	if !slices.ContainsFunc(managedAllows(state.added), func(r allowRule) bool { return r.label == "ssh-lan" }) {
+		t.Error("the LAN lost SSH in UFW")
+	}
+
+	applyVia(t, closed, overTailnet, "admin")
+	if strings.Contains(s.content(sshdTailnetOnly), "192.168.0.0/16") {
+		t.Error("the LAN exception stayed after a tailnet apply")
+	}
+	if again := applyVia(t, closed, overTailnet, "admin"); len(again.Changes) != 0 {
+		t.Errorf("second apply changed %v", again.Changes)
 	}
 }
