@@ -1801,8 +1801,10 @@ test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf`)
 
 func TestExistingPort2222(t *testing.T) {
 	ip, console, up := existingServer(t)
+	// Ubuntu's ssh.socket sets BindIPv6Only=ipv6-only: a bare port would
+	// listen on IPv6 alone.
 	console(`mkdir -p /etc/systemd/system/ssh.socket.d /etc/docker
-printf '[Socket]\nListenStream=\nListenStream=2222\n' >/etc/systemd/system/ssh.socket.d/zz-keelbox-port.conf
+printf '[Socket]\nListenStream=\nListenStream=0.0.0.0:2222\nListenStream=[::]:2222\n' >/etc/systemd/system/ssh.socket.d/zz-keelbox-port.conf
 echo '{"log-driver":"journald"}' >/etc/docker/daemon.json
 systemctl stop ssh.service ssh.socket
 systemctl daemon-reload
@@ -1876,11 +1878,21 @@ ufw --force enable`
 	}
 	must(t, ip, "ubuntu", "sudo -n true")
 	console("ufw default allow outgoing")
-	before = console("ufw status verbose")
+	// UFW calls the routed policy disabled while the kernel forwards nothing.
+	// Docker turns forwarding on, and the policy, still DROP, shows as deny.
+	const forward = "grep ^DEFAULT_FORWARD_POLICY= /etc/default/ufw; iptables -S FORWARD | head -n 1"
+	policy := console(forward)
+	if policy != "DEFAULT_FORWARD_POLICY=\"DROP\"\n-P FORWARD DROP\n" {
+		t.Fatalf("forward policy before: %s", policy)
+	}
+	before = strings.Replace(console("ufw status verbose"), "disabled (routed)", "deny (routed)", 1)
 	if out, code := up(ip); code != 0 {
 		t.Fatalf("up: %d\n%s", code, out)
 	}
 	must(t, ip, "admin", "sudo -n true")
+	if after := console(forward); after != policy {
+		t.Fatalf("forward policy changed:\n%s\n%s", policy, after)
+	}
 	if after := console("ufw status verbose"); after != before {
 		t.Fatalf("rules changed:\n%s\n%s", before, after)
 	}

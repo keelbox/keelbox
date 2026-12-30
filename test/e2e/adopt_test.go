@@ -219,7 +219,7 @@ agents: []
 		{"keeps", "ufw", "UFW is on already: its "},
 		{"keeps", "docker", "the system Docker daemon and its 2 containers stay"},
 		{"keeps", "sam", "tmux runs as sam now: keelbox leaves it running"},
-		{"restarts", "sshd", "keys only"},
+		{"restarts", "sshd", "Keys only, no password or root logins"},
 	}
 	for _, c := range checks {
 		if d, _, ok := r.find(c.group, c.subject); !ok || !strings.Contains(d, c.want) {
