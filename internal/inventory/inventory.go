@@ -33,6 +33,9 @@ type Inventory struct {
 	Accounts  []Account  `json:"accounts,omitempty"`
 	SSHD      SSHD       `json:"sshd"`
 	Running   []Running  `json:"running,omitempty"`
+	// Keep failed NAT reads distinct from an empty rule set.
+	Forwards     []PortForward `json:"forwards,omitempty"`
+	UncheckedNAT []string      `json:"unchecked_nat,omitempty"`
 	// LinkLocal is the sockets connected to a link-local address now.
 	LinkLocal  []LinkLocalPeer `json:"link_local,omitempty"`
 	containers map[string]string
@@ -218,6 +221,14 @@ func Collect(ctx context.Context, x system.Executor, connection ...string) *Inve
 	inv.UFW = ParseUFW(out("ufw", "status", "verbose"))
 	inv.UFW.Added = out("ufw", "show", "added")
 	inv.UFW.Admits = admitted(InboundRules(ctx, x, inv.UFW.Added))
+	for _, cmd := range []string{"iptables", "ip6tables"} {
+		rules, err := system.Output(ctx, x, system.C(cmd, "-t", "nat", "-S"))
+		if err != nil {
+			inv.UncheckedNAT = append(inv.UncheckedNAT, cmd)
+			continue
+		}
+		inv.Forwards = append(inv.Forwards, portForwards(rules)...)
+	}
 	if ps := out("docker", "-H", DockerSocket, "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Ports}}\t{{.Image}}\t{{.ID}}"); ps != "" || system.Succeeds(ctx, x, system.C("docker", "-H", DockerSocket, "version", "--format", "{{.Server.Version}}")) {
 		inv.Docker.Running = true
 		var names []string

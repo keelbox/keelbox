@@ -1298,7 +1298,10 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return failed(c)
 		}
 		return res("29.9.3\n")
-	case "iptables":
+	case "iptables", "ip6tables":
+		if strings.Join(a, " ") == "-t nat -S" {
+			return res("")
+		}
 		if !s.units["keelbox-docker-guard.service"] {
 			return failed(c)
 		}

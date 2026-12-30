@@ -33,9 +33,9 @@ func TestFirewallAllow(t *testing.T) {
 	}
 	guard, _ := s.ReadFile(dockerGuardScript)
 	for _, want := range []string{
-		"$ipt -A KEELBOX-DOCKER -s 10.0.0.0/8 -p tcp -m conntrack --ctorigdstport 32400 -j RETURN",
-		"$ipt -A KEELBOX-DOCKER -s fc00::/7 -p tcp -m conntrack --ctorigdstport 32400 -j RETURN",
-		"$ipt -A KEELBOX-DOCKER -s 192.168.1.0/24 -p udp -m conntrack --ctorigdstport 137 -j RETURN",
+		"-A KEELBOX-DOCKER -s 10.0.0.0/8 -p tcp -m conntrack --ctorigdstport 32400 -j RETURN",
+		"-A KEELBOX-DOCKER -s fc00::/7 -p tcp -m conntrack --ctorigdstport 32400 -j RETURN",
+		"-A KEELBOX-DOCKER -s 192.168.1.0/24 -p udp -m conntrack --ctorigdstport 137 -j RETURN",
 	} {
 		if !strings.Contains(string(guard), want) {
 			t.Errorf("guard lacks %q:\n%s", want, guard)
@@ -74,9 +74,9 @@ func TestFirewallAllow(t *testing.T) {
 	}
 }
 
-func TestNoAllowKeepsTheGuardAsItWas(t *testing.T) {
+func TestDockerGuardWithoutAllow(t *testing.T) {
 	g := dockerGuardScriptText(testConfig(t, ""))
-	if strings.Contains(g, "ctorigdstport") || strings.Contains(g, "host.firewall.allow\n\tif") {
+	if strings.Contains(g, "ctorigdstport") {
 		t.Errorf("guard without allow rules:\n%s", g)
 	}
 }

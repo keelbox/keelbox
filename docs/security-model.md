@@ -128,7 +128,16 @@ With `manual` nothing is installed until you run `keelbox approve` from your com
 
 ### Unintended public ports
 
-A fresh UFW denies inbound traffic except SSH, the tailnet and the ports in `host.firewall.allow`, which it admits only from private ranges or the network the entry names. A cloud box also sits behind the cloud's firewall, which admits only SSH and Tailscale's UDP 41641: a Cloud Firewall on Hetzner and DigitalOcean, the instance firewall on AWS Lightsail, and two rules on the box's network tag on Google Cloud. System Docker's published ports bypass UFW, so a `DOCKER-USER` guard drops forwarded connections except from `tailscale0`, a Docker bridge, or an allowed network to an allowed port. Rootless ports are ordinary sockets behind UFW. Checked by doctor, including the cloud firewall when run from your computer, and the end-to-end test.
+A fresh UFW denies inbound traffic except SSH, the tailnet and the ports in `host.firewall.allow`, which it admits only from private ranges or the network the entry names. A cloud box also sits behind the cloud's firewall, which admits only SSH and Tailscale's UDP 41641: a Cloud Firewall on Hetzner and DigitalOcean, the instance firewall on AWS Lightsail, and two rules on the box's network tag on Google Cloud. Rootless ports are ordinary sockets behind UFW. Doctor checks UFW and, from your computer, the cloud firewall.
+
+System Docker can publish ports before UFW filters local traffic. In each address family where Docker installs `DOCKER-USER`, keelbox puts `KEELBOX-DOCKER` first. It returns established and related traffic, arrivals on `tailscale0`, `docker0` or an interface starting with `br-`, and sources and original destination ports in `host.firewall.allow`. It drops other new forwards in two cases.
+
+- The outgoing interface starts with `docker` or `br-`, or Docker named it as a bridge when the guard started. The prefixes also match unrelated interfaces with those names.
+- The destination was translated (DNAT). This covers ports published through DNAT on later networks and your own port forwards to other machines.
+
+Other traffic continues through the machine's forwarding rules. If Docker cannot list its bridges, the prefixes and DNAT still apply. Direct routing to container addresses bypasses DNAT. For a custom bridge outside those prefixes, use up to 15 ASCII letters, digits, dots, underscores or hyphens. Run `sudo systemctl restart keelbox-docker-guard` after creating it or restoring Docker access, before enabling direct routing.
+
+Doctor checks the IPv4 jump. The routing end-to-end test checks forwarding and published ports from outside after setup and reboot.
 
 keelbox checks ordered inbound UFW rules for the client's address family, including interface prefixes. Forwarding rules cannot admit logins. SSH limits and source or interface restrictions stay. Rules without ports count except on loopback, local virtual interfaces and their subnets. `ip -o addr show` includes the owner's `tailscale0`. Restricted outbound defaults or persistent firewall packages stop setup. Disabling UFW management skips installation. Ranges and [service presets](reference/services.md) exclude SSH.
 
@@ -226,7 +235,7 @@ You choose which local files to trust. A release checks the command, platform an
 
 ### Silent downgrades
 
-`keelbox apply` and `keelbox self-update` refuse an older release unless you pass `--allow-downgrade`. Removing an existing `docker.io` needs `--adopt`. A new `up` config inherits the same box's `host.firewall.allow` entries from root's applied config. Review compares the live managed rules with the proposed permissions and asks before removing access. On a machine in use, the first apply stops before any change if it would cut off a listening service, a Docker-published port or a password SSH login, or leave software stopped; `keelbox plan --impact` lists these, and the config or `--adopt` resolves them. Checked by the end-to-end test and unit tests.
+`keelbox apply` and `keelbox self-update` refuse an older release unless you pass `--allow-downgrade`. Removing an existing `docker.io` needs `--adopt`. A new `up` config inherits the same box's `host.firewall.allow` entries from root's applied config. Review compares the live managed rules with the proposed permissions and asks before removing access. On a machine in use, the first apply stops before any change if it would cut off a listening service, a Docker-published port, a DNAT forward or a password SSH login, or leave software stopped; `keelbox plan --impact` lists these, and the config or `--adopt` resolves them. Checked by the end-to-end test and unit tests.
 
 ## Compromised download hosts
 

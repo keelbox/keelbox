@@ -135,7 +135,7 @@ host:
       - {name: games, port: 27015-27030, proto: udp}
 ```
 
-Each source and port gets a Docker guard exception and a UFW rule marked `keelbox allow NAME`. Matching owner rules stay. Removing entries removes managed rules. Requires `host.firewall.enabled: true`.
+Each source and port gets a UFW rule marked `keelbox allow NAME` and a [Docker guard exception](../security-model.md#unintended-public-ports). This also admits your own DNAT forwards on the original port. Matching owner rules stay. Removing entries removes managed rules. Requires `host.firewall.enabled: true`.
 
 ### link_local_accounts
 

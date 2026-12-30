@@ -1783,6 +1783,13 @@ users:
   admin: {ssh_authorized_keys: ["`+ensureKey(t)+`"]}
 CONFIG
 if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
+# On 24.04 either unit can outlive the removed SSH server.
+if systemctl is-active -q ssh.service ssh.socket; then
+  grep -F 'sudo systemctl stop ssh.service ssh.socket' /root/result
+  grep -F 'at the machine itself' /root/result
+  systemctl stop ssh.service ssh.socket
+  if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
+fi
 grep -F 'Include /etc/ssh/sshd_config.d/*.conf' /root/result
 test ! -e /usr/sbin/sshd
 test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf`)
@@ -1873,6 +1880,70 @@ ufw --force enable`
 	if after := console("ufw status verbose"); after != before {
 		t.Fatalf("rules changed:\n%s\n%s", before, after)
 	}
+}
+
+// Two namespaces on separate links make the VM a router. The same HTTP
+// server answers both a routed request and the owner's port forward.
+func TestExistingRouter(t *testing.T) {
+	ip, console, up := existingServer(t)
+	console(`echo net.ipv4.ip_forward=1 >/etc/sysctl.d/99-router.conf
+sysctl -p /etc/sysctl.d/99-router.conf
+ufw default allow routed
+ufw allow 22/tcp
+ufw --force enable`)
+	installSystemDocker(t, ip)
+	const links = `for n in 1 2; do
+  ip netns add peer$n
+  ip link add link$n type veth peer name eth0 netns peer$n
+  ip addr add 10.77.$n.1/24 dev link$n
+  ip link set link$n up
+  ip -n peer$n addr add 10.77.$n.2/24 dev eth0
+  ip -n peer$n link set eth0 up
+  ip -n peer$n route add default via 10.77.$n.1
+done
+mkdir -p /run/kb-peer
+systemd-run --unit=kb-peer ip netns exec peer2 python3 -m http.server 8080 --bind 10.77.2.2 --directory /run/kb-peer
+iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080`
+	console(links)
+	console(`docker network create -o com.docker.network.bridge.name=kb-before before
+docker run -d --restart unless-stopped -p 18081:80 nginx:alpine
+docker run -d --restart unless-stopped --network before -p 18082:80 nginx:alpine`)
+	check := func(when string, guarded bool) {
+		t.Helper()
+		console(`test "$(sysctl -n net.ipv4.ip_forward)" = 1
+iptables -S FORWARD | grep -x -- '-P FORWARD ACCEPT'
+ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.2.2:8080/ >/dev/null`)
+		const forward = "ip netns exec peer1 curl -fsS --max-time 3 http://10.77.1.1:18080/ >/dev/null"
+		ports := []int{18081, 18082}
+		if guarded {
+			console("if " + forward + "; then exit 1; fi")
+			console("iptables -C KEELBOX-DOCKER -o kb-before -m conntrack --ctstate NEW -j DROP")
+			ports = append(ports, 18083)
+		} else {
+			console(forward)
+		}
+		for _, port := range ports {
+			// A stopped or unready container would also look closed from outside.
+			console(fmt.Sprintf("curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://127.0.0.1:%d/ >/dev/null", port))
+			if reachable(ip, port) == guarded {
+				t.Errorf("%s: external access to %d, want reachable=%v", when, port, !guarded)
+			}
+		}
+	}
+	check("before apply", false)
+	if out, code := up(ip, "--lan-ports", "none"); code != 2 || !strings.Contains(out, "18080/tcp") || !strings.Contains(out, "10.77.2.2:8080") || !strings.Contains(out, "--adopt") {
+		t.Fatalf("Review of the owner's forward: %d\n%s", code, out)
+	}
+	if out, code := up(ip, "--lan-ports", "none", "--adopt"); code != 0 {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	console(`docker network create -o com.docker.network.bridge.name=kb-after after
+docker run -d --restart unless-stopped --network after -p 18083:80 nginx:alpine`)
+	check("after apply", true)
+	reboot(t, ip)
+	console(links)
+	check("after reboot", true)
+	console("iptables -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
 }
 
 func TestExistingDockerReplacement(t *testing.T) {

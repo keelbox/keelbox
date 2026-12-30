@@ -135,9 +135,8 @@ func subIDStep(path, user string) engine.Step {
 // Published ports of the system (rootful) daemon are DNATed in the kernel
 // before UFW's input rules see them, so a container started by root with
 // -p 5432:5432 would be reachable from the internet. The guard is a chain of
-// keelbox's own, jumped to first from Docker's DOCKER-USER chain, that drops
-// new forwarded connections unless they arrive on the tailnet or a Docker
-// bridge. Rules the user adds to DOCKER-USER are left alone.
+// keelbox's own, jumped to first from Docker's DOCKER-USER chain. Leave
+// other routing and the owner's rules in DOCKER-USER alone (ADR 0150).
 const (
 	dockerGuardScript = "/usr/local/lib/keelbox/docker-user-guard.sh"
 	dockerGuardUnit   = "/etc/systemd/system/keelbox-docker-guard.service"
@@ -150,38 +149,50 @@ const (
 // rule sees the connection after Docker's NAT.
 func dockerGuardScriptText(c *config.Config) string {
 	v4, v6 := dockerGuardAllow(c.AllowRules())
-	allow := ""
-	if len(v4)+len(v6) > 0 {
-		allow = "\t# host.firewall.allow\n\tif [ \"$ipt\" = iptables ]; then\n"
-		for _, l := range v4 {
-			allow += "\t\t" + l + "\n"
-		}
-		if len(v4) == 0 {
-			allow += "\t\t:\n"
-		}
-		allow += "\telse\n"
-		for _, l := range v6 {
-			allow += "\t\t" + l + "\n"
-		}
-		if len(v6) == 0 {
-			allow += "\t\t:\n"
-		}
-		allow += "\tfi\n"
-	}
 	return `#!/bin/sh
-# Managed by keelbox. Drops new connections forwarded to system Docker
-# containers unless they arrive on the tailnet or a Docker bridge, or are
-# to a port host.firewall.allow keeps open.
-set -eu
+# Managed by keelbox. Guard system Docker bridges and forwarded DNAT.
+set -efu
+export LC_ALL=C
+
+# Ask the system daemon once for both families. Even if discovery fails,
+# keep the standard bridge patterns and the DNAT rule for published ports.
+names=
+ids=$(docker -H unix:///var/run/docker.sock network ls -q --no-trunc --filter driver=bridge) || ids=
+if [ -n "$ids" ]; then
+	# Split Docker's IDs, never its interface names. Globbing is off.
+	names=$(docker -H unix:///var/run/docker.sock network inspect --format '{{with .Options}}{{index . "com.docker.network.bridge.name"}}{{end}}' $ids) || :
+fi
+
 for ipt in iptables ip6tables; do
 	$ipt -n -L DOCKER-USER >/dev/null 2>&1 || continue
-	$ipt -N KEELBOX-DOCKER 2>/dev/null || $ipt -F KEELBOX-DOCKER
-	$ipt -A KEELBOX-DOCKER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
-	$ipt -A KEELBOX-DOCKER -i tailscale0 -j RETURN
-	$ipt -A KEELBOX-DOCKER -i docker0 -j RETURN
-	$ipt -A KEELBOX-DOCKER -i br-+ -j RETURN
-` + allow + `	$ipt -A KEELBOX-DOCKER -m conntrack --ctstate NEW -j DROP
-	$ipt -C DOCKER-USER -j KEELBOX-DOCKER 2>/dev/null || $ipt -I DOCKER-USER 1 -j KEELBOX-DOCKER
+	jump=
+	$ipt -C DOCKER-USER -j KEELBOX-DOCKER 2>/dev/null || jump='-I DOCKER-USER 1 -j KEELBOX-DOCKER'
+	# Only the declared chain is replaced, in one commit with its jump.
+	{
+		printf '%s\n' '*filter' ':KEELBOX-DOCKER - [0:0]' \
+			'-A KEELBOX-DOCKER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN' \
+			'-A KEELBOX-DOCKER -i tailscale0 -j RETURN' \
+			'-A KEELBOX-DOCKER -i docker0 -j RETURN' \
+			'-A KEELBOX-DOCKER -i br-+ -j RETURN'
+		if [ "$ipt" = iptables ]; then
+			printf '%s\n' '` + strings.Join(v4, "\n") + `'
+		else
+			printf '%s\n' '` + strings.Join(v6, "\n") + `'
+		fi
+		printf '%s\n' '-A KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP' \
+			'-A KEELBOX-DOCKER -o br-+ -m conntrack --ctstate NEW -j DROP'
+		while IFS= read -r bridge; do
+			case "$bridge" in
+				''|*[!A-Za-z0-9_.-]*|docker*|br-*) continue ;;
+			esac
+			[ "${#bridge}" -le 15 ] || continue
+			printf '%s\n' "-A KEELBOX-DOCKER -o $bridge -m conntrack --ctstate NEW -j DROP"
+		done <<NAMES
+$names
+NAMES
+		printf '%s\n' '-A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP'
+		printf '%s\n' "$jump" COMMIT
+	} | "${ipt}-restore" --noflush
 done
 `
 }
@@ -238,7 +249,7 @@ func verifyDocker(ctx context.Context, e *engine.Env) []engine.Finding {
 	if err != nil || !strings.Contains(guard, "KEELBOX-DOCKER") {
 		out = append(out, fail("runtime", "docker-inbound-guard", "DOCKER-USER does not jump to KEELBOX-DOCKER, so published ports may be public. Restore the guard with "+adminCommand(e, "sudo systemctl restart "+dockerGuardName)))
 	} else {
-		out = append(out, ok("runtime", "docker-inbound-guard", "system containers' published ports reachable only on the tailnet"))
+		out = append(out, ok("runtime", "docker-inbound-guard", "DOCKER-USER jumps to KEELBOX-DOCKER"))
 	}
 	for _, plugin := range []string{"compose", "buildx"} {
 		if pv, err := system.Output(ctx, e.X, agentDocker(e, plugin, "version")); err != nil {

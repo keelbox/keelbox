@@ -54,3 +54,34 @@ func TestSSHSettingsInterruptedInstall(t *testing.T) {
 		t.Errorf("A live listener with unreadable settings must stop setup. Got %v.", err)
 	}
 }
+
+func TestSSHSettingsRemovedServer(t *testing.T) {
+	const fix = "sudo systemctl stop ssh.service ssh.socket"
+	for _, unit := range []string{"ssh.socket", "ssh.service"} {
+		for _, connection := range []string{"", "203.0.113.5 50000 192.0.2.1 22"} {
+			x := NewFake()
+			x.Fail("sshd -T")
+			x.OK("systemctl show -p ActiveState", "ActiveState=inactive\n")
+			x.OK("systemctl show -p ActiveState "+unit, "ActiveState=active\n")
+			_, _, err := SSHSettings(t.Context(), x, connection)
+			if err == nil || strings.Contains(err.Error(), fix) != (connection == "") {
+				t.Errorf("%s active, connection %q: %v", unit, connection, err)
+			} else if connection == "" && (!strings.Contains(err.Error(), "at the machine itself") || !strings.Contains(err.Error(), "ends SSH access until setup finishes")) {
+				t.Errorf("Missing warning: %v", err)
+			}
+			// A server which is there but has a broken config needs another fix.
+			x.AddFile("/usr/sbin/sshd", "", 0755)
+			if _, _, err := SSHSettings(t.Context(), x, connection); err == nil || !strings.Contains(err.Error(), "sudo sshd -T") || strings.Contains(err.Error(), fix) {
+				t.Errorf("Installed server: %v", err)
+			}
+		}
+	}
+	// The removed socket unit may no longer answer at all.
+	x := NewFake()
+	x.Fail("sshd -T")
+	x.Fail("systemctl show -p ActiveState ssh.socket")
+	x.OK("systemctl show -p ActiveState ssh.service", "ActiveState=active\n")
+	if _, _, err := SSHSettings(t.Context(), x, ""); err == nil || !strings.Contains(err.Error(), fix) {
+		t.Errorf("Only ssh.service remains: %v", err)
+	}
+}

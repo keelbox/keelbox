@@ -108,8 +108,8 @@ func reachable(ip string, port int) bool {
 	return true
 }
 
-// homeServerSetup is the machine in use, set up as its owner would.
-func homeServerSetup(t *testing.T, ip string) {
+func installSystemDocker(t *testing.T, ip string) {
+	t.Helper()
 	m, err := manifest.ForChannel("stable")
 	if err != nil {
 		t.Fatal(err)
@@ -124,11 +124,16 @@ printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\n
 sudo apt-get update -qq
 v=$(apt-cache madison docker-ce | awk '{print $3}' | grep '^5:` + m.Docker.Series + `\.' | head -1)
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce=$v docker-ce-cli=$v containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null
-sudo docker run -d -q --name web --restart unless-stopped -p 8080:80 nginx:alpine >/dev/null
-sudo docker run -d -q --name scratch nginx:alpine >/dev/null
 echo docker-ready`
 	must(t, ip, "ubuntu", docker, "docker-ready")
+}
+
+// homeServerSetup is the machine in use, set up as its owner would.
+func homeServerSetup(t *testing.T, ip string) {
+	installSystemDocker(t, ip)
 	must(t, ip, "ubuntu", `set -e
+sudo docker run -d -q --name web --restart unless-stopped -p 8080:80 nginx:alpine >/dev/null
+sudo docker run -d -q --name scratch nginx:alpine >/dev/null
 sudo useradd -m -s /bin/bash -G sudo sam
 echo "sam:$(head -c 12 /dev/urandom | base64)" | sudo chpasswd
 echo 'PasswordAuthentication yes' | sudo tee /etc/ssh/sshd_config.d/50-cloud-init.conf >/dev/null

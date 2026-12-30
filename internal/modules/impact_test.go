@@ -461,3 +461,45 @@ func TestImpactManagedAllowRemoval(t *testing.T) {
 		t.Errorf("A new label does not cut off access. Got %v.", got)
 	}
 }
+
+func TestImpactPortForwards(t *testing.T) {
+	s := newSim(t)
+	s.OK("iptables -t nat -S", `
+-A DOCKER -p tcp --dport 8181 -j DNAT --to-destination 172.17.0.2:80
+-A DOCKER-INGRESS -p tcp --dport 8182 -j DNAT --to-destination 172.17.0.3:80
+-A OUTPUT -p tcp --dport 8183 -j DNAT --to-destination 10.1.0.2:80
+-A PREROUTING -i tailscale0 -p tcp --dport 8184 -j DNAT --to-destination 10.1.0.2:80
+-A PREROUTING ! -i docker0 -p tcp -m tcp --dport 8443 -m comment --comment "old --dport 123" -j DNAT --to-destination 10.1.0.3:443
+-A MY-VM -p udp -m multiport --dports 53,5353 -j DNAT --to-destination 10.1.0.4
+-A POSTROUTING -j MASQUERADE`)
+	s.OK("ip6tables -t nat -S", "-A PREROUTING -p tcp --dport 2222 -j DNAT --to-destination [fd00::2]:22")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Group == engine.ImpactCuts && it.Module == "runtime" {
+			cuts = append(cuts, it.Subject+" "+it.Detail)
+		}
+	}
+	if len(cuts) != 3 {
+		t.Fatalf("Want only the owner's three forwards, got %v", cuts)
+	}
+	for _, want := range []string{"8443/tcp", "10.1.0.3:443", "53,5353/udp", "10.1.0.4", "2222/tcp", "[fd00::2]:22"} {
+		if !strings.Contains(strings.Join(cuts, "\n"), want) {
+			t.Errorf("Missing %s in %v", want, cuts)
+		}
+	}
+	s.Fail("ip6tables -t nat -S")
+	var report string
+	for _, it := range impactOf(t, s, "") {
+		if it.Group == engine.ImpactCuts {
+			report += it.Subject + " " + it.Detail + "\n"
+		}
+	}
+	if !strings.Contains(report, "could not check") || !strings.Contains(report, "ip6tables") || !strings.Contains(report, "10.1.0.3:443") {
+		t.Errorf("One unreadable family: %s", report)
+	}
+	for _, it := range impactOf(t, s, "runtime: {docker: false}\n") {
+		if it.Module == "runtime" && it.Group == engine.ImpactCuts {
+			t.Errorf("No guard: %+v", it)
+		}
+	}
+}

@@ -5,8 +5,6 @@ keelbox up                    # lists what it would change on the machine, then 
 keelbox plan acme --impact    # the same list for a config you wrote; changes nothing
 ```
 
-Review covers the firewall, SSH keys and Docker restarts.
-
 ## This machine
 
 ```sh
@@ -15,7 +13,9 @@ curl -fsSL https://get.keelbox.dev | sh -s -- up
 
 Choose option 2, "This machine". For containers see [an LXC container](troubleshooting.md#an-lxc-container). Without `--ssh-key`, Review identifies the login and keys copied from `~/.ssh/authorized_keys` to both accounts. Each key grants passwordless sudo as the admin.
 
-If SSH is idle, setup requires keys before installing or configuring OpenSSH Server. A retained `/etc/ssh/sshd_config` must start with `Include /etc/ssh/sshd_config.d/*.conf`. An existing listener, including `ssh.socket`, can still accept passwords on newly admitted ports. To finish, [connect from another computer](adopting-a-box.md) as `admin` and run `keelbox apply acme`.
+If setup reports an active SSH unit after server removal, run `sudo systemctl stop ssh.service ssh.socket` at the console. SSH access ends until setup finishes.
+
+If SSH is idle, setup requires keys before OpenSSH Server starts. A retained `/etc/ssh/sshd_config` must start with `Include /etc/ssh/sshd_config.d/*.conf`. An existing listener, including `ssh.socket`, can still accept passwords on newly admitted ports. To finish, [connect from another computer](adopting-a-box.md) as `admin` and run `keelbox apply acme`.
 
 ## Existing accounts
 
@@ -48,17 +48,19 @@ If `iptables-persistent` or `netfilter-persistent` is installed, set `host.firew
 
 ## What the Review step lists
 
-Review names the SSH ports. Type `plan` at `Go ahead?` for every step.
+Type `plan` at `Go ahead?` for every step.
 
 | Group | What it lists |
 |---|---|
-| Cuts off | Services and published container ports blocked from the LAN; accounts that log in over SSH with a password; the image's default account; processes connected to a link-local address; a resolver only root would reach |
+| Cuts off | LAN services, published container ports, DNAT forwards, password SSH logins, the image's default account, link-local connections and DNS only root would reach |
 | Replaces | Ubuntu's `docker.io`; an agent CLI the agent account already has |
 | Restarts | the system Docker daemon, and the containers that stay stopped, at the apply and at each unattended Docker update (listed, not marked `*`); tailscaled at each Tailscale update |
 | Changes | root's SSH login, the agent's limits, doctor's scheduled check, the network limits, nightly reboots |
 | Keeps | your UFW rules, the ports you kept, the system Docker containers, your accounts |
 
 Only root can reach the machine's SSH ports and link-local addresses, including cloud metadata. `host.firewall.link_local_accounts` keeps an account's link-local access.
+
+The [Docker guard](../security-model.md#unintended-public-ports) leaves ordinary routing alone but blocks port forwards outside its exceptions. **Cuts off** lists possible DNAT forwards from `iptables` and `ip6tables` by port and destination, or says which check failed.
 
 **Cuts off** lists networks losing SSH or a managed port and how to keep access. Unattended `up` needs `--adopt` even on a configured box.
 

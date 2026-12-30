@@ -251,6 +251,17 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 	}
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
+	for _, f := range inv.Forwards {
+		// A LAN listener on the same port gets its own question. Accepting
+		// that listener must never silently accept losing this forward.
+		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
+			Detail: fmt.Sprintf("the Docker guard blocks new connections on %s/%s forwarded to %s unless an exception applies", f.Port, f.Proto, f.Destination),
+			Hint:   "runtime.docker: false skips Docker setup"})
+	}
+	for _, cmd := range inv.UncheckedNAT {
+		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT",
+			Detail: "could not check port forwards the Docker guard may block. Check sudo " + cmd + " -t nat -S"})
+	}
 	var back, stay []string
 	for _, ct := range inv.Docker.Containers {
 		if !ct.Running {

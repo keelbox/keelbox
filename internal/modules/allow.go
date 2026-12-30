@@ -261,7 +261,7 @@ func dockerGuardAllow(rules []config.Allow) (v4, v6 []string) {
 	seen := map[string]bool{}
 	for _, a := range rules {
 		for _, src := range a.Sources() {
-			line := fmt.Sprintf("$ipt -A KEELBOX-DOCKER -s %s -p %s -m conntrack --ctorigdstport %s -j RETURN", src, a.Protocol(), a.Port.Colon())
+			line := fmt.Sprintf("-A KEELBOX-DOCKER -s %s -p %s -m conntrack --ctorigdstport %s -j RETURN", src, a.Protocol(), a.Port.Colon())
 			if seen[line] {
 				continue
 			}
