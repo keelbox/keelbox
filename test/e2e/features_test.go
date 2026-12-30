@@ -1656,10 +1656,27 @@ jq -e '.time and .ok > 0 and all(.findings[]?; .check != "permissions/agent-sudo
 		if exit(err) != wantExit || !strings.Contains(out, row) || !strings.Contains(out, message) || !strings.Contains(out, fix+file) {
 			t.Errorf("doctor with %s: %v\n%s", file, err, out)
 		}
-		if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: "+message) || !strings.Contains(out, fix+file) || strings.Contains(out, "The box matches the config") {
+		// Outside full mode, apply stops while the agent has any sudo rule
+		// (ADR 0143). An sshd override only earns a warning.
+		stops := file == sudoFile
+		if stops {
+			out, err := kb(t, "apply", cfg)
+			if exit(err) != 1 || !strings.Contains(out, "apply stops: "+message) || !strings.Contains(out, fix+file) {
+				t.Errorf("apply with %s should stop and name the fix: %v\n%s", file, err, out)
+			}
+			// The logbook's word on that apply: it failed and changed nothing.
+			if out, err := kb(t, "doctor", cfg); exit(err) != 1 || !regexp.MustCompile(`(?m)^  FAIL  last-apply +failed, 0 change\(s\)`).MatchString(out) {
+				t.Errorf("doctor after the stopped apply with %s: %v\n%s", file, err, out)
+			}
+		} else if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: "+message) || !strings.Contains(out, fix+file) || strings.Contains(out, "The box matches the config") {
 			t.Errorf("apply with %s: %v\n%s", file, err, out)
 		}
 		must(t, host, "admin", "sudo rm -- "+file)
+		if stops {
+			if out, err := kb(t, "apply", cfg); err != nil {
+				t.Errorf("apply after removing %s: %v\n%s", file, err, out)
+			}
+		}
 		if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) || strings.Contains(out, row) {
 			t.Fatalf("doctor after removing %s: %v\n%s", file, err, out)
 		}

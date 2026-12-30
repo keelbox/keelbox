@@ -172,8 +172,9 @@ func upNewKey(t *testing.T) {
 		{`Use Tailscale to reach the box\?.*\[Y/n\]`, "\r"},
 		{`Keep SSH open to your LAN as well\?.*\[Y/n\]`, "\r"},
 		{`Go ahead\?.*\[Y/n\]`, "\r"},
-		{`Tailscale sign-in` + menu, "2\r"},
-		{`GitHub sign-in` + menu, "2\r"},
+		// By the choice's key: its number differs between the two menus.
+		{`Tailscale sign-in` + menu, "skip\r"},
+		{`GitHub sign-in` + menu, "skip\r"},
 	}
 	// Asked only when they apply: a port something listens on, and the
 	// identity git has on the machine the test runs on (not the agent's).
@@ -190,8 +191,9 @@ func upNewKey(t *testing.T) {
 	for _, want := range []string{
 		"does not take your key ~/.ssh/id_ed25519.pub for ubuntu yet",
 		"✓ " + box + ", Ubuntu",
-		"SSH from anywhere else closes, your LAN included",
-		"SSH stays open to your LAN",
+		"After an admin login over Tailscale, sshd can still accept LAN logins. A yes sets host.firewall.public_ssh: lan. Your UFW restrictions still apply.",
+		// The box around the review breaks this row after its first sentence.
+		"access After an admin apply over Tailscale, sshd refuses internet logins.",
 		"Left to do",
 		"keelbox login " + box + " tailscale",
 		"keelbox login " + box + " gh",
