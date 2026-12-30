@@ -48,7 +48,7 @@ Only Docker hooks `DOCKER-USER` into FORWARD, so a new chain without Docker is i
 
 Doctor reports that failure even after repair. It checks the FORWARD jump, the first rule in the user chain and the bridge and DNAT drops for each family Docker manages. Report disabled families and the native nftables backend from `daemon.json`. Warn on unavailable IPv6 filtering unless the kernel disables IPv6 or `ip6tables` is false. Check live bridge names when Docker is running. A missing bridge drop makes the service step pending so apply restarts the guard alone.
 
-With `runtime.docker: false`, keep updating the guard if its unit is enabled or its script exists. Otherwise the 0.7.0 blanket drop would persist. Leave a stopped Docker alone. Doctor checks an enabled guard and offers cleanup if the Docker unit is gone. Disable both units, run the updated script's `remove` command and delete the script so apply leaves the guard off.
+With `runtime.docker: false`, keep updating the guard while its unit is enabled. Otherwise the 0.7.0 blanket drop would persist. A unit the owner disabled stays off. Leave a stopped Docker alone. Doctor checks an enabled guard and offers cleanup if the Docker unit is gone. Disable both units, run the updated script's `remove` command and delete the script.
 
 Ubuntu's `ufw-init-functions` with `MANAGE_BUILTINS=no` and `IPV6=yes` keeps other chains across reload, disable and enable. Docker's userland proxy uses INPUT. A published port on `docker0` answered over IPv6 with UFW disabled and briefly during reload. `MANAGE_BUILTINS=yes` flushes built-in chains. `IPV6=no` can replace the IPv6 filter table. Restarting Docker restores its iptables hooks after a flush and stops containers without a restart policy.
 

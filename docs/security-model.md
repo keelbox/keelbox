@@ -151,7 +151,7 @@ Before Docker starts, the guard uses the last successful bridge list. It refresh
 
 Doctor checks for early failure, the jumps and the drops, reading each chain separately. Native rules in unrelated chains can prevent a whole-table listing. Lock timeouts and incompatible chains fail the check. If the guard skips unavailable IPv6 filtering, doctor warns unless the host disables IPv6 or Docker disables `ip6tables`. Doctor reports `iptables` or `ip6tables` set to false in `/etc/docker/daemon.json`. With Docker's [native nftables backend](https://docs.docker.com/engine/network/firewall-nftables/), supply your own forwarding rules.
 
-With `runtime.docker: false`, apply still updates the guard if its unit is enabled or its script exists. Doctor checks an enabled guard. If you remove Docker, follow doctor's command to disable both guard units, clear the rules and delete the script.
+With `runtime.docker: false`, apply still updates the guard while its unit is enabled, and doctor checks it. A unit you disabled stays off. If you remove Docker, follow doctor's command to disable both guard units, clear the rules and delete the script.
 
 With Ubuntu's defaults, UFW reload, disable and enable keep the guard. In `/etc/default/ufw`, `MANAGE_BUILTINS=yes` can flush both families and `IPV6=no` can replace IPv6 rules. After a flush, run `sudo systemctl restart docker` to rebuild the chains. Containers without a restart policy stay stopped.
 

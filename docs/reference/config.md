@@ -190,7 +190,7 @@ Keys in keelbox's managed block of `authorized_keys` are replaced on each apply.
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx from Docker's apt repository. Root uses the system daemon, the agent a rootless daemon. With `false`, apply updates an existing [guard](../security-model.md#unintended-public-ports) and doctor checks it when enabled. Both check system socket access outside `full`. |
+| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx from Docker's apt repository. Root uses the system daemon, the agent a rootless daemon. With `false`, apply updates an enabled [guard](../security-model.md#unintended-public-ports) and doctor checks it. Both check system socket access outside `full`. |
 | `runtime.node` | bool | `true` | mise in `/usr/local/bin`, with the release's Node and pnpm for the agent. |
 | `runtime.gh` | bool | `true` | GitHub CLI from GitHub's apt repository. |
 

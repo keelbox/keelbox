@@ -497,9 +497,10 @@ func TestDockerGuardUpgradeAfterOptOut(t *testing.T) {
 		if s.pkgs["docker-ce"] != "" || s.has(dockerDaemon) || s.Ran("systemctl restart docker.service") {
 			t.Error("opt-out changed Docker")
 		}
-		if have == "neither" {
-			if s.has(dockerGuardScript) || s.has(dockerGuardUnit) || s.has(unitDir+dockerGuardEarly) {
-				t.Error("installed a new guard after opt-out")
+		if have == "neither" || have == "script" {
+			if s.has(dockerGuardUnit) || s.has(unitDir+dockerGuardEarly) || s.units["enabled:"+dockerGuardName] || s.units["enabled:"+dockerGuardEarly] ||
+				s.Ran("systemctl restart "+dockerGuardName) || s.has(dockerGuardScript) != (have == "script") {
+				t.Errorf("%s: brought back a guard the owner had switched off", have)
 			}
 			continue
 		}

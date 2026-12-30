@@ -75,9 +75,9 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 		steps = append(steps, absentStep("docker-series-pin", dockerPin))
 		// An old guard still filters routed traffic after Docker setup is
 		// switched off. Keep it current without installing or starting Docker.
-		script, _ := e.X.Stat(dockerGuardScript)
+		// An owner who disabled the unit wants it off, so leave that alone.
 		ctx := context.Background()
-		if script.Exists || dockerGuardEnabled(ctx, e.X) {
+		if dockerGuardEnabled(ctx, e.X) {
 			steps = append(steps, dockerGuardSteps(e.Cfg)...)
 			if dockerRunning(ctx, e.X) {
 				steps = append(steps, dockerGuardServiceStep())
