@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1784,10 +1785,13 @@ users:
 CONFIG
 if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
 # On 24.04 either unit can outlive the removed SSH server.
-if systemctl is-active -q ssh.service ssh.socket; then
-  grep -F 'sudo systemctl stop ssh.service ssh.socket' /root/result
-  grep -F 'at the machine itself' /root/result
-  systemctl stop ssh.service ssh.socket
+set --
+for unit in ssh.service ssh.socket; do
+  if systemctl is-active -q "$unit"; then set -- "$@" "$unit"; fi
+done
+if [ "$#" -gt 0 ]; then
+  grep -F "sudo systemctl stop $* at the machine itself" /root/result
+  systemctl stop "$@"
   if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
 fi
 grep -F 'Include /etc/ssh/sshd_config.d/*.conf' /root/result
@@ -1882,8 +1886,8 @@ ufw --force enable`
 	}
 }
 
-// Two namespaces on separate links make the VM a router. The same HTTP
-// server answers both a routed request and the owner's port forward.
+// Peer 1 reaches peer 2 over an ordinary link and peer 3 over a bridge
+// named like LXD's. Only the DNAT to the unknown link should stop working.
 func TestExistingRouter(t *testing.T) {
 	ip, console, up := existingServer(t)
 	console(`echo net.ipv4.ip_forward=1 >/etc/sysctl.d/99-router.conf
@@ -1892,32 +1896,50 @@ ufw default allow routed
 ufw allow 22/tcp
 ufw --force enable`)
 	installSystemDocker(t, ip)
-	const links = `for n in 1 2; do
+	const links = `for n in 1 2 3; do
   ip netns add peer$n
   ip link add link$n type veth peer name eth0 netns peer$n
-  ip addr add 10.77.$n.1/24 dev link$n
+  dev=link$n
+  if [ "$n" = 3 ]; then
+    dev=lxdbr0
+    ip link add "$dev" type bridge
+    ip link set link3 master "$dev"
+    ip link set "$dev" up
+  fi
+  ip addr add 10.77.$n.1/24 dev "$dev"
   ip link set link$n up
   ip -n peer$n addr add 10.77.$n.2/24 dev eth0
   ip -n peer$n link set eth0 up
   ip -n peer$n route add default via 10.77.$n.1
 done
 mkdir -p /run/kb-peer
-systemd-run --unit=kb-peer ip netns exec peer2 python3 -m http.server 8080 --bind 10.77.2.2 --directory /run/kb-peer
-iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080`
+for n in 2 3; do
+  systemd-run --unit=kb-peer$n ip netns exec peer$n python3 -m http.server 8080 --bind 10.77.$n.2 --directory /run/kb-peer
+done
+iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080
+iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18084 -j DNAT --to-destination 10.77.3.2:8080`
 	console(links)
-	console(`docker network create -o com.docker.network.bridge.name=kb-before before
+	console(`docker network create -o com.docker.network.bridge.name=lxdbr7 before
 docker run -d --restart unless-stopped -p 18081:80 nginx:alpine
 docker run -d --restart unless-stopped --network before -p 18082:80 nginx:alpine`)
 	check := func(when string, guarded bool) {
 		t.Helper()
 		console(`test "$(sysctl -n net.ipv4.ip_forward)" = 1
 iptables -S FORWARD | grep -x -- '-P FORWARD ACCEPT'
-ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.2.2:8080/ >/dev/null`)
+ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.2.2:8080/ >/dev/null
+ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.1.1:18084/ >/dev/null`)
 		const forward = "ip netns exec peer1 curl -fsS --max-time 3 http://10.77.1.1:18080/ >/dev/null"
 		ports := []int{18081, 18082}
 		if guarded {
 			console("if " + forward + "; then exit 1; fi")
-			console("iptables -C KEELBOX-DOCKER -o kb-before -m conntrack --ctstate NEW -j DROP")
+			console(`test "$(stat -c '%U:%a' /var/lib/keelbox/docker-bridges)" = root:600
+grep -x lxdbr7 /var/lib/keelbox/docker-bridges
+systemctl is-enabled --quiet keelbox-docker-guard-early.service
+for ipt in iptables ip6tables; do
+  "$ipt" -C FORWARD -j DOCKER-USER
+  "$ipt" -S DOCKER-USER 1 | grep -Fx -- '-A DOCKER-USER -j KEELBOX-DOCKER'
+  "$ipt" -C KEELBOX-DOCKER -o lxdbr7 -m conntrack --ctstate NEW -j DROP
+done`)
 			ports = append(ports, 18083)
 		} else {
 			console(forward)
@@ -1931,7 +1953,7 @@ ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --m
 		}
 	}
 	check("before apply", false)
-	if out, code := up(ip, "--lan-ports", "none"); code != 2 || !strings.Contains(out, "18080/tcp") || !strings.Contains(out, "10.77.2.2:8080") || !strings.Contains(out, "--adopt") {
+	if out, code := up(ip, "--lan-ports", "none"); code != 2 || !strings.Contains(out, "18080/tcp") || !strings.Contains(out, "10.77.2.2:8080") || strings.Contains(out, "10.77.3.2:8080") || !strings.Contains(out, "--adopt") {
 		t.Fatalf("Review of the owner's forward: %d\n%s", code, out)
 	}
 	if out, code := up(ip, "--lan-ports", "none", "--adopt"); code != 0 {
@@ -1940,10 +1962,66 @@ ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --m
 	console(`docker network create -o com.docker.network.bridge.name=kb-after after
 docker run -d --restart unless-stopped --network after -p 18083:80 nginx:alpine`)
 	check("after apply", true)
+	console(`for action in reload disable enable; do
+  ufw --force "$action"
+  for ipt in iptables ip6tables; do
+    "$ipt" -C FORWARD -j DOCKER-USER
+    "$ipt" -C DOCKER-USER -j KEELBOX-DOCKER
+    "$ipt" -C KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
+  done
+done`)
+	// Keep trying from outside through both service starts. The custom
+	// bridge matches a RETURN prefix, so this also exercises the cache.
+	noPublishedConnections(t, ip, func() {
+		console(`early=keelbox-docker-guard-early.service
+before=$(systemctl show -p ExecMainExitTimestampMonotonic --value "$early")
+systemctl restart docker
+for i in $(seq 1 100); do
+  if systemctl is-active -q keelbox-docker-guard.service; then break; fi
+  sleep 0.1
+done
+systemctl is-active --quiet keelbox-docker-guard.service
+test "$(systemctl show -p Result --value "$early")" = success
+ended=$(systemctl show -p ExecMainExitTimestampMonotonic --value "$early")
+test "$ended" -gt "$before"
+test "$ended" -le "$(systemctl show -p ExecMainStartTimestampMonotonic --value docker.service)"`)
+	})
+	check("after restart", true)
 	reboot(t, ip)
 	console(links)
 	check("after reboot", true)
 	console("iptables -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
+}
+
+// A TCP handshake is a failure even if the server never answers HTTP.
+// The measured restart window was about 10 ms. Try each port independently.
+func noPublishedConnections(t *testing.T, ip string, restart func()) {
+	t.Helper()
+	var probes sync.WaitGroup
+	stop := make(chan struct{})
+	defer probes.Wait()
+	defer close(stop)
+	for _, port := range []int{18081, 18082, 18083} {
+		addr := net.JoinHostPort(ip, strconv.Itoa(port))
+		ready := make(chan struct{})
+		probes.Go(func() {
+			close(ready)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if conn, err := net.DialTimeout("tcp", addr, 2*time.Millisecond); err == nil {
+					conn.Close()
+					t.Errorf("external TCP connection to %s succeeded during Docker restart", addr)
+					return
+				}
+			}
+		})
+		<-ready
+	}
+	restart()
 }
 
 func TestExistingDockerReplacement(t *testing.T) {

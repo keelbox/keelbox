@@ -870,6 +870,10 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			for _, u := range a[1:] {
 				s.units["masked:"+u] = arg(0) == "mask"
 			}
+		case "is-failed":
+			if !s.units["failed:"+unit] {
+				return failed(c)
+			}
 		case "is-enabled":
 			if s.units["masked:"+unit] {
 				r := system.Result{ExitCode: 1, Stdout: "masked\n"}
@@ -1305,7 +1309,19 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		if !s.units["keelbox-docker-guard.service"] {
 			return failed(c)
 		}
-		return res("Chain DOCKER-USER (1 references)\nKEELBOX-DOCKER  all  --  0.0.0.0/0  0.0.0.0/0\n")
+		switch strings.Join(a, " ") {
+		case "-S FORWARD":
+			return res("-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n")
+		case "-S DOCKER-USER":
+			return res("-N DOCKER-USER\n-A DOCKER-USER -j KEELBOX-DOCKER\n")
+		case "-S KEELBOX-DOCKER":
+			return res(`-N KEELBOX-DOCKER
+-A KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
+-A KEELBOX-DOCKER -o br-+ -m conntrack --ctstate NEW -j DROP
+-A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP
+`)
+		}
+		return failed(c)
 	case "node", "pnpm":
 		// The shim runs the version the agent's mise selects.
 		v, _ := s.miseSelects(c, c.Name)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -240,6 +241,48 @@ func lanSSHClient(e *engine.Env) string {
 	return client
 }
 
+// Look up each address once. A route for a range, an ambiguous answer or
+// a failed lookup is no reason to hide a forward from the owner.
+func blockedForwards(ctx context.Context, x system.Executor, inv *inventory.Inventory) []inventory.PortForward {
+	if len(inv.Forwards) == 0 {
+		return nil
+	}
+	bridges := reviewBridges(ctx, x, inv.Docker.Running)
+	returns := make(map[netip.Addr]bool)
+	var blocked []inventory.PortForward
+	for _, f := range inv.Forwards {
+		host := f.Destination
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		addr, err := netip.ParseAddr(host)
+		if err == nil && addr.Zone() == "" {
+			if _, seen := returns[addr]; !seen {
+				returns[addr] = guardReturns(routeDevice(ctx, x, addr), bridges)
+			}
+			if returns[addr] {
+				continue
+			}
+		}
+		blocked = append(blocked, f)
+	}
+	return blocked
+}
+
+func routeDevice(ctx context.Context, x system.Executor, addr netip.Addr) string {
+	out, err := system.Output(ctx, x, system.C("ip", "route", "get", addr.String()))
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(firstLine(out))
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "dev" {
+			return fields[i+1]
+		}
+	}
+	return ""
+}
+
 // Impact: the system Docker daemon, its containers and what reaches them.
 func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []engine.ImpactItem {
 	c, inv := e.Cfg, in.Inv
@@ -251,7 +294,15 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 	}
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
-	for _, f := range inv.Forwards {
+	const maxForwards = 5
+	forwards := blockedForwards(ctx, e.X, inv)
+	for i, f := range forwards {
+		if i == maxForwards {
+			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
+				Detail: plural(len(forwards)-i, "more port forward", "more port forwards") + " the Docker guard may block",
+				Hint:   "runtime.docker: false skips Docker setup"})
+			break
+		}
 		// A LAN listener on the same port gets its own question. Accepting
 		// that listener must never silently accept losing this forward.
 		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,

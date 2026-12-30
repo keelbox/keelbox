@@ -53,6 +53,11 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 			aptKeyStep("docker-key", dockerBaseURL+"/gpg", dockerKeyring, e.M.Docker.GPGFingerprint),
 			dockerSourceStep(e),
 			engine.FileStep("docker-series-pin", engine.File{Path: dockerPin, Content: []byte(dockerPinConfig(e.M.Docker.Series)), Mode: 0o644}),
+		)
+		// Package installation itself can start Docker, as can the restart
+		// for daemon.json. Install the early guard before either.
+		steps = append(steps, dockerGuardSteps(e.Cfg)...)
+		steps = append(steps,
 			dockerPackagesStep(),
 			daemonJSONStep("docker-daemon-json", dockerDaemon, "root", func(ctx context.Context, e *engine.Env) error {
 				// Only when the file changed: a restart stops running containers.
@@ -63,8 +68,8 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 				return err
 			}),
 			dockerServiceStep(),
+			engine.ServiceStep("docker-guard-service", dockerGuardName),
 		)
-		steps = append(steps, dockerGuardSteps(e.Cfg)...)
 		steps = append(steps, rootlessSteps(e)...)
 	} else {
 		// keelbox leaves an existing Docker alone, without holding it.

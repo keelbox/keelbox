@@ -16,7 +16,7 @@ Apply runs these modules in order. Each is a list of steps: a check, and a chang
 |---|---|
 | `host` | packages, the admin and agent accounts, key-only SSH, the firewall |
 | `access` | Tailscale |
-| `runtime` | Docker, the GitHub CLI, Node and pnpm |
+| `runtime` | Docker and its [forwarding guard](../security-model.md#unintended-public-ports), the GitHub CLI, Node and pnpm |
 | `sessions` | tmux, restored after a reboot |
 | `primer` | the notes agents read about the box |
 | `logbook` | keelbox's state and its binary |

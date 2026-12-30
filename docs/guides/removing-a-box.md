@@ -68,6 +68,12 @@ sudo systemctl disable --now $units
 sudo rm -f $units
 sudo systemctl daemon-reload
 
+# Removing the Docker guard can expose published ports. Close them first.
+# Remove both jumps, both guard chains and the bridge cache. Drop only
+# empty, unreferenced DOCKER-USER chains created by keelbox this boot.
+guard=/usr/local/lib/keelbox/docker-user-guard.sh
+if [ -x "$guard" ]; then sudo "$guard" remove; fi
+
 # remove keelbox's files and state
 sudo rm -rf /etc/keelbox /var/lib/keelbox /var/lib/keelbox-preview /var/cache/keelbox \
   /usr/local/lib/keelbox/docker-user-guard.sh /usr/local/bin/keelbox

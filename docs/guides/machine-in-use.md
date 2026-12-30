@@ -13,7 +13,7 @@ curl -fsSL https://get.keelbox.dev | sh -s -- up
 
 Choose option 2, "This machine". For containers see [an LXC container](troubleshooting.md#an-lxc-container). Without `--ssh-key`, Review identifies the login and keys copied from `~/.ssh/authorized_keys` to both accounts. Each key grants passwordless sudo as the admin.
 
-If setup reports an active SSH unit after server removal, run `sudo systemctl stop ssh.service ssh.socket` at the console. SSH access ends until setup finishes.
+If SSH remains active after server removal, run the displayed `sudo systemctl stop` command at the console. It names only active units. SSH access ends until setup finishes.
 
 If SSH is idle, setup requires keys before OpenSSH Server starts. A retained `/etc/ssh/sshd_config` must start with `Include /etc/ssh/sshd_config.d/*.conf`. An existing listener, including `ssh.socket`, can still accept passwords on newly admitted ports. To finish, [connect from another computer](adopting-a-box.md) as `admin` and run `keelbox apply acme`.
 
@@ -60,7 +60,7 @@ Type `plan` at `Go ahead?` for every step.
 
 Only root can reach the machine's SSH ports and link-local addresses, including cloud metadata. `host.firewall.link_local_accounts` keeps an account's link-local access.
 
-The [Docker guard](../security-model.md#unintended-public-ports) leaves ordinary routing alone but blocks port forwards outside its exceptions. **Cuts off** lists possible DNAT forwards from `iptables` and `ip6tables` by port and destination, or says which check failed.
+Review uses `ip route get` to check DNAT destinations against the [Docker guard](../security-model.md#unintended-public-ports). **Cuts off** lists up to five possible losses, including unknown routes, and counts the rest. It flags unreadable NAT tables.
 
 **Cuts off** lists networks losing SSH or a managed port and how to keep access. Unattended `up` needs `--adopt` even on a configured box.
 

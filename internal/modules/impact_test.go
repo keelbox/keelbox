@@ -503,3 +503,66 @@ func TestImpactPortForwards(t *testing.T) {
 		}
 	}
 }
+
+func TestImpactForwardRoutes(t *testing.T) {
+	s := homeServer(t)
+	s.OK("iptables -t nat -S", `
+-A KUBE-SEP-ONE -p tcp -j DNAT --to-destination 10.1.0.1:8000
+-A PREROUTING -j DNAT --to-destination 10.1.0.2
+-A PREROUTING -j DNAT --to-destination 10.1.0.3:80
+-A KUBE-SEP-TWO -j DNAT --to-destination 10.1.0.4:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.5:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.6:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.7-10.1.0.9`)
+	s.OK("ip6tables -t nat -S", `
+-A KUBE-SEP-V6 -j DNAT --to-destination [fd00::1]:80
+-A PREROUTING -j DNAT --to-destination fd00::2`)
+	s.OK("docker -H "+inventory.DockerSocket+" network ls", "abc\n")
+	s.OK("docker -H "+inventory.DockerSocket+" network inspect", "lxdbr7\n")
+	s.OK("ip route get 10.1.0.1", "10.1.0.1 dev cali123 src 10.1.0.254")
+	s.OK("ip route get 10.1.0.2", "10.1.0.2 via 10.1.0.1 dev enp1s0")
+	s.OK("ip route get 10.1.0.3", "10.1.0.3 dev lxdbr7")
+	s.OK("ip route get 10.1.0.4", "10.1.0.4 dev br-custom")
+	s.Fail("ip route get 10.1.0.5")
+	s.OK("ip route get 10.1.0.6", "unreachable")
+	s.OK("ip route get fd00::1", "fd00::1 dev cni0 metric 256")
+	s.OK("ip route get fd00::2", "fd00::2 dev wg0")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Subject == "DNAT" {
+			cuts = append(cuts, it.Detail)
+		}
+	}
+	if len(cuts) != 5 || s.Ran("ip route get 10.1.0.7") {
+		t.Errorf("Want only the discovered Docker bridge, br-, failed, unknown and range: %v", cuts)
+	}
+	for _, want := range []string{"10.1.0.3:80", "10.1.0.4:80", "10.1.0.5:80", "10.1.0.6:80", "10.1.0.7-10.1.0.9"} {
+		if !strings.Contains(strings.Join(cuts, "\n"), want) {
+			t.Errorf("Missing %s in %v", want, cuts)
+		}
+	}
+}
+
+func TestImpactManyForwardRoutes(t *testing.T) {
+	s := newSim(t)
+	s.OK("iptables -t nat -S", strings.Repeat("-A KUBE-SEP-ONE -j DNAT --to-destination 10.1.0.1:80\n", 105))
+	s.Fail("ip route get 10.1.0.1")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Subject == "DNAT" {
+			cuts = append(cuts, it.Detail)
+		}
+	}
+	if len(cuts) != 6 || !strings.Contains(cuts[5], "100 more") {
+		t.Errorf("Want five forwards and a count, got %d items", len(cuts))
+	}
+	n := 0
+	for _, c := range s.Calls {
+		if c.String() == "ip route get 10.1.0.1" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("Got %d lookups for one address", n)
+	}
+}

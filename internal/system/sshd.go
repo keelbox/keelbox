@@ -77,22 +77,31 @@ func InspectSSH(ctx context.Context, x Executor, connection string) (string, []i
 func sshFirstStart(ctx context.Context, x Executor, configFailed bool) (bool, error) {
 	// A listening socket admits the owner's logins even while the
 	// service is idle. Also preserve a daemon started outside systemd.
+	removed := false
+	if configFailed {
+		st, err := x.Stat("/usr/sbin/sshd")
+		removed = err == nil && !st.Exists
+	}
 	var unitErr error
+	var active []string
 	for _, unit := range []string{"ssh.socket", "ssh.service"} {
 		state, err := Output(ctx, x, C("systemctl", "show", "-p", "ActiveState", unit))
 		switch {
 		case err == nil && strings.Contains(state, "ActiveState=active"):
-			// On 24.04 either unit can outlive the removed server.
-			if configFailed {
-				if st, err := x.Stat("/usr/sbin/sshd"); err == nil && !st.Exists {
-					return false, fmt.Errorf("OpenSSH Server was removed but %s is still active. The next command ends SSH access until setup finishes. Run sudo systemctl stop ssh.service ssh.socket at the machine itself, then try again", unit)
-				}
+			if !removed {
+				return false, unitErr
 			}
-			return false, unitErr
+			// On 24.04 either unit can outlive the removed server.
+			// Asking systemctl to stop an absent unit fails.
+			active = append(active, unit)
 		case err != nil || (state != "ActiveState=inactive" && state != "ActiveState=failed"):
 			// Check the other unit too, but never assume SSH is idle.
 			unitErr = errSSHPorts
 		}
+	}
+	if len(active) != 0 {
+		slices.Sort(active)
+		return false, fmt.Errorf("OpenSSH Server was removed but SSH is still active. The next command ends SSH access until setup finishes. Run sudo systemctl stop %s at the machine itself, then try again", strings.Join(active, " "))
 	}
 	if unitErr != nil {
 		return false, unitErr

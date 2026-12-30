@@ -151,7 +151,9 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | runtime | Fingerprint checked. |
 | `/etc/apt/preferences.d/keelbox-docker` | runtime | An apt pin holding `docker-ce`, `docker-ce-cli` and `docker-ce-rootless-extras` to the release manifest's series (`5:SERIES.*` at priority 990, every other version at -1), so apt and unattended-upgrades take the newest version in the series and none outside it. Rewritten when a release changes the series; removed with `runtime.docker: false`. |
 | `/etc/docker/daemon.json` | runtime | Adds json-file logging (10m x 3) only if `log-driver` is absent. Keeps an existing driver and options. A change restarts Docker. |
-| `/usr/local/lib/keelbox/docker-user-guard.sh`, `/etc/systemd/system/keelbox-docker-guard.service` | runtime | First in `DOCKER-USER`, `KEELBOX-DOCKER` drops new IPv4 and IPv6 forwards to `docker+`, `br-+` and custom Docker bridges found at start, plus all new DNAT forwards. Exceptions cover arrivals on `tailscale0`, `docker0` and `br-+`, and `host.firewall.allow` by source and original port. [Routing limits](../security-model.md#unintended-public-ports). |
+| `/usr/local/lib/keelbox/docker-user-guard.sh`, `/etc/systemd/system/keelbox-docker-guard-early.service`, `/etc/systemd/system/keelbox-docker-guard.service` | runtime | Install `KEELBOX-DOCKER` first in IPv4 and IPv6 `DOCKER-USER` before Docker starts and refresh it afterwards. [Bridge drops and DNAT exceptions](../security-model.md#unintended-public-ports). |
+| `/var/lib/keelbox/docker-bridges` | runtime | Custom bridge names from the last successful discovery, root only (0600). |
+| `/run/keelbox-iptables-docker-user`, `/run/keelbox-ip6tables-docker-user` | runtime | Mark `DOCKER-USER` chains keelbox created this boot for [removal](../guides/removing-a-box.md#keep-the-machine-undo-keelbox). |
 | `/etc/apt/keyrings/githubcli-archive-keyring.gpg`, `/etc/apt/sources.list.d/github-cli.list` | runtime | Fingerprint checked. |
 | `/usr/local/bin/mise` | runtime | From the GitHub release tarball, checked against the manifest's checksum. |
 | `/usr/local/bin/caddy` | previews | From Caddy's GitHub release, checked against the manifest's SHA-512. |
@@ -192,7 +194,7 @@ One run at a time, at most an hour each, at CPU and I/O weight 50 and nice 10. `
 
 With `--adopt`, conflicting packages are removed: `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`. This stops their containers.
 
-Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker-guard` and `keelbox-agent-net`. `ssh.socket` is left as Ubuntu configures it.
+Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker-guard-early`, `keelbox-docker-guard` and `keelbox-agent-net`. `ssh.socket` is left as Ubuntu configures it.
 
 ## Accounts
 
