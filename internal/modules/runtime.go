@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -73,7 +72,7 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 	}
 	if e.Cfg.GH() {
 		steps = append(steps,
-			aptKeyStep("gh-key", ghRepoURL+"/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint),
+			aptKeyStep("gh-key", ghRepoURL+"/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint, e.M.GitHubCLI.PreviousGPGFingerprint),
 			aptSourceStep("gh-repo", ghSources, fmt.Sprintf("# Managed by keelbox.\ndeb [arch=%s signed-by=%s] %s stable main\n", e.Facts.Arch, ghKeyring, ghRepoURL)),
 			engine.PackagesStep("gh-package", func(*engine.Env) []string { return []string{"gh"} }),
 		)
@@ -114,7 +113,7 @@ func dockerConflictsStep() engine.Step {
 			if !e.Adopt {
 				return fmt.Errorf("this box already has %s, which conflicts with Docker Engine from Docker's repository; "+
 					"keelbox would remove it, stopping its containers (images and volumes under /var/lib/docker are kept). "+
-					"Re-run with --adopt to replace it, or set runtime.docker: false", strings.Join(p, " "))
+					"Set runtime.docker: false to keep it. To replace it, run keelbox apply %s --adopt", strings.Join(p, " "), e.Cfg.Box)
 			}
 			// Stop the old daemon and its socket first. Removing the package
 			// leaves docker.socket active with no listening socket, and
@@ -187,7 +186,9 @@ func dockerPackagesStep() engine.Step {
 				missing = append(missing, p)
 			}
 		}
-		engineVer, _ = system.Output(ctx, e.X, system.C("dpkg-query", "-W", "-f=${Version}", "docker-ce"))
+		if have["docker-ce"] {
+			engineVer, _ = system.Output(ctx, e.X, system.C("dpkg-query", "-W", "-f=${Version}", "docker-ce"))
+		}
 		return missing, engineVer
 	}
 	inSeries := func(e *engine.Env, v string) bool { return strings.HasPrefix(v, "5:"+e.M.Docker.Series+".") }
@@ -239,22 +240,18 @@ func mergeDaemonJSON(path string, existing []byte) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%s is not valid JSON: %w", path, err)
 		}
 	}
-	changed := false
+	// Options belong to their driver. Even json-file may be tuned.
+	if _, ok := cur["log-driver"]; ok {
+		return existing, false, nil
+	}
+	if cur == nil {
+		return nil, false, fmt.Errorf("%s contains null. Set it to a JSON object such as {}", path)
+	}
 	for k, v := range dockerLogOpts {
-		if !reflect.DeepEqual(normalise(cur[k]), normalise(v)) {
-			cur[k] = v
-			changed = true
-		}
+		cur[k] = v
 	}
 	out, err := json.MarshalIndent(cur, "", "  ")
-	return append(out, '\n'), changed, err
-}
-
-func normalise(v any) any {
-	b, _ := json.Marshal(v)
-	var out any
-	_ = json.Unmarshal(b, &out)
-	return out
+	return append(out, '\n'), true, err
 }
 
 // daemonJSONStep bounds container logs in a daemon.json, keeping other keys,
@@ -755,10 +752,7 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	out = append(out, verifyGitIdentity(ctx, e))
-	if f, found := verifyProjects(e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg)); found {
-		out = append(out, f)
-	}
-	return out
+	return append(out, verifyProjects(e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg)))
 }
 
 // miseSelection is what mise ls --current says the agent's mise selects

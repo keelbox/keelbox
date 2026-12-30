@@ -105,7 +105,7 @@ func TestShots(t *testing.T) {
 	projects := &snapshot.Projects{Dir: "~/projects", Total: 4, List: []snapshot.Project{
 		{Name: "shop"}, {Name: "api", Repo: true, Uncommitted: 3, Unpushed: 2}, {Name: "notes", Repo: true, NoRemote: true}, {Name: "site", Repo: true}}}
 	_, _ = io.WriteString(r, "box        devbox (Ubuntu 24.04 amd64)\nkeelbox    v0.1.0, release 2026.11.4\ndoctor     2026-11-10 09:00 (12m ago): 0 failures, 2 warnings\nagents     claude-code 2.3.4, codex 0.166.0\n")
-	projectRows(r, projects)
+	projectRows(r, "devbox", projects)
 	r.Close()
 	save("status-projects", &b)
 	b.Reset()

@@ -357,6 +357,9 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 			stale = append(stale, r.Box)
 		}
 		s := r.Status
+		if b := s.Backup; b != nil && b.Skipped > 0 {
+			notes = append(notes, [2]string{plain.Line(r.Box), partialBackup(b, plain.Line(r.Box))})
+		}
 		reach := r.Reach
 		if r.Reach == reachStale {
 			reach = stateStale + " (" + s.Written.Local().Format("15:04") + ")"
@@ -546,10 +549,16 @@ func diskCell(ds []snapshot.Disk) string {
 	return fmt.Sprintf("%d%%", max.Percent)
 }
 
+func partialBackup(b *snapshot.Backup, box string) string {
+	return fmt.Sprintf("partial backup, %d skipped. See keelbox backup %s --list", b.Skipped, box)
+}
+
 func backupCell(b *snapshot.Backup, now time.Time) string {
 	switch {
 	case b == nil:
 		return "-"
+	case b.Skipped > 0:
+		return "partial"
 	case b.LastFailed:
 		return "failed"
 	case b.LastSuccess == nil:

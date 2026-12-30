@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,6 +35,7 @@ func TestStatusAllTable(t *testing.T) {
 			Updates:  &snapshot.Updates{}, Disk: []snapshot.Disk{{Mount: "/", Percent: 41}}, Backup: &snapshot.Backup{LastSuccess: ago(6 * time.Hour)}}},
 		"nas-home": {Reach: reachOK, Status: &snapshot.Status{Written: now, Release: "2026.12.0",
 			Doctor:   &snapshot.Doctor{Time: now, Failures: 1},
+			Backup:   &snapshot.Backup{LastFailed: true, Skipped: 2},
 			Sessions: &snapshot.Sessions{Tmux: true, Names: []string{"main"}},
 			Updates:  &snapshot.Updates{Security: 3, RebootRequired: ago(time.Hour)},
 			Disk:     []snapshot.Disk{{Mount: "/", Percent: 40}, {Mount: "/var/lib/docker", Percent: 88}}}},
@@ -55,6 +53,7 @@ func TestStatusAllTable(t *testing.T) {
 		"BOX", "REACH", "RELEASE", "DOCTOR", "SESSIONS", "UPDATES", "DISK", "BACKUP",
 		"main+2, RC up", "6 h ago", "41%",
 		"1 failure (", "3 security, reboot", "88% /var/lib/docker",
+		"nas-home: partial backup, 2 skipped. See keelbox backup nas-home --list",
 		"lab       unreachable  ", "old       no status  ",
 		"\nlab: unreachable: ssh timed out (is it off or asleep?); keelbox ssh lab\n",
 		"\nold: no status snapshot yet; to write one: keelbox apply old\n",
@@ -150,27 +149,19 @@ func TestStatusAllBoundedAndParallel(t *testing.T) {
 	}
 }
 
-// The real fetch against an address where nothing listens: ssh's refusal
-// is reported as such, at once.
-func TestStatusAllRealSSHRefused(t *testing.T) {
-	if _, err := exec.LookPath("ssh"); err != nil {
-		t.Skip("no ssh client")
-	}
+// Exercise the real fetch path without starting a system SSH client.
+func TestStatusAllSSHRefused(t *testing.T) {
 	isolate(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case " $* " in
+ *" -p 2222 "*) echo "ssh: connect to host lab port 2222: Connection refused" >&2 ;;
+esac
+exit 255
+`, 0o755)
 	s := config.StarterFor("lab", "ssh")
-	s.SSHHost = "127.0.0.1"
-	p := register(t, s)
-	data, _ := os.ReadFile(p)
-	cfg := strings.Replace(string(data), "host: 127.0.0.1", "host: 127.0.0.1\n    port: "+strconv.Itoa(port), 1)
-	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	s.SSHHost, s.SSHPort = "127.0.0.1", 2222
+	register(t, s)
 	start := time.Now()
 	r := fetchStatusAllRow(context.Background(), "lab")
 	if r.Reach != reachUnreachable || !strings.Contains(r.Error, "refused") || !strings.Contains(r.Error, "keelbox ssh lab") {

@@ -18,7 +18,7 @@ const (
 	// sshd over the tailnet from the machine running it, and opens it again
 	// when that proof no longer holds. The default.
 	PublicSSHAuto PublicSSHMode = "auto"
-	// PublicSSHOpen keeps 22/tcp open to the internet.
+	// PublicSSHOpen leaves public SSH subject to the owner’s firewall.
 	PublicSSHOpen PublicSSHMode = "open"
 	// PublicSSHClosed closes public SSH as soon as it is proven over the
 	// tailnet, keeps it closed while the tailnet is down, and makes doctor

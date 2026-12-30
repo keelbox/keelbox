@@ -10,6 +10,7 @@ Without a terminal, `keelbox up` asks nothing: each answer is a flag or its defa
 - `--host` and `--host-key` with `--provider ssh` (`--host-key` only for a server keelbox has not connected to; the error lists its fingerprints to compare with the provider's console);
 - `--token-file` with `hetzner`, unless a token is stored or `HCLOUD_TOKEN` is set;
 - `--location` with `digitalocean`, and with `aws` or `gcp` when their CLI has no default;
+- A separate [account choice](machine-in-use.md#existing-accounts) in the config for each existing login. Neither `--yes` nor `--adopt` accepts one.
 - `--lan-ports` or `--adopt` with `ssh` or `local`, when the firewall would block a listening service or the first apply would cut off or replace something.
 
 Without `--git-name` and `--git-email`, `git commit` on the box fails. On a private address SSH stays open to the LAN unless you pass `--public-ssh auto`. Every flag: [command reference](../reference/cli.md#up).

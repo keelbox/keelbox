@@ -460,7 +460,7 @@ func Restore(ctx context.Context, cl *Client, c *config.Config, img *Image, logf
 	// As at create: the firewall exists before the server. One that is
 	// there keeps its rules, so a box that had closed public SSH stays
 	// closed.
-	fw, changes, err := EnsureFirewall(ctx, cl, c, 0, nil)
+	fw, changes, err := EnsureFirewall(ctx, cl, c, 0, nil, c.Target.SSH.Port)
 	if err != nil {
 		return nil, fmt.Errorf("cloud firewall: %w", err)
 	}

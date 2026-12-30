@@ -178,6 +178,33 @@ func Expand(rules []Allow) []Allow {
 // AllowRules is host.firewall.allow with services expanded.
 func (c *Config) AllowRules() []Allow { return Expand(c.Host.Firewall.Allow) }
 
+// CoversAllow reports whether the config still admits a port or range
+// from all its original sources, regardless of labels and service names.
+func (c *Config) CoversAllow(a Allow) bool {
+	for _, src := range a.Sources() {
+		p := netip.MustParsePrefix(src)
+		covered := false
+		for _, rule := range c.AllowRules() {
+			if rule.Protocol() != a.Protocol() || !rule.Port.Contains(a.Port.First) || !rule.Port.Contains(a.Port.Last) {
+				continue
+			}
+			for _, network := range rule.Sources() {
+				if q := netip.MustParsePrefix(network); q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
 // Allowed is the host.firewall.allow entry that keeps port/proto open, if
 // any, as written in the config (a service entry for a service's port).
 func (c *Config) Allowed(port int, proto string) (Allow, bool) {
@@ -214,7 +241,9 @@ func (c *Config) validateFirewall(add func(string, ...any)) {
 				add("%s.port: %s is not a port; use 1 to 65535, for example port: 32400 or port: 8000-8010", key, p)
 			case p.First > p.Last:
 				add("%s.port: %s: put the lower port first, port: %d-%d", key, p, p.Last, p.First)
-			case p.Contains(22) || (ssh != 0 && p.Contains(ssh)):
+			// The box checks every effective listener, including ports
+			// known only to its socket unit, before applying these rules.
+			case a.Protocol() == "tcp" && ssh != 0 && p.Contains(ssh):
 				what := "is"
 				if p.IsRange() {
 					what = "includes"

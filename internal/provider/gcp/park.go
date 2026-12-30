@@ -589,7 +589,7 @@ func Restore(ctx context.Context, cl *Client, c *config.Config, s *Snapshot, log
 	// As at create: the rules exist before the VM. Rules that are there
 	// keep what they admit, so a box that had closed public SSH stays
 	// closed.
-	_, changes, err := EnsureFirewall(ctx, cl, c.Box, nil)
+	_, changes, err := EnsureFirewall(ctx, cl, c.Box, nil, c.Target.SSH.Port)
 	for _, ch := range changes {
 		logf("%s", ch)
 	}

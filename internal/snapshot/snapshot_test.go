@@ -116,7 +116,7 @@ func TestProjects(t *testing.T) {
 // A project's name reaches the laptop through the snapshot; whatever wrote
 // it, it is one plain line once parsed.
 func TestProjectNamesArePlain(t *testing.T) {
-	s, err := Parse([]byte(`{"status":1,"box":"acme","projects":{"dir":"~/projects","total":1,"list":[{"name":"a\u001b[2Jb\nc","repo":false}]}}`))
+	s, err := Parse([]byte(`{"status":1,"box":"acme","projects":{"checked":true,"dir":"~/projects","total":1,"list":[{"name":"a\u001b[2Jb\nc","repo":false}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

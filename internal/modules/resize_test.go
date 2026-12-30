@@ -809,6 +809,7 @@ func TestResizeWithoutEitherReading(t *testing.T) {
 	s, e, _ := resizeBox(t, "")
 	s.Files["/sys/fs/cgroup"] = &system.FakeFile{Dir: true, Owner: "nobody", Mode: 0o755}
 	s.Fail("systemctl show")
+	s.OK("systemctl show -p Listen", "ActiveState=active\nListen=[::]:22 (Stream)\n")
 	s.resize(2<<30, 2<<30, 4)
 	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || strings.Contains(f.Detail, "nothing runs") {
 		t.Errorf("doctor guessed the slice was absent: %+v", f)

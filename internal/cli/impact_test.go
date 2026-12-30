@@ -155,3 +155,15 @@ func TestImpactSubjectColumnFitsTheLongest(t *testing.T) {
 		}
 	}
 }
+
+func TestImpactCarriesAppliedAllowOnlyForThisBox(t *testing.T) {
+	e, _ := gateEnv(t)
+	x := e.X.(*system.Fake)
+	for _, box := range []string{"acme", "other"} {
+		x.AddFile("/etc/keelbox/keelbox.yaml", "# Applied by keelbox; edit the source config and re-apply.\nversion: 1\nbox: "+box+"\nusers: {admin: {ssh_authorized_keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAdmin]}}\nhost: {firewall: {allow: [{port: 8096}]}}\n", 0600)
+		data, err := json.Marshal(collectImpact(t.Context(), e, nil))
+		if err != nil || strings.Contains(string(data), `"applied_allow"`) != (box == "acme") {
+			t.Errorf("The review must return only this box's applied permissions. Got %s, %v.", data, err)
+		}
+	}
+}

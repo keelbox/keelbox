@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // The instance's Lightsail firewall, kept like the Hetzner Cloud Firewall
@@ -34,19 +36,23 @@ var (
 )
 
 // PortRules are the firewall rules for a box.
-func PortRules(publicSSH bool) []Port {
+func PortRules(publicSSH bool, sshPorts ...int) []Port {
 	rules := []Port{{FromPort: TailscalePort, ToPort: TailscalePort, Protocol: "udp", Cidrs: anyIPv4, Ipv6Cidrs: anyIPv6}}
 	if publicSSH {
-		rules = append(rules, Port{FromPort: 22, ToPort: 22, Protocol: "tcp", Cidrs: anyIPv4, Ipv6Cidrs: anyIPv6})
+		for _, p := range provider.SSHPorts(sshPorts) {
+			rules = append(rules, Port{FromPort: p, ToPort: p, Protocol: "tcp", Cidrs: anyIPv4, Ipv6Cidrs: anyIPv6})
+		}
 	}
 	return rules
 }
 
-// HasPublicSSH reports whether the rules admit TCP port 22.
-func HasPublicSSH(ports []Port) bool {
-	for _, p := range ports {
-		if (p.Protocol == "tcp" || p.Protocol == "all") && p.FromPort <= 22 && p.ToPort >= 22 {
-			return true
+// HasPublicSSH reports whether the rules admit any of the SSH ports.
+func HasPublicSSH(ports []Port, sshPorts ...int) bool {
+	for _, port := range provider.SSHPorts(sshPorts) {
+		for _, p := range ports {
+			if (p.Protocol == "tcp" || p.Protocol == "all") && p.FromPort <= port && p.ToPort >= port {
+				return true
+			}
 		}
 	}
 	return false
@@ -126,16 +132,16 @@ func (c *Client) PutPorts(ctx context.Context, instance string, ports []Port) er
 // EnsurePorts makes the instance's firewall hold exactly the box's rules.
 // publicSSH nil keeps whether SSH is admitted now (a new instance admits
 // it). It returns a description of each change and the rules in force.
-func EnsurePorts(ctx context.Context, cl *Client, instance string, publicSSH *bool) ([]string, []Port, error) {
+func EnsurePorts(ctx context.Context, cl *Client, instance string, publicSSH *bool, sshPorts ...int) ([]string, []Port, error) {
 	have, err := cl.Ports(ctx, instance)
 	if err != nil {
 		return nil, nil, err
 	}
-	ssh := HasPublicSSH(have)
+	ssh := HasPublicSSH(have, sshPorts...)
 	if publicSSH != nil {
 		ssh = *publicSSH
 	}
-	want := PortRules(ssh)
+	want := PortRules(ssh, sshPorts...)
 	if SamePorts(have, want) {
 		return nil, want, nil
 	}

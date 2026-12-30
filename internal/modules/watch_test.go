@@ -188,3 +188,38 @@ func TestWatchAfterContainerRestart(t *testing.T) {
 		t.Errorf("same boot despite a clock change: %+v", f)
 	}
 }
+
+// With remain-on-exit, tmux 3.6 lists a pane whose program ended without a
+// directory. The other panes' conversations must still be noted.
+func TestEndedPaneKeepsOthers(t *testing.T) {
+	for _, out := range []string{
+		"main:1.1\t100\t/home/agent/a\tb\nmain:2.1\t200\t",
+		"main:2.1\t200\t\nmain:1.1\t100\t/home/agent/a\tb",
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, ""))
+		s.OK("systemctl is-system-running", "stopping")
+		s.OK("ps -u agent", "100 1 codex")
+		s.OK("(as agent) tmux list-panes", out)
+		msg := watch.NoteAtShutdown(t.Context(), e, time.Now())
+		if got := s.content(watch.ResumePath); !strings.Contains(got, `"main:1.1"`) || !strings.Contains(got, `a\tb`) || strings.Contains(got, "main:2.1") {
+			t.Errorf("%q: %s, note %s", out, msg, got)
+		}
+	}
+}
+
+func TestMalformedPanesKeepNote(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, ""))
+	s.OK("systemctl is-system-running", "stopping")
+	s.OK("ps -u agent", "100 1 codex")
+	const old = `{"panes":[{"pane":"old:1.1"}]}`
+	for _, out := range []string{"main:1.1_100_/home/agent", "main:1.1\tbad\t/home/agent", "main:1.1\t100\t/home/agent\nbad"} {
+		s.AddFile(watch.ResumePath, old, 0600)
+		s.OK("(as agent) tmux list-panes", out)
+		msg := watch.NoteAtShutdown(t.Context(), e, time.Now())
+		if !strings.Contains(msg, "last note kept: listing the tmux panes") || s.content(watch.ResumePath) != old {
+			t.Errorf("Expected a listing error and the previous note for %q. Got %s.", out, msg)
+		}
+	}
+}

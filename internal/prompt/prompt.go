@@ -298,23 +298,37 @@ func (p *Prompter) Wait(message string) error {
 
 // Confirm asks a yes or no question. An empty answer is def.
 func (p *Prompter) Confirm(question string, def bool) (bool, error) {
+	a, err := p.confirm(question, def, false)
+	return a == "Yes", err
+}
+
+// Review accepts "plan" without treating it as consent. The caller shows
+// the plan after the terminal session ends and asks again.
+func (p *Prompter) Review(question string, def bool) (string, error) {
+	return p.confirm(question, def, true)
+}
+
+func (p *Prompter) confirm(question string, def, review bool) (string, error) {
 	if !p.tty {
-		return false, ErrNoTerminal
+		return "", ErrNoTerminal
 	}
 	hint := "[y/N]"
 	if def {
 		hint = "[Y/n]"
 	}
-	parse := func(a string) (bool, bool) {
+	parse := func(a string) (string, bool) {
 		switch strings.ToLower(a) {
 		case "":
-			return def, true
+			return map[bool]string{true: "Yes", false: "No"}[def], true
 		case "y", "yes":
-			return true, true
+			return "Yes", true
 		case "n", "no":
-			return false, true
+			return "No", true
 		}
-		return false, false
+		if review && (strings.EqualFold(a, "plan") || strings.EqualFold(a, "p")) {
+			return "Plan", true
+		}
+		return "", false
 	}
 	if p.drawn() {
 		a, err := p.drawnConfirm(question, hint, func(a string) (string, error) {
@@ -322,22 +336,22 @@ func (p *Prompter) Confirm(question string, def bool) (bool, error) {
 			if !ok {
 				return "", errors.New("answer y or n")
 			}
-			return map[bool]string{true: "Yes", false: "No"}[v], nil
+			return v, nil
 		})
-		return a == "Yes", err
+		return a, err
 	}
 	for i := 0; p.again(i); i++ {
 		fmt.Fprint(p.out, p.plain(question+" "+hint)+" ")
 		a, err := p.line()
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if v, ok := parse(a); ok {
 			return v, nil
 		}
 		fmt.Fprintln(p.out, "  answer y or n")
 	}
-	return false, errors.New("no yes or no answer")
+	return "", errors.New("no yes or no answer")
 }
 
 // Choice is one option of Choose.

@@ -67,7 +67,7 @@ func (Permissions) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			warn(mod, "agent-sudo", "users.agent.permissions is full: with sudo none of keelbox's limits on the agent bind. To restore them: users.agent.permissions: auto, then keelbox apply "+box))
 	}
 	if !e.Cfg.AgentSudo() {
-		out = append(out, verifyAgentSudo(ctx, e))
+		out = append(out, agentAccess(ctx, e)...)
 	}
 	st, _ := e.X.Stat(unitDir + installs.Service)
 	mode, _ := e.X.ReadFile(installs.ModePath)

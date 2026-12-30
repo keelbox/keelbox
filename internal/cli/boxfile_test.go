@@ -21,6 +21,7 @@ import (
 	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/runs"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -39,8 +40,8 @@ func TestBoxFileClassifiesConfig(t *testing.T) {
 		"config.target.hetzner":          "credential token_file hcloud_context",
 		"config.target.aws":              "profile",
 		"config.target.digitalocean":     "context",
-		"config.users.admin":             "ssh_authorized_key_files",
-		"config.users.agent":             "ssh_authorized_key_files",
+		"config.users.admin":             "ssh_authorized_key_files reuse_existing",
+		"config.users.agent":             "ssh_authorized_key_files reuse_existing",
 		"config.access.tailscale":        "auth_key_file",
 	}
 	var walk func(reflect.Type, string)
@@ -809,7 +810,17 @@ func TestImportedBackupUsesAppliedSettings(t *testing.T) {
 	saveAppliedConfig(t, x, old)
 	c.Backup.Keep.Daily = new(1)
 	x.Files["/srv/data"] = &system.FakeFile{Dir: true, Owner: "root", Mode: 0700}
+	prevLock := backupLockPath
+	backupLockPath = filepath.Join(t.TempDir(), "backup.lock")
+	t.Cleanup(func() { backupLockPath = prevLock })
 	x.OK(backup.ResticBin, "")
+	x.OnFunc(backup.ResticBin+" backup ", func(system.Cmd) (system.Result, error) {
+		if lock, err := runlock.Own(backupLockPath, 0); err == nil {
+			lock.Unlock()
+			t.Error("another backup could run during this one")
+		}
+		return system.Result{Stdout: `{"message_type":"summary","snapshot_id":"123456789abcdef0"}`}, nil
+	})
 	var out bytes.Buffer
 	resolved, err := c.Resolve()
 	if err != nil {
@@ -1151,7 +1162,7 @@ func (f *recordingFirewall) firewall(_ context.Context, _ *cloudServer, open *bo
 	return nil, "", nil
 }
 
-func TestImportedCloudApplyReconcilesOnFailure(t *testing.T) {
+func TestImportedCloudApplyKeepsFirewallOnFailure(t *testing.T) {
 	c := setUpBox(t)
 	stub := stubSSH(t)
 	stub.write("ssh", `#!/bin/sh
@@ -1168,7 +1179,7 @@ esac
 		}
 		fw := &recordingFirewall{}
 		code := cloudApply(t.Context(), fw, c, &cloudServer{}, publicAddr(c, ""), options{}, t.Logf, io.Discard, io.Discard)
-		if code == 0 || !slices.Equal(fw.calls, []string{"attach", "closed"}) {
+		if code == 0 || len(fw.calls) != 0 {
 			t.Errorf("failed apply exit %d, firewall %v", code, fw.calls)
 		}
 	}
@@ -1183,5 +1194,65 @@ func TestOnBoxRejectedDetachedNotification(t *testing.T) {
 	notifyRun(t.Context(), x, c, "test", runs.Record{Code: 1, Result: runs.ResultFailed})
 	if x.Files[events.QueueDir] != nil {
 		t.Fatal("queued a failure notification using the rejected config")
+	}
+}
+
+func TestCloudApplyReconcilesRecordedFailure(t *testing.T) {
+	c := setUpBox(t)
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case "$*" in
+ *'cat `+modules.PublicSSHStatusPath+`'*) echo '{"state":"closed","ports":[2222]}' ;;
+ *) exit 1 ;;
+esac
+`, 0700)
+	fw := &recordingFirewall{}
+	srv := &cloudServer{}
+	code := cloudApply(t.Context(), fw, c, srv, publicAddr(c, ""), options{}, t.Logf, io.Discard, io.Discard)
+	if code == 0 || !slices.Equal(fw.calls, []string{"closed"}) || !slices.Equal(srv.sshPorts, []int{2222}) {
+		t.Errorf("exit %d, calls %v, ports %v", code, fw.calls, srv.sshPorts)
+	}
+}
+
+func TestCloudApplyUnfinishedServer(t *testing.T) {
+	c := setUpBox(t)
+	if err := saveUpState(c.Box, upState{Stage: stageServer, Applying: true, Address: c.Target.SSH.Host}); err != nil {
+		t.Fatal(err)
+	}
+	stub := stubSSH(t)
+	stub.write("ssh", "#!/bin/sh\nexit 1\n", 0700)
+	fw := &recordingFirewall{}
+	code := cloudApply(t.Context(), fw, c, &cloudServer{ip: c.Target.SSH.Host}, publicAddr(c, ""), options{}, t.Logf, io.Discard, io.Discard)
+	if code == 0 || !slices.Equal(fw.calls, []string{"attach"}) {
+		t.Errorf("exit %d, calls %v", code, fw.calls)
+	}
+}
+
+func TestCloudApplyPreservesWorkingPortOnStaleFailure(t *testing.T) {
+	c := setUpBox(t)
+	stub := stubSSH(t)
+	stub.write("ssh", `#!/bin/sh
+case "$*" in
+ *'cat `+modules.PublicSSHStatusPath+`'*) echo '{"state":"open","ports":[2222]}' ;;
+ *) exit 1 ;;
+esac
+`, 0700)
+	fw := &recordingFirewall{}
+	code := cloudApply(t.Context(), fw, c, &cloudServer{}, publicAddr(c, ""), options{}, t.Logf, io.Discard, io.Discard)
+	if code == 0 || len(fw.calls) != 0 {
+		t.Errorf("exit %d, replaced the current SSH port with an old record: %v", code, fw.calls)
+	}
+}
+
+func TestCloudRestrictedSSHNeedsTailnetProof(t *testing.T) {
+	c := setUpBox(t)
+	stub := stubSSH(t)
+	stub.write("session", `#!/bin/sh
+echo '{"state":"restricted","ports":[22]}'
+`, 0700)
+	fw := &recordingFirewall{}
+	code := reconcileFirewall(t.Context(), fw, c, &cloudServer{}, publicAddr(c, ""), false, t.Logf, io.Discard)
+	if code != 0 || !slices.Equal(fw.calls, []string{"open"}) {
+		t.Errorf("A local restriction must not close the cloud firewall. Got %d and %v.", code, fw.calls)
 	}
 }

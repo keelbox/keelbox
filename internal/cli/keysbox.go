@@ -16,6 +16,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/system"
 	"go.yaml.in/yaml/v3"
@@ -248,36 +249,12 @@ const maxAuthorizedKeys = 256 << 10
 // OpenSSH can skip whitespace in the blob or stop at a NUL.
 const ambiguousSpace = "\v\f\r\x00"
 
-// OpenSSH skips one options field. Only a backslash immediately before
-// a double quote escapes it. Never print or execute the options.
 func authorizedLine(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" || s[0] == '#' || strings.ContainsAny(s, ambiguousSpace) {
+	key := provider.AuthorizedLine(s)
+	if !config.PublicKey(keyBlob(key)) {
 		return ""
 	}
-	if config.PublicKey(keyBlob(s)) {
-		return s
-	}
-	quoted := false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			if i+1 < len(s) && s[i+1] == '"' {
-				i++
-			}
-		case '"':
-			quoted = !quoted
-		case ' ', '\t':
-			if !quoted {
-				key := strings.TrimSpace(s[i:])
-				if config.PublicKey(keyBlob(key)) {
-					return key
-				}
-				return ""
-			}
-		}
-	}
-	return ""
+	return key
 }
 
 // Only the first of sshd's two default files has a managed block.

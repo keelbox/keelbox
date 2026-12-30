@@ -105,3 +105,21 @@ func TestDestroyFirewallDetachesAndRetries(t *testing.T) {
 		t.Errorf("second destroy: %v %v", f, err)
 	}
 }
+
+func TestCustomSSHPorts(t *testing.T) {
+	cl, _ := setup(t)
+	cfg := boxConfig(t, "ubuntu-26.04")
+	open := true
+	if _, _, err := EnsureFirewall(t.Context(), cl, cfg, 42, &open, 2022, 2222); err != nil {
+		t.Fatal(err)
+	}
+	f, changes, err := EnsureFirewall(t.Context(), cl, cfg, 42, nil, 2222)
+	if err != nil || len(changes) != 0 || !SameRules(f.Rules, FirewallRules(true, 2022, 2222)) {
+		t.Fatalf("resume: %+v %v %v", f, changes, err)
+	}
+	open = false
+	f, _, err = EnsureFirewall(t.Context(), cl, cfg, 42, &open, 2022, 2222)
+	if err != nil || HasPublicSSH(f, 2022, 2222) {
+		t.Fatalf("close: %+v %v", f, err)
+	}
+}

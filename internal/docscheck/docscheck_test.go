@@ -277,6 +277,28 @@ func TestDockerSocketComparison(t *testing.T) {
 	}
 }
 
+func TestUnknownSSHClientPolicy(t *testing.T) {
+	doc := read(t, docsDir+"/security-model.md")
+	_, rest, _ := strings.Cut(doc, "Local `SSH_CONNECTION`")
+	policy, _, _ := strings.Cut(rest, "\n\n")
+	for _, want := range []string{"unknown", "stops", "review", "--adopt"} {
+		if !strings.Contains(strings.ToLower(policy), want) {
+			t.Errorf("The SSH policy must explain when setup stops despite consent. Missing %q.", want)
+		}
+	}
+}
+
+func TestUnknownSSHClientTroubleshooting(t *testing.T) {
+	doc := read(t, docsDir+"/guides/troubleshooting.md")
+	_, rest, _ := strings.Cut(doc, "### UFW cannot confirm SSH access")
+	entry, _, _ := strings.Cut(rest, "\n### ")
+	for _, want := range []string{"su -", "console", "host.firewall.enabled: false", "become", "sudo --preserve-env=SSH_CONNECTION"} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("The UFW entry must cover missing client details. Missing %q.", want)
+		}
+	}
+}
+
 var headingRe = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
 
 // slug is the anchor GitHub and the site give a heading: lower case,

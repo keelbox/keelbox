@@ -34,8 +34,9 @@ func TestApplyRemovesMembershipButRunningProcessesKeepIt(t *testing.T) {
 				t.Fatalf("the process and account memberships still agree: %+v", f)
 			}
 			s.Calls = nil
-			if _, err := engine.Apply(t.Context(), e, All()); err != nil {
-				t.Fatal(err)
+			e.Adopt = true
+			if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "keelbox reboot testbox") {
+				t.Fatalf("did not stop for retained groups: %v", err)
 			}
 			for _, g := range []string{"sudo", "docker"} {
 				if !s.Ran("gpasswd -d agent "+g) || contains(s.userGroups("agent"), g) {
@@ -156,13 +157,13 @@ func TestDoctorIgnoresUnrelatedProcessGroups(t *testing.T) {
 	s.AddFile("/etc/sudoers.d/backup~", "%build ALL=(root) ALL\n", 0o440)
 	s.gids["bad@group"], s.groups["bad@group"] = 1011, nil
 	s.AddFile("/etc/sudoers.d/other", "%bad@group ALL=(root) ALL\n", 0o440)
-	s.OK(agentGroupPS, groupRows("-", "1002,990,1010,1011,100027,200000"))
+	s.OK(agentGroupPS, groupRows("-", "1002,1010,1011,100027,200000"))
 	doctorRow(t, engine.Doctor(t.Context(), e, All()), "permissions", "agent-sudo", engine.LevelOK)
-	s.AddFile("/etc/sudoers", "%docker ALL=(root) ALL\n", 0o440)
+	s.OK(agentGroupPS, groupRows("1002,990"))
 	doctorRow(t, engine.Doctor(t.Context(), e, All()), "permissions", "agent-sudo", engine.LevelFail, "docker", "keelbox reboot testbox")
 	s.groups["docker"] = []string{"agent"}
-	if _, err := engine.Apply(t.Context(), e, All()); err != nil || !contains(s.userGroups("agent"), "docker") {
-		t.Fatalf("unmanaged Docker membership changed or apply failed: %v", err)
+	if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "gpasswd -d agent docker") || !contains(s.userGroups("agent"), "docker") {
+		t.Fatalf("unmanaged Docker membership changed or missed: %v", err)
 	}
 	e.Cfg = testConfig(t, permissionsYAML("full"))
 	s.Calls = nil
@@ -267,6 +268,33 @@ func TestDoctorCannotCompareProcessGroups(t *testing.T) {
 		f := verifyAgentSudo(t.Context(), e)
 		if f.Level != engine.LevelWarn || !f.Flaky || !strings.Contains(f.Detail, "running processes") || !strings.HasSuffix(f.Detail, "keelbox doctor testbox") {
 			t.Errorf("%s %+v: %+v", tc.cmd, tc.result, f)
+		}
+	}
+}
+
+func TestContainerUIDOverlap(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	s.groups["root"] = nil
+	s.gids["root"] = 0
+	id := strings.Repeat("a", 64)
+	for _, path := range []string{
+		"/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod123.slice/cri-containerd-" + id + ".scope",
+		"/kubepods/burstable/pod123/" + id,
+		"/system.slice/k3s.service/kubepods/besteffort/pod123/" + id,
+		"/system.slice/cri-containerd-" + id + ".scope",
+		"/system.slice/containerd.service/k8s.io/" + id,
+		"/containerd/" + id,
+		"/machine.slice/libpod-" + id + ".scope",
+		"/system.slice/libpod-" + id + ".scope",
+	} {
+		s.OK(agentGroupPS, groupRows("1002")+"0::"+path+" 0,1002\n")
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+		s.OK(agentGroupPS, groupRows()+"0::/user.slice"+path+" 0,1002\n")
+		if f := verifyAgentSudo(t.Context(), e); f.Level != engine.LevelFail {
+			t.Errorf("ignored user slice: %s", path)
 		}
 	}
 }

@@ -90,7 +90,7 @@ func (h *hetznerCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 }
 
 func (h *hetznerCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH *bool) ([]string, string, error) {
-	f, changes, err := hetzner.EnsureFirewall(ctx, h.cl, h.cfg, srv.raw.(*hetzner.Server).ID, publicSSH)
+	f, changes, err := hetzner.EnsureFirewall(ctx, h.cl, h.cfg, srv.raw.(*hetzner.Server).ID, publicSSH, srv.sshPorts...)
 	if err != nil {
 		return changes, "", err
 	}
@@ -116,8 +116,8 @@ func (h *hetznerCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH f
 		row("warn", "cloud-firewall", f.Name+" attached ("+hetzner.DescribeRules(f.Rules)+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return 0
 	}
-	if !hetzner.SameRules(f.Rules, hetzner.FirewallRules(open)) {
-		row("FAIL", "cloud-firewall", f.Name+" rules ("+hetzner.DescribeRules(f.Rules)+") differ from what the box needs ("+hetzner.DescribeRules(hetzner.FirewallRules(open))+"). Run keelbox apply "+box)
+	if !hetzner.SameRules(f.Rules, hetzner.FirewallRules(open, srv.sshPorts...)) {
+		row("FAIL", "cloud-firewall", f.Name+" rules ("+hetzner.DescribeRules(f.Rules)+") differ from what the box needs ("+hetzner.DescribeRules(hetzner.FirewallRules(open, srv.sshPorts...))+"). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"

@@ -68,7 +68,8 @@ func TestDestroyAsksAboutWorkOnlyOnTheBox(t *testing.T) {
 	api, _ := destroyBox(t, workOnBox, nil, true)
 	code, out := destroy(t, options{}, "\n")
 	want := "keelbox: checking acme for work that exists only there\n" +
-		"~/projects on acme holds work that exists nowhere else:\n" +
+		"keelbox: " + workLimits + "\n" +
+		"~/projects on acme may hold work that exists nowhere else:\n" +
 		"  shop          not a git repository\n" +
 		"  api           3 uncommitted changes, 2 commits not pushed\n" +
 		"  blog          1 commit not pushed\n" +
@@ -104,7 +105,7 @@ func TestDestroyRefusesWithoutATerminal(t *testing.T) {
 		api, _ := destroyBox(t, workOnBox, nil, false)
 		code, out := destroy(t, o, "y\nacme\n")
 		if code != 1 || deleted(api) || !strings.Contains(out, "shop          not a git repository") ||
-			!strings.HasSuffix(out, "keelbox: not deleted: acme holds work that exists nowhere else. Push it or copy it off first. To delete it with the server, run keelbox destroy acme --yes --discard-work\n") ||
+			!strings.HasSuffix(out, "keelbox: not deleted: acme may hold work that exists nowhere else. Push it or copy it off first. To delete it with the server, run keelbox destroy acme --yes --discard-work\n") ||
 			strings.Contains(out, "[y/N]") {
 			t.Errorf("%+v: exit %d, deleted %v\n%s", o, code, deleted(api), out)
 		}
@@ -149,7 +150,7 @@ func TestDestroyWithNothingOnlyOnTheBox(t *testing.T) {
 	for _, p := range []*snapshot.Projects{cleanBox, {Dir: "~/projects"}} {
 		api, _ := destroyBox(t, p, nil, false)
 		code, out := destroy(t, options{yes: true}, "")
-		if code != 0 || !deleted(api) || !strings.Contains(out, "keelbox: no work that is only on acme: "+p.Summary()) {
+		if code != 0 || !deleted(api) || !strings.Contains(out, "keelbox: no local work detected on acme: "+p.Summary()) || !strings.Contains(out, "Docker volumes and databases") {
 			t.Errorf("%+v: exit %d\n%s", p, code, out)
 		}
 	}
@@ -322,6 +323,21 @@ func TestDestroyWorkAdvice(t *testing.T) {
 		code := destroyWorkCheck(t.Context(), cfg, "", options{}, p, &out, &out)
 		if code != 1 || !strings.HasSuffix(out.String(), tc.want) || tc.agent && strings.Contains(out.String(), "--discard-work") {
 			t.Errorf("want ending %q, got exit %d\n%s", tc.want, code, out.String())
+		}
+	}
+}
+
+func TestDestroyRefusesOldProjectsAnswer(t *testing.T) {
+	// The old probe gave exactly this answer when cd failed.
+	s, err := snapshot.Parse([]byte(`{"status":1,"box":"acme","projects":{"dir":"~/projects","total":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, terminal := range []bool{false, true} {
+		api, _ := destroyBox(t, s.Projects, nil, terminal)
+		code, out := destroy(t, options{yes: true}, "\n")
+		if code == 0 || deleted(api) || !strings.Contains(out, "could not check") || strings.Contains(out, "Delete it without knowing?") != terminal {
+			t.Errorf("terminal %v, deleted %v, exit %d\n%s", terminal, deleted(api), code, out)
 		}
 	}
 }

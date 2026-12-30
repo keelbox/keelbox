@@ -10,6 +10,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -295,8 +296,8 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	return out
 }
 
-// verifyPreviewFirewall checks that no UFW rule admits the preview ports on
-// any interface but tailscale0. The tailnet rule admits them there.
+// Check the numbered rules so the owner can identify the offending
+// entry even when earlier rules admit only this machine or its containers.
 func verifyPreviewFirewall(ctx context.Context, e *engine.Env) engine.Finding {
 	const mod = "previews"
 	if !e.Cfg.FirewallEnabled() {
@@ -314,16 +315,32 @@ func verifyPreviewFirewall(ctx context.Context, e *engine.Env) engine.Finding {
 	skip := e.Cfg.PreviewSkipped()
 	for line := range strings.SplitSeq(out, "\n") {
 		index, rule, numbered := strings.Cut(line, "]")
-		if !numbered || !strings.Contains(rule, "ALLOW") || strings.Contains(rule, "on tailscale0") {
+		rule, _, _ = strings.Cut(rule, "#")
+		f := strings.Fields(rule)
+		i := slices.Index(f, "ALLOW")
+		if !numbered || i < 1 || !portRuleOverlaps(f[0], lo, hi, skip) {
+			continue
+		}
+		var r inventory.Inbound
+		if on := slices.Index(f[:i], "on"); on >= 0 && on+1 < i {
+			r.Interface = f[on+1]
+		}
+		from := f[i+1:]
+		if len(from) > 0 && from[0] == "IN" {
+			from = from[1:]
+		}
+		if len(from) > 0 {
+			r.From = from[0]
+		}
+		if r.Interface == "tailscale0" || s.localOnly(r) {
 			continue
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(index, "[")))
-		f := strings.Fields(rule)
-		if err == nil && n > 0 && len(f) >= 2 && portRuleOverlaps(f[0], lo, hi, skip) {
+		if err == nil && n > 0 {
 			return fail(mod, "firewall", "a ufw rule admits preview ports off the tailnet ("+strings.TrimSpace(line)+"). As owner, check its number with "+adminCommand(e, "sudo ufw status numbered")+", then if unchanged run sudo ufw delete "+strconv.Itoa(n))
 		}
 	}
-	detail := fmt.Sprintf("ports %d-%d admitted only on tailscale0", lo, hi)
+	detail := fmt.Sprintf("ports %d-%d from other computers admitted only on tailscale0", lo, hi)
 	if note := e.Cfg.PreviewSkipNote(); note != "" {
 		detail += "; " + note
 	}

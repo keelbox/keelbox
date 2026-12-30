@@ -51,6 +51,13 @@ Each computer has 15 minutes for initial review. Invite allows five minutes per 
 
 Two boxes may share a name. Check the fingerprints against the box's console. If you want to replace the existing registration, save any local edits first. On the new computer, `keelbox forget acme` removes that computer's registration of the existing box. Run `keelbox invite acme` on the first computer, then `keelbox join` on the new one.
 
+### UFW cannot confirm SSH access
+
+A VPN connection to the LAN address can hide the interface. Run the printed `sudo ufw prepend allow` command and retry.
+
+If the client stays unknown because `SSH_CONNECTION` is malformed or your login lacks sudo and needs `su -`, admit SSH in UFW, use the provider's console or set `host.firewall.enabled: false`.
+For automation, run without `become` or use `sudo --preserve-env=SSH_CONNECTION`.
+
 ### Public SSH stays open
 
 `public SSH stays open: ...` after an apply, or a `public-ssh` warning in doctor. keelbox closes SSH from the internet only once it has reached the box over the tailnet. If the box is not on the tailnet:
@@ -253,9 +260,9 @@ keelbox up acme
 
 ### The agent's sudo rights
 
-In `auto` or `manual`, run `keelbox apply acme` for `agent-not-sudo`. It removes the agent from `sudo` and deletes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Keep the group's rule.
+In `auto` or `manual`, apply stops and doctor fails if the agent has a sudo rule or privileged group. Remove the named grant as admin. For example, run `sudo gpasswd -d agent sudo` for a supplementary group. Keep the group's rule.
 
-`agent-sudo` fails on a listed rule or an inconclusive sudo check. If all refuse the agent, a skipped line or another diagnostic gives a warning. Apply only warns.
+Apply removes its own `91-keelbox-agent` rule. Replacing local rules there or removing `sudo` or `docker` membership needs `--adopt`. An inconclusive sudo answer fails. Diagnostics alongside refusals warn.
 
 Check the named program as admin. Substitute your agent's name.
 
@@ -278,7 +285,7 @@ For direct or primary group grants, edit the named file with `sudo visudo -f /et
 
 Classic sudo can honour groups a process holds even when `sudo -l -U agent` refuses the account.
 
-In `auto` and `manual`, `agent-sudo` fails on extra groups matching `sudo`, a [sudoers group](../security-model.md#agent-to-root-through-package-requests) or, where keelbox manages Docker, `docker`. An incomplete check warns. Apply only warns.
+In `auto` and `manual`, a process retaining a privileged group, including `docker` or a [sudoers group](../security-model.md#agent-to-root-through-package-requests), stops apply and fails doctor. An incomplete process check warns.
 
 For a supplementary `%build` grant, run `sudo gpasswd -d agent build` as admin. After removing membership, run `keelbox reboot acme` to end old processes. If the group returns, check systemd units with `User=agent` for `Group=build` or `SupplementaryGroups=build`. Substitute your account and group.
 
@@ -315,7 +322,7 @@ Keep the admin session open while testing a new connection. If no file is named,
 | `docker-system-socket` | the agent can use root's Docker daemon | as the admin: `ls -l /var/run/docker.sock` |
 | `docker-inbound-guard` | the firewall chain for containers' published ports is missing | as the admin: `sudo systemctl restart keelbox-docker-guard` |
 
-Where keelbox manages Docker, `keelbox apply acme` removes the agent from the `docker` group and reinstalls the guard.
+Check `id agent` and `getfacl /var/run/docker.sock`. Remove the grant shown by doctor and correct the daemon's socket settings so a restart does not restore it.
 
 ### The network limits
 

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // The box's Cloud Firewall, kept like the Hetzner one
@@ -65,10 +67,12 @@ type Firewall struct {
 func FirewallName(box string) string { return "keelbox-" + box }
 
 // InboundRules are the inbound rules for a box.
-func InboundRules(publicSSH bool) []Rule {
+func InboundRules(publicSSH bool, sshPorts ...int) []Rule {
 	rules := []Rule{{Protocol: "udp", Ports: TailscalePort, Sources: &Peers{Addresses: anywhere}}}
 	if publicSSH {
-		rules = append(rules, Rule{Protocol: "tcp", Ports: "22", Sources: &Peers{Addresses: anywhere}})
+		for _, p := range provider.SSHPorts(sshPorts) {
+			rules = append(rules, Rule{Protocol: "tcp", Ports: strconv.Itoa(p), Sources: &Peers{Addresses: anywhere}})
+		}
 	}
 	return rules
 }
@@ -89,21 +93,23 @@ func ports(r Rule) string {
 	return r.Ports
 }
 
-// HasPublicSSH reports whether a firewall admits TCP port 22.
-func HasPublicSSH(f *Firewall) bool {
-	for _, r := range f.Inbound {
-		if r.Protocol != "tcp" {
-			continue
-		}
-		p := ports(r)
-		if p == "all" || p == "22" {
-			return true
-		}
-		if lo, hi, ok := strings.Cut(p, "-"); ok {
-			l, err1 := strconv.Atoi(lo)
-			h, err2 := strconv.Atoi(hi)
-			if err1 == nil && err2 == nil && l <= 22 && 22 <= h {
+// HasPublicSSH reports whether a firewall admits any of the SSH ports.
+func HasPublicSSH(f *Firewall, sshPorts ...int) bool {
+	for _, port := range provider.SSHPorts(sshPorts) {
+		for _, r := range f.Inbound {
+			if r.Protocol != "tcp" {
+				continue
+			}
+			p := ports(r)
+			if p == "all" || p == fmt.Sprint(port) {
 				return true
+			}
+			if lo, hi, ok := strings.Cut(p, "-"); ok {
+				l, err1 := strconv.Atoi(lo)
+				h, err2 := strconv.Atoi(hi)
+				if err1 == nil && err2 == nil && l <= port && port <= h {
+					return true
+				}
 			}
 		}
 	}
@@ -239,7 +245,7 @@ func firewallArgs(f *Firewall) []string {
 // to the box's tag. publicSSH nil keeps the current SSH rule (SSH is
 // admitted on a new firewall). It returns the firewall and a description
 // of each change made.
-func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool) (*Firewall, []string, error) {
+func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool, sshPorts ...int) (*Firewall, []string, error) {
 	f, err := FindFirewall(ctx, cl, box)
 	if err != nil {
 		return nil, nil, err
@@ -250,7 +256,7 @@ func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool
 			return nil, nil, err
 		}
 		ssh := publicSSH == nil || *publicSSH
-		want := &Firewall{Name: FirewallName(box), Inbound: InboundRules(ssh), Outbound: OutboundRules(), Tags: []string{BoxTag(box)}}
+		want := &Firewall{Name: FirewallName(box), Inbound: InboundRules(ssh, sshPorts...), Outbound: OutboundRules(), Tags: []string{BoxTag(box)}}
 		var made []Firewall
 		if err := cl.compute(ctx, &made, "firewall", "create", firewallArgs(want)...); err != nil {
 			return nil, nil, err
@@ -260,11 +266,20 @@ func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool
 		}
 		return want, []string{fmt.Sprintf("created firewall %s (%s) for Droplets tagged %s", want.Name, DescribeRules(want.Inbound), BoxTag(box))}, nil
 	}
-	ssh := HasPublicSSH(f)
+	if publicSSH == nil && len(sshPorts) > 0 {
+		var specs []string
+		for _, r := range f.Inbound {
+			if r.Protocol == "tcp" {
+				specs = append(specs, r.Ports)
+			}
+		}
+		sshPorts = provider.RestoreSSHPorts(sshPorts, specs)
+	}
+	ssh := HasPublicSSH(f, sshPorts...)
 	if publicSSH != nil {
 		ssh = *publicSSH
 	}
-	in, out := InboundRules(ssh), OutboundRules()
+	in, out := InboundRules(ssh, sshPorts...), OutboundRules()
 	if SameRules(f.Inbound, in) && SameRules(f.Outbound, out) {
 		return f, nil, nil
 	}

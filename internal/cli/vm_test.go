@@ -339,6 +339,13 @@ func TestVMDestroyChecksTheWork(t *testing.T) {
 	old := boxProjects
 	t.Cleanup(func() { boxProjects = old })
 	boxProjects = func(context.Context, *config.Config, string, options) (*snapshot.Projects, error) {
+		return nil, nil
+	}
+	wantRun(t, 1, "could not check devbox", "destroy", "devbox", "--yes")
+	if len(lima.Instances) != 1 {
+		t.Fatal("deleted VM after a failed scan")
+	}
+	boxProjects = func(context.Context, *config.Config, string, options) (*snapshot.Projects, error) {
 		return &snapshot.Projects{}, nil
 	}
 	var out bytes.Buffer

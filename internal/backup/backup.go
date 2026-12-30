@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/events"
+	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -117,7 +119,7 @@ func restic(e *engine.Env, args ...string) system.Cmd {
 }
 
 // cleanEnv starts a reader or writer with nothing of restic's environment.
-var cleanEnv = []string{"env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+var cleanEnv = []string{"env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "LANGUAGE="}
 
 // asAccount prefixes a command so it runs as account, or as root.
 func asAccount(account string, cmd ...string) []string {
@@ -128,12 +130,15 @@ func asAccount(account string, cmd ...string) []string {
 	return append(base, cmd...)
 }
 
-// tarCreate archives the current directory. Exit 1 ("some files changed
-// while being read") is normal on a live home and still a usable archive.
+// Keep a usable archive even on a failed read, but count the warnings.
+// GNU tar only reports a filesystem boundary in verbose mode. Discard its
+// file listing, keep stderr and suppress ordinary changes on a live home,
+// sockets and intentional cache exclusions.
 const tarCreate = `cd "$1" || exit 2
 shift
 tar --create --file=- --one-file-system --ignore-failed-read --exclude-caches \
-  --warning=no-file-changed --warning=no-file-removed --warning=no-file-shrank --warning=no-file-ignored "$@" .
+  --verbose --index-file=/dev/null --quoting-style=c --warning=xdev --warning=failed-read \
+  --warning=no-cachedir --warning=no-file-changed --warning=no-file-removed --warning=no-file-shrank --warning=no-file-ignored "$@" .
 rc=$?
 [ "$rc" -le 1 ] || exit "$rc"`
 
@@ -149,14 +154,21 @@ func ReaderCommand(s Source, exclude []string) []string {
 // Status is the last run, kept root-only for doctor and status.
 type Status struct {
 	LastAttempt time.Time `json:"last_attempt"`
-	// LastSuccess is the last run that saved a snapshot of every path,
-	// whether or not the retention policy then ran.
+	// LastSuccess is the last run with a complete snapshot of every
+	// path, whether or not the retention policy then ran.
 	LastSuccess time.Time `json:"last_success,omitempty"`
 	// Repository is the repository known to exist, so later runs skip
 	// the init attempt.
 	Repository string   `json:"repository,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	Snapshots  []string `json:"snapshots,omitempty"`
+	// Skipped counts failed reads and filesystem boundaries. Only the
+	// root-only report keeps names. A complete run resets the alert.
+	Skipped      int      `json:"skipped,omitempty"`
+	Examples     []string `json:"examples,omitempty"`
+	Mounts       []string `json:"mounts,omitempty"`
+	LastComplete []string `json:"last_complete,omitempty"`
+	Alerted      bool     `json:"alerted,omitempty"`
 	// LastRetention is the last run whose retention policy (forget and
 	// prune) succeeded; RetentionError is why the latest one failed after
 	// the snapshots were saved (docs/adr/0108-unreadable-snapshots.md).
@@ -305,29 +317,108 @@ type summary struct {
 	TotalDuration float64 `json:"total_duration"`
 }
 
+var snapshotID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+
 func parseSummary(out string) (summary, bool) {
 	for _, l := range strings.Split(out, "\n") {
 		var s summary
 		if json.Unmarshal([]byte(l), &s) == nil && s.MessageType == "summary" {
-			return s, true
+			return s, snapshotID.MatchString(s.SnapshotID)
 		}
 	}
 	return summary{}, false
 }
 
+// tarWarnings counts tar's diagnostics, which restic 0.20 forwards as
+// "subprocess PROGRAM: tar: ...". GNU tar quotes names on one line. Keep
+// a separate sample of mount points so unreadable files cannot crowd them
+// out. Never pass an account's text to doctor or an event.
+func (st *Status) tarWarnings(source, stderr string) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if strings.HasPrefix(line, "subprocess ") {
+			_, line, _ = strings.Cut(line, ": ")
+		}
+		msg, ok := strings.CutPrefix(line, "tar: ")
+		// A directory entry can disappear between listing and opening it.
+		// Failure to enter the source directory itself still fails the reader.
+		if !ok || strings.HasSuffix(msg, ": file changed as we read it") ||
+			strings.HasSuffix(msg, ": File removed before we read it") ||
+			strings.HasSuffix(msg, ": No such file or directory") {
+			continue
+		}
+		st.Skipped++
+		sample := &st.Examples
+		if strings.HasSuffix(msg, ": file is on a different filesystem; not dumped") {
+			sample = &st.Mounts
+		}
+		if len(*sample) < 3 {
+			name := []rune(plain.Line(source + " " + msg))
+			if len(name) > 200 {
+				name = append(name[:199], '…')
+			}
+			*sample = append(*sample, string(name))
+		}
+	}
+}
+
+func (st Status) printSkipped(out io.Writer) {
+	fmt.Fprintf(out, "Partial backup, %d skipped. Check permissions and back up other file systems separately.\n", st.Skipped)
+	for _, group := range [][]string{st.Mounts, st.Examples} {
+		for _, example := range group {
+			fmt.Fprintln(out, "  "+plain.Line(example))
+		}
+	}
+	if len(st.LastComplete) > 0 {
+		fmt.Fprint(out, "Last complete backup:")
+		for _, id := range st.LastComplete {
+			fmt.Fprint(out, " "+short(id))
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+func (st *Status) alert(e *engine.Env) error {
+	fields := map[string]string{"fix": "keelbox backup " + e.Cfg.Box}
+	if st.Skipped > 0 {
+		fields["detail"] = fmt.Sprintf("partial backup, %d skipped", st.Skipped)
+		fields["fix"] += " --list"
+	}
+	_, err := events.Emit(e.X, events.Event{Source: events.SourceBackup, Kind: "backup-failed", Level: events.Warn,
+		Box: e.Cfg.Box, Time: st.LastAttempt, Key: "backup", Fields: fields})
+	return err
+}
+
 // Run backs up every source, then applies the retention policy and prunes.
-// The status file records the outcome either way. A run that saved every
-// path's snapshot counts as a success even when the retention policy then
-// fails: the status keeps that failure apart, and Run still returns it.
+// Only a complete run may advance LastSuccess and run retention. Failure
+// of retention itself does not invalidate the snapshots just saved.
 func Run(ctx context.Context, e *engine.Env, out io.Writer) error {
 	prev, _ := ReadStatus(e)
 	st := Status{LastAttempt: time.Now().UTC(), LastSuccess: prev.LastSuccess, Repository: prev.Repository,
 		LastRetention: prev.LastRetention, RetentionError: prev.RetentionError}
+	if prev.Repository == e.Cfg.Backup.Repository {
+		st.LastComplete = prev.LastComplete
+		if prev.Error == "" {
+			st.LastComplete = prev.Snapshots
+		}
+	}
 	err := backUp(ctx, e, out, &st)
+	if st.Skipped > 0 {
+		st.printSkipped(out)
+		err = errors.Join(err, fmt.Errorf("partial backup, %d skipped. See keelbox backup %s --list", st.Skipped, e.Cfg.Box))
+	}
 	if err != nil {
 		st.Error = err.Error()
+		st.Alerted = prev.Alerted
+		if !st.Alerted {
+			if aerr := st.alert(e); aerr != nil {
+				err = fmt.Errorf("%w. Could not queue the alert (%v). Retry with keelbox backup %s", err, aerr, e.Cfg.Box)
+			} else {
+				st.Alerted = true
+			}
+		}
 	} else {
 		st.LastSuccess = st.LastAttempt
+		st.LastComplete = nil
 		if err = retain(ctx, e, out); err != nil {
 			st.RetentionError = err.Error()
 			err = fmt.Errorf("the snapshots are saved, but %w", err)
@@ -335,8 +426,8 @@ func Run(ctx context.Context, e *engine.Env, out io.Writer) error {
 			st.LastRetention, st.RetentionError = st.LastAttempt, ""
 		}
 	}
-	if werr := writeStatus(e, st); werr != nil && err == nil {
-		err = werr
+	if werr := writeStatus(e, st); werr != nil {
+		err = errors.Join(err, fmt.Errorf("could not save backup status (%v). Check %s and retry with keelbox backup %s", werr, StateDir, e.Cfg.Box))
 	}
 	return err
 }
@@ -358,15 +449,22 @@ func backUp(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error
 			"--stdin-filename", strings.TrimPrefix(s.File(), "/"), "--stdin-from-command", "--"}
 		args = append(args, ReaderCommand(s, e.Cfg.BackupExclude())...)
 		r, err := e.X.Run(ctx, restic(e, args...))
+		before := st.Skipped
+		st.tarWarnings(s.Path, r.Stderr)
 		if err != nil {
-			// Not explained: backup loads no snapshot, and its error can
-			// carry what the account's tar wrote.
-			return fmt.Errorf("back up %s: %w", s.Path, err)
+			return fmt.Errorf("back up %s: %w. Fix the error and run keelbox backup %s", s.Path, err, e.Cfg.Box)
 		}
-		sum, _ := parseSummary(r.Stdout)
+		sum, ok := parseSummary(r.Stdout)
+		if !ok {
+			return fmt.Errorf("restic returned no valid snapshot ID for %s. Check keelbox backup %s --list", s.Path, e.Cfg.Box)
+		}
 		st.Snapshots = append(st.Snapshots, sum.SnapshotID)
-		fmt.Fprintf(out, "backed up %s as %s: snapshot %s, %s read, %s new in the repository\n",
-			s.Path, s.Account, short(sum.SnapshotID), size(sum.TotalBytes), size(sum.DataAdded))
+		verb := "backed up"
+		if before != st.Skipped {
+			verb = "partially backed up"
+		}
+		fmt.Fprintf(out, "%s %s as %s: snapshot %s, %s read, %s new in the repository\n",
+			verb, s.Path, s.Account, short(sum.SnapshotID), size(sum.TotalBytes), size(sum.DataAdded))
 	}
 	return nil
 }
@@ -374,7 +472,12 @@ func backUp(ctx context.Context, e *engine.Env, out io.Writer, st *Status) error
 // retain applies the retention policy and prunes.
 func retain(ctx context.Context, e *engine.Env, out io.Writer) error {
 	d, w, m := e.Cfg.KeepPolicy()
-	args := []string{"forget", "--quiet", "--host", e.Cfg.Box, "--tag", Tag, "--group-by", "host,tags", "--prune"}
+	args := []string{"forget", "--quiet", "--host", e.Cfg.Box, "--group-by", "host,tags", "--prune"}
+	// A removed path might have a partial snapshot newer than its last
+	// complete one. Only prune groups just given a complete replacement.
+	for _, s := range Sources(e) {
+		args = append(args, "--tag", Tag+","+PathTag+s.Path)
+	}
 	for _, k := range []struct {
 		flag string
 		n    int
@@ -578,12 +681,15 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 
 // List prints the snapshots.
 func List(ctx context.Context, e *engine.Env, out io.Writer) error {
+	if st, ok := ReadStatus(e); ok && st.Skipped > 0 && st.Repository == e.Cfg.Backup.Repository {
+		st.printSkipped(out)
+	}
 	ss, err := Snapshots(ctx, e)
 	if err != nil {
 		return err
 	}
 	if len(ss) == 0 {
-		fmt.Fprintln(out, "No snapshots yet. Run keelbox backup.")
+		fmt.Fprintf(out, "No snapshots yet. Run keelbox backup %s\n", e.Cfg.Box)
 		return nil
 	}
 	fmt.Fprintf(out, "%-10s %-20s %-10s %s\n", "SNAPSHOT", "TIME (UTC)", "SIZE", "PATH")

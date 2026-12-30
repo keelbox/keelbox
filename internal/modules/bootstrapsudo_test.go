@@ -46,7 +46,7 @@ func TestBootstrapSudoersRemovedByTheAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := s.Stat(f); st.Exists || len(res.Changes) != 1 || res.Changes[0].Step != BootstrapSudoersStep || !strings.Contains(res.Changes[0].Detail, f+", which gives sam sudo without a password") {
+	if st, _ := s.Stat(f); st.Exists || len(res.Changes) != 3 || res.Changes[1].Step != BootstrapSudoersStep || !strings.Contains(res.Changes[1].Detail, f+", which gives sam sudo without a password") {
 		t.Fatalf("admin apply: %+v", res.Changes)
 	}
 	for _, x := range engine.Doctor(ctx, e, All()) {
@@ -56,16 +56,17 @@ func TestBootstrapSudoersRemovedByTheAdmin(t *testing.T) {
 	}
 }
 
-// On the machine itself sudo can ask, so the file goes in the first apply.
-func TestBootstrapSudoersRemovedLocally(t *testing.T) {
+// Local sudo does not prove that the admin can log in over SSH.
+func TestBootstrapSudoersKeptLocally(t *testing.T) {
 	s := newSim(t)
 	s.AddFile("/etc/sudoers.d/90-keelbox-bootstrap", "alex ALL=(ALL) NOPASSWD:ALL\n", 0o440)
 	e := simEnv(t, s, testConfig(t, ""))
 	e.Facts.InvokingUser = "alex"
+	e.SSHConnection = ""
 	if _, err := engine.Apply(context.Background(), e, All()); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := s.Stat("/etc/sudoers.d/90-keelbox-bootstrap"); st.Exists {
-		t.Error("left in place on a local apply")
+	if st, _ := s.Stat("/etc/sudoers.d/90-keelbox-bootstrap"); !st.Exists || s.has(sshdDropIn) {
+		t.Error("removed access on a local apply")
 	}
 }

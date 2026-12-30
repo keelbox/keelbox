@@ -6,7 +6,7 @@ keelbox backup acme --list    # list snapshots
 keelbox restore acme          # restore the latest snapshot into a new directory
 ```
 
-keelbox backs the box up with restic, daily unless you set a schedule, to S3-compatible storage you choose, such as Backblaze B2, Cloudflare R2, AWS S3 or MinIO. Snapshots are encrypted with a password that you and the box hold. Backups are off until the config has `backup.repository`.
+Set `backup.repository` to enable daily encrypted restic backups to S3-compatible storage.
 
 ## Set it up
 
@@ -34,11 +34,15 @@ keelbox backs the box up with restic, daily unless you set a schedule, to S3-com
 
 4. Run `keelbox apply acme`, then `keelbox backup acme` to make the first snapshot.
 
-Without the password no snapshot can be read, and the box holds the only other copy, so keep one more somewhere you trust.
+Keep another copy of the password off the box. You need it to restore.
 
 ## What is backed up
 
-The agent's home: its projects, settings and the agent CLIs' sign-ins. Package stores, caches and the agent CLIs' releases are left out, since apply reinstalls them, and so is the agent's Docker storage: container images and volumes are not backed up. The schedule, retention and paths are in the [config reference](../reference/config.md#backup).
+By default, keelbox backs up the agent's home, including projects, settings and CLI sign-ins. Backups omit package stores, caches, CLI releases and Docker storage, including volumes. See [paths and exclusions](../reference/config.md#backup).
+
+Each path stays on one file system. Files can change or disappear during the read. Unreadable files and skipped mount points make the run **partial**. `keelbox backup acme` exits 1, counts skips and names a few. A missing snapshot ID fails the run.
+
+After a partial run, `keelbox backup acme --list` shows sample names and the last complete snapshot IDs recorded on this box. Keep these IDs elsewhere too. Fix read permissions. For another file system, add its path to `backup.paths` and exclude the mount from its parent. Run `keelbox apply acme`, then `keelbox backup acme`. Only complete runs advance the success time and prune the paths backed up. Repeated partial runs use more storage.
 
 ## Restore
 
@@ -49,21 +53,21 @@ keelbox restore acme --target /home/agent/old    # into a new or empty directory
 keelbox restore acme --overwrite                 # over the original path
 ```
 
-`--overwrite` replaces the files the snapshot has and leaves the others. To restore onto a new box, apply a config with the same `box`, which selects the snapshots, `repository` and password. Then restore before its first scheduled backup, or name a snapshot from `keelbox backup acme --list`: that backup, of a new home, becomes the latest.
+The latest snapshot can be partial. Name a complete snapshot to use it. `--overwrite` replaces archived files and leaves others alone. On a new box, apply the same `box`, repository and password. Restore before its first backup or name the snapshot.
 
 ## Health
 
-`keelbox status acme` shows the last successful backup. `keelbox doctor acme` warns until the first backup succeeds, when the latest failed, or when snapshots are saved but the retention policy failed, and fails when the timer is not running, the box's copy of either file is missing or not root's with mode 600, or no backup has succeeded within `backup.stale_after` (48 hours by default). The log is `sudo journalctl -u keelbox-backup.service`, in `keelbox ssh acme --admin`.
+`keelbox status acme` and `keelbox doctor acme` report partial backups. Doctor warns until a backup succeeds. The first failed or partial run raises `backup-failed`. A complete run resets the alert. Doctor warns about failed retention and fails when the timer stops, credentials fail ownership or mode checks, or the last success exceeds `backup.stale_after` (default 48 hours).
 
 ## A snapshot restic cannot read
 
-A snapshot file damaged in the bucket stops restic at it, whichever box made it, so retention, `--list` and restoring the latest fail. Backups still land, and a restore that names its snapshot still works. The error names the file and ends with the fix:
+A damaged snapshot from any box stops retention, listing and restoring the latest. Backups and named restores still work. The error identifies the file to remove.
 
 ```sh
 keelbox backup acme --remove-unreadable 1d204771
 ```
 
-This runs restic's `repair snapshots --forget` for that file only, and refuses a snapshot that is not damaged, such as one restic reads or one the bucket key may not fetch. The damaged snapshot cannot be restored by anyone, so nothing more is lost; if several are damaged, each error names the next.
+This runs restic's `repair snapshots --forget` for that file. It refuses readable files and access errors. Repeat for each damaged file.
 
 ## Who can read a backup
 

@@ -6,12 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -109,6 +111,7 @@ type upRunner interface {
 	// impact runs keelbox plan --impact for cfg on the machine, as user
 	// over SSH: what the first apply would change there. Changes nothing.
 	impact(ctx context.Context, cfg *config.Config, o options) (impactReport, error)
+	plan(ctx context.Context, cfg *config.Config, o options) ([]byte, error)
 }
 
 // wizard is one run of keelbox up.
@@ -371,7 +374,7 @@ func cmdUp(ctx context.Context, o options, pos []string, p *prompt.Prompter, run
 	}()
 	stopSaid.Store(true) // up says what a Ctrl-C at one of its questions means
 	setInterruptNote("") // while asking, Ctrl-C ends the question; nothing has changed
-	code, err := w.up(ctx, pos)
+	code, err := w.up(provider.WithSSHRetry(ctx, quietFor, stderr), pos)
 	if isRegistered(w.box) {
 		noteBoxUsed(w.box) // offered first the next time a command names no box
 	}
@@ -822,7 +825,7 @@ func (w *wizard) configure(ctx context.Context, name string) (*config.Config, up
 		return nil, upState{}, false, err
 	}
 	w.step("Review")
-	if ok, err := w.confirmPlan(&a); err != nil || !ok {
+	if ok, err := w.confirmPlan(ctx, &a); err != nil || !ok {
 		if err == nil {
 			w.declinedGoAhead(name, len(openGated(&a)) > 0, a.tokenStored)
 		}
@@ -1269,8 +1272,23 @@ func (w *wizard) askSize(a *answers, types []hetzner.ServerType) error {
 
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 
+func setSSHHost(s *config.Starter, address string) {
+	s.SSHHost = address
+	if host, p, err := net.SplitHostPort(s.SSHHost); err == nil {
+		s.SSHHost = host
+		s.SSHPort, _ = strconv.Atoi(p)
+	}
+}
+
 func validHost(h string) error {
-	if !hostRe.MatchString(h) {
+	if host, p, err := net.SplitHostPort(h); err == nil {
+		port, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || port == 0 {
+			return errors.New("use a port from 1 to 65535, for example 203.0.113.10:2222")
+		}
+		h = host
+	}
+	if !hostRe.MatchString(h) || strings.Contains(h, ":") && net.ParseIP(h) == nil {
 		return errors.New("an IP address or DNS name, such as 203.0.113.10")
 	}
 	return nil
@@ -1306,6 +1324,7 @@ func (w *wizard) askSSH(a *answers) error {
 		s.SSHHost = h
 	}
 	w.remember("host", s.SSHHost)
+	setSSHHost(s, s.SSHHost)
 	switch {
 	case w.o.sshUser != "":
 	case !w.p.Interactive():
@@ -1350,7 +1369,8 @@ func (w *wizard) askSSH(a *answers) error {
 
 func (w *wizard) askCloudInit(a *answers) error {
 	s := &a.starter
-	s.Provider, s.SSHHost = config.ProviderSSH, w.o.host
+	s.Provider = config.ProviderSSH
+	setSSHHost(s, w.o.host)
 	if w.o.host != "" {
 		if err := validHost(w.o.host); err != nil {
 			return fmt.Errorf("--host %q: %v", w.o.host, err)
@@ -1377,7 +1397,10 @@ func (w *wizard) askKey(ctx context.Context, a *answers) error {
 		keys := authorizedKeys()
 		if len(keys) > 0 {
 			s.Keys = keys
-			a.notes = append(a.notes, fmt.Sprintf("both accounts get the %s in ~/.ssh/authorized_keys, the ones that log in here now", plural(len(keys), "key", "keys")))
+			a.notes = append(a.notes, fmt.Sprintf("Both accounts get these keys from %s (~/.ssh/authorized_keys). Each key gives passwordless sudo through the admin account.", a.facts.User))
+			for _, key := range keys {
+				a.notes = append(a.notes, keyLabel(key))
+			}
 			return nil
 		}
 		if !w.p.Interactive() {
@@ -1716,7 +1739,13 @@ func parseAgents(v string) ([]string, error) {
 
 // confirmPlan shows what up is about to do and asks; without a terminal,
 // --yes is the answer.
-func (w *wizard) confirmPlan(a *answers) (bool, error) {
+func (w *wizard) confirmPlan(ctx context.Context, a *answers) (bool, error) {
+	if err := w.reviewAccounts(ctx, a); err != nil {
+		for _, n := range a.notes {
+			fmt.Fprintln(w.out, n)
+		}
+		return false, err
+	}
 	s := a.starter
 	var rows []ui.Line
 	row := func(k, v string) { rows = append(rows, ui.Row(k, v)) }
@@ -1750,9 +1779,9 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 	case viaSSH:
 		user := w.o.sshUser
 		if user == "" {
-			user = "admin"
+			user = firstNonEmpty(s.AdminName, "admin")
 		}
-		row("where", fmt.Sprintf("%s over SSH, first as %s", s.SSHHost, user))
+		row("where", fmt.Sprintf("%s over SSH, first as %s", addr{s.SSHHost, s.SSHPort}, user))
 	case viaVM:
 		rows = append(rows, vmRows(st, a)...)
 		question = "Create the VM and set it up?"
@@ -1808,13 +1837,15 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 	case a.via == viaVM:
 		row("access", "SSH from this computer, and Tailscale from your phone and other computers")
 	case s.NoTailscale:
-		row("access", "SSH only (no Tailscale), open to the LAN and the internet")
+		row("access", "SSH only (no Tailscale), subject to your firewall rules")
 	case s.PublicSSH == string(config.PublicSSHLAN):
-		row("access", "Tailscale; SSH stays open to your LAN and closes to the internet once keelbox reaches the box over Tailscale")
+		row("access", "After an admin apply over Tailscale, sshd refuses internet logins. Your UFW rules still govern LAN access.")
 	case s.PublicSSH == string(config.PublicSSHOpen):
-		row("access", "Tailscale; SSH stays open to the LAN and the internet")
+		row("access", "Tailscale and SSH, subject to your firewall rules")
+	case s.PublicSSH == string(config.PublicSSHClosed):
+		row("access", "After an admin apply over Tailscale, sshd refuses other networks even if Tailscale goes down.")
 	default:
-		row("access", "Tailscale; SSH from outside the tailnet, your LAN included, closes once keelbox reaches the box over it")
+		row("access", "After an admin apply over Tailscale, sshd refuses other networks, including your LAN.")
 	}
 	if len(s.KeyFiles) > 0 {
 		row("ssh key", strings.Join(s.KeyFiles, ", "))
@@ -1843,6 +1874,34 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 		}
 		fmt.Fprint(w.out, "\n"+st.Card(ui.Card{Title: "On " + map[bool]string{true: "this machine", false: s.SSHHost}[a.via == viaLocal] + ", keelbox changes", Lines: lines}))
 		w.showImpact(a)
+		if a.impact != nil {
+			for _, item := range a.impact.Items {
+				if item.NeedsAdopt && !w.o.adopt {
+					return false, fmt.Errorf("replacing these packages stops their containers. To keep them, set runtime.docker: false in a config. To replace them, run keelbox up %s --provider %s --adopt", s.Box, a.via)
+				}
+				if item.Subject == "access check" {
+					return false, errors.New(item.Detail)
+				}
+			}
+		}
+		if w.p.Interactive() && (!w.o.yes || len(openGated(a)) > 0) {
+			fmt.Fprintln(w.out, "Type plan to show every change before deciding.")
+		}
+	}
+	fmt.Fprintln(w.out, "After setup, see the plan with keelbox plan "+s.Box)
+	confirm := func(question string, def bool) (bool, error) {
+		if a.via != viaLocal && a.via != viaSSH {
+			return w.p.Confirm(question, def)
+		}
+		for {
+			answer, err := w.p.Review(question, def)
+			if err != nil || answer != "Plan" {
+				return answer == "Yes", err
+			}
+			if err := w.showPlan(ctx, a); err != nil {
+				return false, err
+			}
+		}
 	}
 	// One question: on a machine in use, the go-ahead is also the yes to
 	// what the first apply would stop there (ADR 0038), and says so.
@@ -1854,7 +1913,7 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 				"--adopt to accept it", "keelbox up "+s.Box+" --provider "+a.via+" --adopt --yes")
 		}
 		fmt.Fprintln(w.out)
-		ok, err := w.p.Confirm(fmt.Sprintf("Go ahead, accepting the %s marked *?", plural(len(open), "item", "items")), false)
+		ok, err := confirm(fmt.Sprintf("Go ahead, accepting the %s marked *?", plural(len(open), "item", "items")), false)
 		if ok {
 			a.adopt = true
 		}
@@ -1875,7 +1934,7 @@ func (w *wizard) confirmPlan(a *answers) (bool, error) {
 		}
 		return false, w.needFlag("confirmation", "--yes", example)
 	}
-	return w.p.Confirm(question, true)
+	return confirm(question, true)
 }
 
 // uploadKey puts the SSH key in the Hetzner project, reusing a copy.
@@ -2065,13 +2124,13 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 			return 2, fmt.Errorf("--host %q: %v", host, err)
 		}
 		s := *st.Pending
-		s.SSHHost = host
+		setSSHHost(&s, host)
 		c, err := writeBoxConfig(s)
 		if err != nil {
 			return 1, err
 		}
 		cfg = c
-		st.Pending, st.Address = nil, host
+		st.Pending, st.Address = nil, s.SSHHost
 		w.logf("wrote %s", tildePath(boxConfigPath(box)))
 		if err := w.run.firstContact(ctx, cfg, st.HostKey, w.out); err != nil {
 			return 1, fmt.Errorf("%w\nCheck the server is running with the cloud-config above, then: keelbox up %s", err, box)
@@ -2084,13 +2143,14 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 
 	if !st.done(stageApplied) {
 		w.step("Set up")
+		retry := st.Applying
 		if !st.Applying {
 			st.Applying = true
 			if err := saveUpState(box, st); err != nil {
 				return 1, err
 			}
 		}
-		code := w.firstApply(ctx, cfg, &st)
+		code := w.firstApply(ctx, cfg, &st, retry)
 		for code != 0 && w.refused != nil {
 			// The cloud created nothing: the box is as it was before the
 			// create, and where it is created may change.
@@ -2106,7 +2166,7 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 			if err := saveUpState(box, st); err != nil {
 				return 1, err
 			}
-			code = w.firstApply(ctx, cfg, &st)
+			code = w.firstApply(ctx, cfg, &st, false)
 		}
 		if code != 0 {
 			if code == exitDetached {
@@ -2125,7 +2185,12 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 	if !st.done(stageSignedIn) {
 		// A sign-in that could not be checked is left for later like one
 		// that is missing; it never stops the set-up.
-		left, notChecked := w.run.notSignedIn(ctx, cfg, w.o)
+		o := w.o
+		o.inUp = true
+		left, notChecked := w.run.notSignedIn(ctx, cfg, o)
+		if ctx.Err() != nil {
+			return exitInterrupted, ctx.Err()
+		}
 		if w.o.skipSignIn || !w.p.Interactive() {
 			for _, n := range notChecked { // on a terminal the sign-in step says so itself
 				fmt.Fprintf(w.out, "\nkeelbox up: %s\n", n)
@@ -2145,8 +2210,6 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 			// Ctrl-C during a sign-in ends the whole step (signInAll), not
 			// the next step of an apply.
 			setInterruptNote("")
-			o := w.o
-			o.inUp = true
 			res := w.run.login(ctx, cfg, o, w.p, w.out, w.errOut)
 			setInterruptNote(stepNote)
 			switch {
@@ -2195,6 +2258,9 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 				}
 				return code, fmt.Errorf("the last apply did not finish; fix the cause above, then: keelbox up %s", box)
 			}
+		}
+		if ctx.Err() != nil {
+			return exitInterrupted, ctx.Err()
 		}
 		if st.RemoteControlNext {
 			setInterruptNote("")
@@ -2254,11 +2320,11 @@ func (w *wizard) ignoredFlags(box string, cfg *config.Config) {
 
 // firstApply brings a configured box to applied: creates the cloud
 // server, or applies over SSH as the bootstrap account, or applies here.
-func (w *wizard) firstApply(ctx context.Context, cfg *config.Config, st *upState) int {
+func (w *wizard) firstApply(ctx context.Context, cfg *config.Config, st *upState, retry bool) int {
 	box := cfg.Box
 	o := w.o
 	o.inUp, o.configFile = true, boxConfigPath(box)
-	o.adopt = o.adopt || st.Adopt
+	o.acceptImpact = st.Adopt && !o.adopt
 	o.hooks = &upHooks{
 		onServer: func(ip string) {
 			st.Address, st.Bootstrap, st.Stage, st.Answers = ip, bootstrapUser(st.Via), stageServer, nil
@@ -2269,6 +2335,15 @@ func (w *wizard) firstApply(ctx context.Context, cfg *config.Config, st *upState
 			st.Applying = false
 			_ = saveUpState(box, *st)
 		},
+	}
+	apply := func() int {
+		if retry {
+			if err := w.resumeAccounts(ctx, cfg, &o); err != nil {
+				fail(w.errOut, err)
+				return 2
+			}
+		}
+		return w.run.apply(ctx, cfg, o, w.out, w.errOut)
 	}
 	if isCloud(st.Via) {
 		if st.Stage == stageConfigured {
@@ -2284,12 +2359,12 @@ func (w *wizard) firstApply(ctx context.Context, cfg *config.Config, st *upState
 			o.sshUser = b
 		}
 		w.applying("applying %s", box)
-		return w.run.apply(ctx, cfg, o, w.out, w.errOut)
+		return apply()
 	}
 	switch st.Via {
 	case viaLocal:
 		w.applying("applying %s to this machine with sudo", box)
-		return w.run.apply(ctx, cfg, o, w.out, w.errOut)
+		return apply()
 	}
 	// ssh and cloud-init: as the bootstrap account first while it works.
 	o.sshUser = ""
@@ -2306,7 +2381,7 @@ func (w *wizard) firstApply(ctx context.Context, cfg *config.Config, st *upState
 		o.askSudo = true
 	}
 	w.applying("applying %s over SSH", box)
-	return w.run.apply(ctx, cfg, o, w.out, w.errOut)
+	return apply()
 }
 
 func signInNames(cfg *config.Config) string {

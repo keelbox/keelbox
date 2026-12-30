@@ -186,6 +186,22 @@ sudo ip addr add 100.100.1.1/32 dev tailscale0`)
 		if out, err := sshRun(t, host, "admin", nil, "echo lan-ssh"); err != nil || !strings.Contains(out, "lan-ssh") {
 			t.Errorf("SSH from the LAN with public_ssh: lan: %v %s", err, out)
 		}
+		// Force this apply over the original LAN path, bypassing the
+		// remembered tailnet route while leaving the box on the tailnet.
+		editConfig(t, cfg, func(s string) string {
+			return strings.Replace(s, `tailnet_host: "`+standIn+`"`, `tailnet_host: "`+host+`"`, 1)
+		})
+		if out, err := kb(t, "apply", cfg); err != nil || strings.Contains(out, "public SSH stays open") {
+			t.Fatalf("The LAN apply lost the proof. Got %v and %s.", err, out)
+		}
+		must(t, host, "admin", "cat /var/lib/keelbox/public-ssh.json", `"state": "closed"`, `"address": "100.100.1.1"`)
+		if rules := must(t, host, "admin", "sudo ufw show added"); strings.Contains(rules, "'keelbox ssh'") {
+			t.Errorf("The LAN apply restored a public rule. Got %s.", rules)
+		}
+		must(t, host, "admin", "sudo sshd -T -C user=admin,host=x,addr=192.0.2.1,laddr="+host+",lport=22", "denyusers *")
+		editConfig(t, cfg, func(s string) string {
+			return strings.Replace(s, `tailnet_host: "`+host+`"`, `tailnet_host: "`+standIn+`"`, 1)
+		})
 	} else if err := publicPortOpen(host); err == nil {
 		t.Error("public SSH reachable from the internet with public_ssh: lan")
 	}

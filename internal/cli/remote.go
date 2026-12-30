@@ -95,6 +95,8 @@ func remoteExtra(o options) []string {
 	}
 	if o.adopt {
 		extra = append(extra, "--adopt")
+	} else if o.acceptImpact {
+		extra = append(extra, "--accept-impact")
 	}
 	if o.removeKeys {
 		extra = append(extra, "--remove-keys")
@@ -140,50 +142,52 @@ func remoteExtra(o options) []string {
 	return extra
 }
 
-// bootstrapApply runs the first apply as the bootstrap account (root on a
-// fresh Hetzner server, the image's default user elsewhere), then applies
-// again as the admin account. The second run proves the admin can log in
-// and use sudo before anything that would lock the bootstrap account out:
-// such steps defer while keelbox runs as the account they lock.
-// bootstrap.sshUser names the bootstrap account.
-func bootstrapApply(ctx context.Context, cfg *config.Config, a addr, bootstrap options, stdout, stderr io.Writer) int {
-	if code := runSSH(ctx, "apply", cfg, a, bootstrap, stdout, stderr); code != 0 {
-		return code
+// A second apply proves that the admin can log in and use sudo. An
+// explicit bootstrap login promises this handover. A configured login
+// remains usable even when this computer has no key for the admin.
+func confirmAdmin(ctx context.Context, cfg *config.Config, a addr, o options, stdout, stderr io.Writer) (code int, deferred bool) {
+	configured := o.sshUser == ""
+	o.sshUser, o.askSudo = cfg.Users.Admin.Name, false
+	var log bytes.Buffer
+	out, errOut := stdout, stderr
+	style := o.style
+	brief := style.Live && !o.verbose
+	if brief {
+		fmt.Fprint(stdout, o.style.Section("Access"))
+		fmt.Fprintf(stdout, "  %s %s\n", o.style.Dim(o.style.Pointer()), o.style.Dim("logging in as "+o.sshUser+" to confirm admin access..."))
+		out, errOut = &log, &log
+		o.style.Live = false
+	} else {
+		fmt.Fprintf(stdout, "\nkeelbox: applying again as %s to confirm admin access\n", o.sshUser)
 	}
-	if bootstrap.sshUser != "" && bootstrap.sshUser != cfg.Target.SSH.User {
-		admin := bootstrap
-		admin.sshUser, admin.askSudo = "", false // the admin's sudo needs no password
-		if !bootstrap.style.Live || bootstrap.verbose {
-			fmt.Fprintf(stdout, "\nkeelbox: applying again as %s to confirm admin access\n", cfg.Target.SSH.User)
-			return runSSH(ctx, "apply", cfg, a, admin, stdout, stderr)
+	s := sshTarget(cfg, a, o, out, errOut)
+	code, err := applyDetached(ctx, cfg, s, o, out, errOut)
+	if err != nil {
+		var refused *keyRefused
+		if configured && ctx.Err() == nil && sshFailed(err, s) && errors.As(sshProblem(err, s.User, s.Host, s.Port), &refused) {
+			fmt.Fprintf(stderr, "keelbox: warning: %s The admin login is not confirmed. Any SSH hardening still pending waits for it. Check ssh %s true, then set target.ssh.user: %s and run keelbox apply %s.\n", refused, sshDest(s), s.User, boxRef(cfg, o.configFile))
+			return 0, true
 		}
-		// On a terminal, the second apply is one line: it changes little
-		// besides locking the bootstrap account. Its log is shown if it fails.
-		if st := bootstrap.style; st.Live {
-			fmt.Fprint(stdout, st.Section("Access"))
-			fmt.Fprintf(stdout, "  %s %s\n", st.Dim(st.Pointer()), st.Dim("logging in as "+cfg.Target.SSH.User+" to confirm admin access..."))
-		} else {
-			fmt.Fprintf(stdout, "\nkeelbox: logging in as %s to confirm admin access...\n", cfg.Target.SSH.User)
-		}
-		var log bytes.Buffer
-		admin.style.Live = false
-		if code := runSSH(ctx, "apply", cfg, a, admin, &log, &log); code != 0 {
+		code = exitCode(sshFailure(ctx, err, cfg, s, o, "apply"), errOut)
+	}
+	if brief {
+		if code != 0 {
 			_, _ = stdout.Write(log.Bytes())
-			return code
+		} else {
+			fmt.Fprintln(stdout, adminConfirmed(log.String(), cfg.Users.Admin.Name, style))
 		}
-		fmt.Fprintln(stdout, adminConfirmed(log.String(), cfg.Target.SSH.User, bootstrap.sshUser, bootstrap.style))
 	}
-	return 0
+	return code, false
 }
 
 // adminConfirmed sums up the admin's apply from its log.
-func adminConfirmed(log, admin, bootstrap string, st ui.Style) string {
+func adminConfirmed(log, admin string, st ui.Style) string {
 	n, locked, removed := 0, "", ""
 	for _, l := range strings.Split(log, "\n") {
 		if strings.HasPrefix(l, "  change ") {
 			n++
-			if strings.Contains(l, " cloud-user-locked:") {
-				locked = "; " + bootstrap + " locked"
+			if _, names, ok := strings.Cut(l, " cloud-user-locked: lock cloud default account "); ok {
+				locked = "; " + strings.TrimSuffix(names, " (SSH and sudo)") + " locked"
 			}
 		}
 		if strings.HasPrefix(l, "Removed /etc/sudoers.d/") {
@@ -200,17 +204,27 @@ func adminConfirmed(log, admin, bootstrap string, st ui.Style) string {
 // and the address the last apply used.
 func applyBox(ctx context.Context, cfg *config.Config, public addr, o options, stdout, stderr io.Writer) (int, addr) {
 	a := reach(ctx, cfg, public, stderr)
-	var code int
-	if o.sshUser != "" {
-		code = bootstrapApply(ctx, cfg, a, o, stdout, stderr)
-	} else {
-		code = runSSH(ctx, "apply", cfg, a, o, stdout, stderr)
+	var hardened bool
+	o.sshHardened = &hardened
+	code := runSSH(ctx, "apply", cfg, a, o, stdout, stderr)
+	o.sshHardened = nil
+	var deferred bool
+	if code == 0 && firstNonEmpty(o.sshUser, cfg.Target.SSH.User) != cfg.Users.Admin.Name {
+		code, deferred = confirmAdmin(ctx, cfg, a, o, stdout, stderr)
+	}
+	if code == 0 && !deferred && cfg.Target.SSH.User != cfg.Users.Admin.Name && cfg.LockCloudUser() {
+		fmt.Fprintf(stdout, "keelbox: Later commands use %s. To retire that login, set target.ssh.user: %s and run keelbox apply %s.\n", cfg.Target.SSH.User, cfg.Users.Admin.Name, cfg.Box)
 	}
 	if code == 0 {
 		saveAppliedNote(cfg.Box, version.Version, time.Now())
 	}
-	if code != 0 || a != public {
+	if code != 0 || deferred && !hardened || a != public {
 		return code, a
+	}
+	// A refused public admin login can still work over the tailnet.
+	// Read the address through the login that succeeded.
+	if !deferred {
+		o.sshUser = cfg.Users.Admin.Name
 	}
 	return closeOverTailnet(ctx, cfg, public, o, stdout, stderr)
 }
@@ -221,7 +235,11 @@ func runSSH(ctx context.Context, cmd string, cfg *config.Config, a addr, o optio
 	case cmd == "apply":
 		// The apply runs on the box detached from this session; this
 		// machine follows it (follow.go).
-		return applyDetached(ctx, cfg, s, o, stdout, stderr)
+		code, err := applyDetached(ctx, cfg, s, o, stdout, stderr)
+		if err != nil {
+			return exitCode(sshFailure(ctx, err, cfg, s, o, cmd), stderr)
+		}
+		return code
 	case cmd == "status" && !o.json && prompt.IsTerminal(os.Stdin) && !o.askSudo:
 		// A setup still running is followed first; one this machine left
 		// is reported once.

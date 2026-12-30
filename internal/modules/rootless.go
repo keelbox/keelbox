@@ -67,7 +67,6 @@ func rootlessSteps(e *engine.Env) []engine.Step {
 	u := e.AgentUser()
 	return []engine.Step{
 		engine.PackagesStep("docker-rootless-packages", func(*engine.Env) []string { return RootlessPackages }),
-		groupMemberStep("agent-not-in-docker-group", u.Name, "docker", false),
 		subIDStep(subUIDPath, u.Name),
 		subIDStep("/etc/subgid", u.Name),
 		engine.DirStep("agent-docker-config-dir", u.Home+"/.config/docker", 0o700, u.Name, u.Name),
@@ -234,12 +233,6 @@ func verifyDocker(ctx context.Context, e *engine.Env) []engine.Finding {
 		out = append(out, warn("runtime", "docker-rootless", fmt.Sprintf("rootless Docker %s is outside the release's %s series. Run keelbox apply %s", v, e.M.Docker.Series, e.Cfg.Box)))
 	default:
 		out = append(out, ok("runtime", "docker-rootless", "rootless Docker "+v+" for "+agent))
-	}
-	sys := system.As(agent, "docker", "-H", "unix:///var/run/docker.sock", "version")
-	if system.Succeeds(ctx, e.X, sys) {
-		out = append(out, fail("runtime", "docker-system-socket", agent+" can use the system Docker daemon as root. Revoke any socket access you granted and run keelbox apply "+e.Cfg.Box))
-	} else {
-		out = append(out, ok("runtime", "docker-system-socket", agent+" cannot use the system Docker daemon"))
 	}
 	guard, err := system.Output(ctx, e.X, system.C("iptables", "-n", "-L", "DOCKER-USER"))
 	if err != nil || !strings.Contains(guard, "KEELBOX-DOCKER") {

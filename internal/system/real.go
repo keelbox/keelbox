@@ -122,7 +122,7 @@ func accountArgv(u User, c Cmd, prog string, scope bool) []string {
 		"LANG=C.UTF-8", "PATH="+AccountPath,
 		"XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(u.UID))
 	argv = append(argv, c.Env...)
-	argv = append(argv, prog)
+	argv = append(argv, "LC_ALL=C.UTF-8", "LANGUAGE=", prog)
 	return append(argv, c.Args...)
 }
 
@@ -138,16 +138,16 @@ func checkEnv(c Cmd) error {
 }
 
 // rootEnv is root's environment for a command: keelbox's own, with
-// SystemPath for PATH.
+// SystemPath for PATH and a fixed locale for machine-readable output.
 func rootEnv(extra []string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PATH=") {
+		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "LC_ALL=") && !strings.HasPrefix(kv, "LANGUAGE=") {
 			env = append(env, kv)
 		}
 	}
 	env = append(env, "PATH="+SystemPath, "DEBIAN_FRONTEND=noninteractive", "LANG=C.UTF-8")
-	return append(env, extra...)
+	return append(append(env, extra...), "LC_ALL=C.UTF-8", "LANGUAGE=")
 }
 
 func (r *Real) Run(ctx context.Context, c Cmd) (Result, error) {

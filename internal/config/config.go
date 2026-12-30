@@ -275,6 +275,7 @@ type Account struct {
 	SSHAuthorizedKeys     []string `yaml:"ssh_authorized_keys,omitempty"`
 	SSHAuthorizedKeyFiles []string `yaml:"ssh_authorized_key_files,omitempty"`
 	Sudo                  *bool    `yaml:"sudo,omitempty"`
+	ReuseExisting         string   `yaml:"reuse_existing,omitempty"`
 }
 
 // Runtime is the developer toolchain.
@@ -343,6 +344,13 @@ func On(b *bool, def bool) bool {
 		return def
 	}
 	return *b
+}
+
+// UseLocalTarget drops laptop paths, addresses and provider settings.
+// Keep the SSH user and port for login protection and firewall validation.
+func (c *Config) UseLocalTarget() {
+	c.Target = Target{Provider: ProviderLocal, SSH: SSH{User: c.Target.SSH.User, Port: c.Target.SSH.Port}}
+	c.ApplyDefaults()
 }
 
 // ApplyDefaults fills unset fields. Called by Load; safe to call twice.
@@ -785,6 +793,9 @@ func (c *Config) Validate() error {
 	}
 
 	for role, a := range map[string]Account{"admin": c.Users.Admin, "agent": c.Users.Agent.Account} {
+		if a.ReuseExisting != "" && !hostKeyRe.MatchString(a.ReuseExisting) {
+			add("users.%s.reuse_existing: copy the value for this account from keelbox plan %s --impact", role, c.Box)
+		}
 		if !userRe.MatchString(a.Name) {
 			add("users.%s.name: %q is not a valid Linux user name (lowercase, start with a letter)", role, a.Name)
 		} else if reserved[a.Name] {

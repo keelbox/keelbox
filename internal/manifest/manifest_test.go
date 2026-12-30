@@ -78,3 +78,23 @@ func TestVMPlatforms(t *testing.T) {
 		m.UbuntuImage.SHA256[arch] = sum
 	}
 }
+
+func TestGitHubCLIKeyPins(t *testing.T) {
+	m, err := ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.GitHubCLI.PreviousGPGFingerprint == "" {
+		t.Fatal("missing rollover key")
+	}
+	for _, v := range []string{"invalid", m.GitHubCLI.GPGFingerprint} {
+		m.GitHubCLI.PreviousGPGFingerprint = v
+		if err := m.Validate(); err == nil {
+			t.Errorf("accepted previous key %q", v)
+		}
+	}
+	m.GitHubCLI.PreviousGPGFingerprint = ""
+	if err := m.Validate(); err != nil {
+		t.Errorf("without rollover: %v", err)
+	}
+}

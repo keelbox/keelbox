@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,7 +52,10 @@ var processRe = regexp.MustCompile(`users:\(\("([^"]+)"(?:,pid=(\d+))?`)
 // firewall would block: bound beyond loopback, link-local and the tailnet,
 // and not SSH or a port UFW already admits (DHCP, mDNS) or Tailscale's own.
 // containers maps "8080/tcp" to the system Docker container publishing it.
-func ParseListeners(lines []string, containers map[string]string) []Listener {
+func ParseListeners(lines []string, containers map[string]string, ssh ...int) []Listener {
+	if len(ssh) == 0 {
+		ssh = []int{22}
+	}
 	seen := map[string]bool{}
 	var out []Listener
 	for _, l := range lines {
@@ -64,7 +68,7 @@ func ParseListeners(lines []string, containers map[string]string) []Listener {
 			continue
 		}
 		p, err := strconv.Atoi(port)
-		if err != nil || p == 22 || ignoredPort(f[0], p) {
+		if err != nil || (f[0] == "tcp" && slices.Contains(ssh, p)) || ignoredPort(f[0], p) {
 			continue
 		}
 		ln := Listener{Port: p, Proto: f[0], Container: containers[portKey(p, f[0])]}

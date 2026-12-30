@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -22,6 +23,8 @@ import (
 
 // cloudServer is a box's server as its cloud reports it.
 type cloudServer struct {
+	// Local SSH listeners reported by this box, once it has applied.
+	sshPorts []int
 	// ref names the server in messages: "server 42".
 	ref string
 	// about is ref with its address, for the question destroy asks.
@@ -420,17 +423,39 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 // tests replace it.
 var applyExisting = cloudApply
 
-func cloudApply(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, public addr, o options, logf func(string, ...any), stdout, stderr io.Writer) int {
-	// Attach the firewall first. Even a partial apply can close public SSH.
+// Before the first apply, attach the firewall without changing its SSH
+// decision. A retry may already have custom ports.
+func attachFirewall(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, logf func(string, ...any)) error {
+	srv.sshPorts = []int{cfg.Target.SSH.Port}
 	changes, _, err := cl.firewall(ctx, srv, nil)
 	if err != nil {
-		failf(stderr, "cloud firewall: %v", err)
-		return 1
+		return fmt.Errorf("cloud firewall: %w. Check the firewall and run keelbox apply %s", err, cfg.Box)
 	}
 	logChanges(logf, changes)
+	return nil
+}
+
+func cloudApply(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, public addr, o options, logf func(string, ...any), stdout, stderr io.Writer) int {
+	// A server left part-way through creation still needs the initial
+	// attachment. Discover ports first on established and imported boxes.
+	if st, ok := loadUpState(cfg); ok && !st.Imported && st.Stage == stageServer && st.Address == srv.ip {
+		if err := attachFirewall(ctx, cl, cfg, srv, logf); err != nil {
+			fail(stderr, err)
+			return 1
+		}
+	}
 	code, a := applyBox(ctx, cfg, public, o, stdout, stderr)
-	if fcode := reconcileFirewall(context.WithoutCancel(ctx), cl, cfg, srv, a, logf, stderr); code == 0 {
-		code = fcode
+	return finishCloudApply(ctx, cl, cfg, srv, a, code, logf, stderr)
+}
+
+// A later step can fail after the host has recorded its SSH decision.
+// Keep the original failure, and never race an apply still running.
+func finishCloudApply(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, a addr, code int, logf func(string, ...any), stderr io.Writer) int {
+	if code == exitDetached {
+		return code
+	}
+	if fcode := reconcileFirewall(context.WithoutCancel(ctx), cl, cfg, srv, a, code != 0, logf, stderr); code == 0 {
+		return fcode
 	}
 	return code
 }
@@ -700,6 +725,10 @@ func cloudCreate(ctx context.Context, cl cloud, cfg *config.Config, o options, l
 		fail(stderr, err)
 		return 1
 	}
+	if err := attachFirewall(ctx, cl, cfg, srv, logf); err != nil {
+		fail(stderr, err)
+		return 1
+	}
 	logf("%s running at %s; waiting for SSH (host key %s)", srv.ref, ip.host, provider.ParseHostKeys(pub)[0].Fingerprint())
 	if err := s.WaitReachable(ctx, 5*time.Minute); err != nil {
 		fail(stderr, err)
@@ -727,9 +756,7 @@ func cloudCreate(ctx context.Context, cl cloud, cfg *config.Config, o options, l
 		// to pick it up, and that apply brings the cloud firewall in step.
 		return code
 	}
-	if fcode := reconcileFirewall(context.WithoutCancel(ctx), cl, cfg, srv, a, logf, stderr); code == 0 {
-		code = fcode
-	}
+	code = finishCloudApply(ctx, cl, cfg, srv, a, code, logf, stderr)
 	if code != 0 {
 		failf(stderr, "the server exists but apply failed; fix the cause above and run keelbox up %s (or keelbox apply %s), or remove it: keelbox destroy %s\n", cfg.Box, cfg.Box, cfg.Box)
 		return code
@@ -797,11 +824,19 @@ func createdNote(cfg *config.Config, o options, took time.Duration) string {
 // state: SSH is admitted unless the box has closed public SSH, which it
 // does only after a tailnet proof. When the state cannot be read, the rule
 // is left as it is.
-func reconcileFirewall(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, a addr, logf func(string, ...any), stderr io.Writer) int {
+func reconcileFirewall(ctx context.Context, cl cloud, cfg *config.Config, srv *cloudServer, a addr, failed bool, logf func(string, ...any), stderr io.Writer) int {
 	var want *bool
 	if st, err := boxPublicSSH(ctx, cfg, a); err != nil {
-		notef(stderr, "cloud firewall: leaving the SSH rule as it is: %v", err)
+		notef(stderr, "cloud firewall unchanged (%v). Check SSH and run keelbox apply %s", err, cfg.Box)
+		return 1
 	} else {
+		// A failed run can leave an older record behind. Every fresh
+		// open record includes the server end of the SSH connection.
+		if len(st.Ports) == 0 || failed && st.State != "closed" && !slices.Contains(st.Ports, a.port) {
+			notef(stderr, "cloud firewall unchanged. Check sudo sshd -T and run keelbox apply %s", cfg.Box)
+			return 1
+		}
+		srv.sshPorts = st.Ports
 		open := st.State != "closed"
 		want = &open
 	}
@@ -837,6 +872,11 @@ func firewallDoctor(ctx context.Context, cl cloud, cfg *config.Config, srv *clou
 	fmt.Fprintf(out, "\n%s (checked from this machine)\n", cl.title())
 	return cl.doctor(ctx, srv, func() (bool, error) {
 		st, err := boxPublicSSH(ctx, cfg, a)
+		// 0.7.0 recorded just the decision. Its cloud rule used port 22.
+		if err == nil && len(st.Ports) == 0 {
+			st.Ports = []int{22}
+		}
+		srv.sshPorts = st.Ports
 		return st.State != "closed", err
 	}, row)
 }

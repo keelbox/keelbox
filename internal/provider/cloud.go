@@ -3,6 +3,8 @@ package provider
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -124,4 +126,29 @@ func UserData(box, hostname string, hk HostKeyPair) (string, error) {
 		return "", fmt.Errorf("render cloud-init: %w", err)
 	}
 	return "#cloud-config\n# keelbox box " + box + ". keelbox and its config arrive over SSH after first boot.\n" + string(body), nil
+}
+
+// SSHPorts uses the image default before a new box reports its listeners.
+func SSHPorts(ports []int) []int {
+	if len(ports) == 0 || len(ports) == 1 && ports[0] == 0 {
+		return []int{22}
+	}
+	return ports
+}
+
+// RestoreSSHPorts keeps the box's other individual TCP listeners when
+// the managed firewall still admits its configured SSH port. Never turn
+// a range into a new SSH allowance.
+func RestoreSSHPorts(configured []int, rules []string) []int {
+	var ports []int
+	for _, spec := range rules {
+		if p, err := strconv.ParseUint(spec, 10, 16); err == nil && p > 0 {
+			ports = append(ports, int(p))
+		}
+	}
+	if slices.Contains(ports, SSHPorts(configured)[0]) {
+		slices.Sort(ports)
+		return slices.Compact(ports)
+	}
+	return configured
 }

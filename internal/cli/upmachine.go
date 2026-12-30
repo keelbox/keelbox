@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/keelbox/keelbox/internal/ui"
 	"net"
 	"net/netip"
 	"os"
@@ -23,6 +22,7 @@ import (
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/services"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // keelbox up on hardware people already have: this machine, or a server
@@ -298,7 +298,7 @@ func (w *wizard) askLANSSH(a *answers) error {
 	}
 	keep := true
 	if w.p.Interactive() {
-		w.hint("Once keelbox reaches the box over Tailscale, SSH from anywhere else closes, your LAN included. A yes keeps it open to the LAN (host.firewall.public_ssh: lan in the config).")
+		w.hint("After an admin login over Tailscale, sshd can still accept LAN logins. A yes sets host.firewall.public_ssh: lan. Your UFW restrictions still apply.")
 		ok, err := w.p.Confirm("Keep SSH open to your LAN as well?", true)
 		if err != nil {
 			return err
@@ -382,7 +382,7 @@ func (w *wizard) askLANPorts(a *answers) error {
 			return err
 		}
 	}
-	a.starter.Allow = keepRules(picked)
+	a.starter.Allow = append(a.starter.Allow, keepRules(picked)...)
 	w.remember("lan-ports", lanAnswer(picked))
 	kept := map[string]bool{}
 	for _, c := range picked {
@@ -539,6 +539,9 @@ func otherServices(a *answers) []string {
 	}
 	if len(ls) == 0 && a.facts != nil {
 		ls = a.facts.Listeners
+		if a.impact != nil && a.impact.Machine != nil && len(a.impact.Machine.SSHD.Ports) > 0 {
+			ls = a.impact.Machine.Listeners
+		}
 	}
 	// Known services first, so a port of theirs outside the preset (or
 	// another listener of the same container) does not count again.
@@ -586,22 +589,36 @@ func otherServices(a *answers) []string {
 // user already has: what keelbox changes there, and what it leaves.
 func (w *wizard) machineChanges(a *answers) []string {
 	var out []string
-	in := "SSH, Tailscale"
-	if a.starter.NoTailscale {
-		in = "SSH"
+	var ports []string
+	if a.impact != nil && a.impact.Machine != nil {
+		for _, p := range a.impact.Machine.SSHD.Ports {
+			ports = append(ports, fmt.Sprintf("%d/tcp", p))
+		}
 	}
-	if len(a.starter.Allow) > 0 {
-		in += " and, from the LAN, " + config.AllowSummary(a.starter.Allow)
+	if len(ports) > 0 {
+		out = append(out, "The plan uses "+strings.Join(ports, ", ")+" for SSH.")
 	}
-	out = append(out, "SSH takes keys only: password and root logins stop.")
+	admin, agent := firstNonEmpty(a.starter.AdminName, "admin"), firstNonEmpty(a.starter.AgentName, "agent")
+	if a.impact != nil && a.impact.Machine != nil && a.impact.Machine.SSHD.NewServer {
+		out = append(out, "Setup adds OpenSSH Server with keys only from the first start. Password and root logins are off.")
+	} else {
+		out = append(out, "After "+admin+" logs in from another computer, SSH takes keys only. Password and root logins stop.")
+	}
 	if a.via == viaLocal {
-		out = append(out, "  Keep this terminal open until you have logged in as admin with your key.")
+		out = append(out, "  Keep this terminal open. Finish from another computer with keelbox apply "+a.starter.Box+".")
 	}
-	fw := "The UFW firewall turns on: inbound only " + in + "."
-	if a.impact != nil && a.impact.Machine != nil && a.impact.Machine.UFW.Blocks() {
-		fw = "The UFW firewall, on already, keeps its rules and adds " + in + "."
+	out = append(out, "UFW keeps your rules, outgoing policy and logging. No wider SSH or LAN rule replaces yours.")
+	if a.impact != nil && a.impact.Machine != nil {
+		if !a.impact.Machine.UFW.Blocks() {
+			out = append(out, "  Incoming connections default to deny.")
+		} else if len(ports) > 0 {
+			port := strings.TrimSuffix(ports[0], "/tcp")
+			out = append(out, "  An SSH rule for one address or tailscale0 stays that narrow. Before moving, allow the new address on the box. Replace ADDRESS in sudo ufw prepend allow from ADDRESS to any port "+port+" proto tcp.")
+			if !a.starter.NoTailscale {
+				out = append(out, "  Closing SSH removes only keelbox's public rules. To lift sshd's restriction, set host.firewall.public_ssh: open and run keelbox apply "+a.starter.Box+". Neither open nor lan widens your UFW rule.")
+			}
+		}
 	}
-	out = append(out, fw)
 	if len(a.blocked) > 0 {
 		var keys []string
 		for _, c := range a.blocked {
@@ -617,10 +634,10 @@ func (w *wizard) machineChanges(a *answers) []string {
 		tools = append(tools, "the agent CLIs")
 	}
 	last := len(tools) - 1
-	out = append(out, "New accounts admin and agent; "+strings.Join(tools[:last], ", ")+" and "+tools[last]+" installed.")
-	if f := a.facts; f != nil && f.User != "" && f.User != "root" && f.User != "admin" {
+	out = append(out, "Accounts "+admin+" and "+agent+". "+strings.Join(tools[:last], ", ")+" and "+tools[last]+" installed.")
+	if f := a.facts; f != nil && f.User != "" && f.User != "root" && f.User != admin && f.User != agent {
 		if a.via == viaSSH && contains(f.CloudUsers, f.User) {
-			out = append(out, "The image's account "+f.User+" is locked once admin logs in with your key.")
+			out = append(out, "The image's account "+f.User+" is locked once "+admin+" logs in with your key.")
 		} else {
 			out = append(out, "Your account "+f.User+" keeps its password and sudo.")
 		}

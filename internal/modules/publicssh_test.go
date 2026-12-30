@@ -44,7 +44,8 @@ func TestDecidePublicSSH(t *testing.T) {
 		{"closed without proof waits", config.PublicSSHClosed, up, nil, overPublic, "admin", false, true},
 		{"closed, proven over the tailnet", config.PublicSSHClosed, up, nil, overTailnet, "admin", true, false},
 		{"closed keeps a proof while the tailnet is down", config.PublicSSHClosed, down, rec, "", "", true, false},
-		{"closed keeps a proof over the public address", config.PublicSSHClosed, up, rec, overPublic, "admin", true, false},
+		{"closed keeps a proof on a public connection", config.PublicSSHClosed, up, rec, overPublic, "admin", true, false},
+		{"closed keeps a proof over loopback", config.PublicSSHClosed, up, rec, "127.0.0.1 50000 127.0.0.1 22", "admin", true, false},
 		{"closed, address changed, waits", config.PublicSSHClosed, moved, rec, "", "", false, true},
 	} {
 		p := decidePublicSSH(tc.mode, tc.t, tc.rec, tc.conn, tc.invoking, "admin", now)
@@ -138,6 +139,7 @@ func TestPublicSSHClosesOnlyAfterATailnetApply(t *testing.T) {
 
 	// An apply that reaches the box publicly again (the box was reopened
 	// from its console, say) opens public SSH and forgets the proof.
+	delete(s.Files, sshdTailnetOnly)
 	applyVia(t, e, overPublic, "admin")
 	if s.publicSSHClosed(t) {
 		t.Fatal("still closed after an apply over the public address")
@@ -152,6 +154,18 @@ func TestPublicSSHClosesOnlyAfterATailnetApply(t *testing.T) {
 	applyVia(t, e, "", "")
 	if s.publicSSHClosed(t) {
 		t.Fatal("still closed with the tailnet down")
+	}
+}
+
+func TestPublicSSHStateAfterTightening(t *testing.T) {
+	s := newSim(t)
+	s.OK("ufw status verbose", "Status: active\nDefault: allow (incoming), allow (outgoing)\n")
+	s.ufwAdded = []string{"ufw deny 22/tcp"}
+	e := simEnv(t, s, testConfig(t, ""))
+	e.SSHConnection = ""
+	st, err := publicSSHStateStep().Check(t.Context(), e)
+	if err != nil || !strings.Contains(st.Detail, "record public SSH restricted") {
+		t.Fatalf("The plan should record the restriction after apply. Got %+v and %v.", st, err)
 	}
 }
 
@@ -219,7 +233,7 @@ func TestPublicSSHOpenModeNeverCloses(t *testing.T) {
 		if s.publicSSHClosed(t) {
 			t.Fatalf("public_ssh: %s closed public SSH", v)
 		}
-		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open (LAN and internet)") {
+		if f := publicSSHFinding(e, "public-ssh"); f.Level != engine.LevelOK || !strings.HasPrefix(f.Detail, "open subject to firewall rules") {
 			t.Errorf("doctor with public_ssh: %s: %+v", v, f)
 		}
 	}
@@ -288,7 +302,8 @@ func TestPublicSSHLANKeepsTheLAN(t *testing.T) {
 	if !strings.Contains(drop, "Match LocalAddress *,!100.64.0.0/10,!fd7a:115c:a1e0::/48,!127.0.0.0/8,!::1 Address *,!10.0.0.0/8,!172.16.0.0/12,!192.168.0.0/16,!fc00::/7\n\tDenyUsers *") {
 		t.Errorf("sshd drop-in:\n%s", drop)
 	}
-	have, _ := haveAllow(context.Background(), e)
+	state, _ := readUFW(context.Background(), e)
+	have := managedAllows(state.added)
 	var lan []string
 	for _, r := range have {
 		if r.label == "ssh-lan" && r.port == config.Port(22) {
@@ -306,5 +321,125 @@ func TestPublicSSHLANKeepsTheLAN(t *testing.T) {
 		if f := publicSSHFinding(e, check); f.Level != engine.LevelOK || !strings.Contains(f.Detail, want) {
 			t.Errorf("doctor %s: %+v", check, f)
 		}
+	}
+}
+
+func TestDoctorSSHUpgradeAndRecovery(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, ""))
+	applyVia(t, e, overTailnet, "admin")
+	s.AddFile(PublicSSHStatusPath, strings.Replace(s.content(PublicSSHStatusPath), "\"ports\": [\n    22\n  ],", "", 1), 0644)
+	if st, _ := ReadPublicSSHStatus(s); st.Proof == nil || len(st.Ports) != 0 {
+		t.Fatalf("expected legacy record: %+v", st)
+	}
+	s.ufwAdded = []string{"ufw allow 80,443/tcp", "ufw deny from 198.51.100.7", "ufw allow out 22/tcp"}
+	for _, check := range []string{"ssh-listening", "public-ssh-firewall"} {
+		if f := publicSSHFinding(e, check); f.Level != engine.LevelOK {
+			t.Errorf("%s: %+v", check, f)
+		}
+	}
+	s.ufw["ssh"] = true
+	if f := publicSSHFinding(e, "public-ssh-firewall"); f.Level != engine.LevelFail || !strings.Contains(f.Detail, "keelbox ssh") || !strings.Contains(f.Detail, "sudo ufw delete allow 22/tcp") {
+		t.Errorf("recovery: %+v", f)
+	}
+	s.ufw["ssh"] = false
+	s.ufwAdded = append(s.ufwAdded, "ufw allow 22/tcp")
+	if f := publicSSHFinding(e, "public-ssh-firewall"); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "sudo ufw delete allow 22/tcp") {
+		t.Errorf("owner SSH: %+v", f)
+	}
+}
+
+func TestLocalTailnetDoctor(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, ""))
+	applyVia(t, e, overTailnet, "admin")
+	e.SSHConnection = ""
+	delete(s.Files, sshdTailnetOnly)
+	for _, check := range []string{"sshd-tailnet-only", "public-ssh-sshd"} {
+		f := publicSSHFinding(e, check)
+		if !strings.Contains(f.Detail, "another computer") || !strings.Contains(f.Detail, "keelbox apply testbox") {
+			t.Errorf("%s: %s", check, f.Detail)
+		}
+	}
+}
+
+func TestOwnerSSHDoctor(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: lan}}\n"))
+	s.ufw["enable"] = true
+	s.ufwAdded = []string{"ufw allow from 192.168.1.0/24", "ufw allow from fd00::1 to any port 22 proto tcp"}
+	applyVia(t, e, overTailnet, "admin")
+	if f := publicSSHFinding(e, "public-ssh-firewall"); f.Level != engine.LevelOK {
+		t.Errorf("LAN access was intentional. Got %+v.", f)
+	}
+	s.ufwAdded = append(s.ufwAdded, "ufw limit 22/tcp", "ufw allow from 203.0.113.5")
+	f := publicSSHFinding(e, "public-ssh-firewall")
+	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "public_ssh: open") || !strings.Contains(f.Detail, "sshd") || !strings.Contains(f.Detail, "22/tcp") {
+		t.Errorf("Expected the effect and the setting. Got %+v.", f)
+	}
+	e.Cfg = testConfig(t, "host: {firewall: {public_ssh: open}}\n")
+	applyVia(t, e, overTailnet, "admin")
+	if f := publicSSHFinding(e, "public-ssh-firewall"); f.Level == engine.LevelWarn {
+		t.Error(f)
+	}
+}
+
+func TestPublicSSHLANReturn(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: lan}}\n"))
+	applyVia(t, e, overTailnet, "admin")
+	before, _ := ReadPublicSSHStatus(s)
+	for _, conn := range []string{
+		"10.0.0.1 49999 10.0.0.5 22", "172.31.1.2 49999 172.16.1.3 22",
+		"192.168.1.1 49999 192.168.1.2 22", "fd12::2 49999 fc01::1 22",
+	} {
+		e.SSHConnection = conn
+		if p := planPublicSSH(t.Context(), e); !p.closed || p.proof == nil || *p.proof != *before.Proof {
+			t.Errorf("The LAN login %q should keep the existing proof. Got %+v.", conn, p)
+		}
+		applyVia(t, e, conn, "admin")
+		if !s.publicSSHClosed(t) {
+			t.Fatalf("The LAN login %q reopened public SSH.", conn)
+		}
+	}
+	for _, conn := range []string{
+		"203.0.113.5 49999 10.0.0.5 22", "10.0.0.1 49999 203.0.113.5 22",
+		"fe80::2 49999 fe80::1 22", "169.254.0.1 49999 169.254.0.2 22",
+		"10.0.0.1 49999 10.0.0.5 2222", "bad 49999 10.0.0.5 22",
+	} {
+		e.SSHConnection = conn
+		if p := planPublicSSH(t.Context(), e); p.closed || p.reason == "" {
+			t.Errorf("Cannot prove the connection %q survives closure. Got %+v.", conn, p)
+		}
+	}
+	const lan = "192.168.1.1 49999 192.168.1.2 22"
+	e.SSHConnection = lan
+	s.ufwAdded = append([]string{"ufw deny from 192.168.1.1"}, s.ufwAdded...)
+	if p := planPublicSSH(t.Context(), e); p.closed || !strings.Contains(p.reason, "UFW") {
+		t.Errorf("An earlier deny must prevent closure and explain why. Got %+v.", p)
+	}
+	s.ufwAdded = s.ufwAdded[1:]
+	applyVia(t, e, lan, "admin")
+	if !s.publicSSHClosed(t) || s.Ran("ufw allow 22/tcp") {
+		t.Fatal("The LAN apply reopened public SSH.")
+	}
+}
+
+func TestPublicSSHLANCannotRelyOnFuturePermission(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: lan}}\n"))
+	applyVia(t, e, overTailnet, "admin")
+	// A temporary public rule is the only way this computer gets in.
+	// Firewall-allow can add the LAN exception later in the same run.
+	s.ufw["ssh"], s.ufwAdded = true, nil
+	applyVia(t, e, "192.168.1.1 49999 192.168.1.2 22", "admin")
+	st, _ := ReadPublicSSHStatus(s)
+	if s.publicSSHClosed(t) || st.Proof != nil || !strings.Contains(st.Reason, "UFW") {
+		t.Errorf("The public rule was needed during apply. Got %+v.", st)
 	}
 }

@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/keelbox/keelbox/internal/ui"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/services"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // keelbox up on a machine already in use runs keelbox plan --impact there
@@ -16,20 +18,16 @@ import (
 // cut off, replace or restart, and what it keeps, from the same report the
 // first-apply gate stops on (ADR 0038). Ports up has already asked about
 // are answered; anything else the gate would stop for needs an explicit
-// yes, or --adopt without a terminal.
+// yes, or --adopt without a terminal. Existing accounts always need
+// their own decision (ADR 0143).
 
 // inspectImpact runs the impact report on this machine or the server.
-// A report that cannot be had is not an error: the first apply's own gate
-// still stops before any change.
+// Without it the owner cannot review SSH access or the firewall.
 func (w *wizard) inspectImpact(ctx context.Context, a *answers) error {
 	if a.via != viaLocal && a.via != viaSSH {
 		return nil
 	}
-	text, err := a.starter.Render()
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Parse([]byte(text), a.starter.Box+".yaml")
+	cfg, err := reviewConfig(a)
 	if err != nil {
 		return err
 	}
@@ -40,17 +38,58 @@ func (w *wizard) inspectImpact(ctx context.Context, a *answers) error {
 			fmt.Fprintln(w.out, "\nLooking at what runs there now (nothing changes yet)...")
 		}
 	}
-	askSudo := a.via == viaSSH && a.facts != nil && !a.facts.Sudo
-	r, err := w.run.impact(ctx, cfg, options{sshUser: firstNonEmpty(w.o.sshUser, "root"), binary: w.o.binary, askSudo: askSudo})
+	r, err := w.run.impact(ctx, cfg, w.reviewOptions(a))
 	if err != nil {
-		if w.st.Live {
-			say(w.out, w.st, w.st.Bang(), fmt.Sprintf("could not list what is in use there (%v); the first apply checks again before it changes anything.", err))
-		} else {
-			fmt.Fprintf(w.out, "keelbox up: could not list what is in use there (%v); the first apply checks again before it changes anything.\n", err)
-		}
-		return nil
+		return fmt.Errorf("could not list what is in use there (%w). Check access and retry keelbox up %s", err, cfg.Box)
+	}
+	// A new computer starts with the box's own entries. Keep service
+	// presets, ranges and narrower sources intact. A repeat review
+	// after renaming an account already used the owner's answers.
+	if a.impact == nil && len(r.AppliedAllow) > 0 {
+		a.starter.Allow = slices.Clone(r.AppliedAllow)
+		cfg.Host.Firewall.Allow = a.starter.Allow
+		r.Items = slices.DeleteFunc(slices.Clone(r.Items), func(it engine.ImpactItem) bool {
+			if it.Keep == nil {
+				return false
+			}
+			if it.RemovesAllow {
+				return cfg.CoversAllow(*it.Keep)
+			}
+			// Do not offer to open an existing listener more widely.
+			for _, rule := range config.Expand([]config.Allow{*it.Keep}) {
+				if _, ok := cfg.Allowed(rule.Port.First, rule.Protocol()); !ok {
+					return false
+				}
+			}
+			return true
+		})
 	}
 	a.impact = &r
+	return nil
+}
+
+func reviewConfig(a *answers) (*config.Config, error) {
+	text, err := a.starter.Render()
+	if err != nil {
+		return nil, err
+	}
+	return config.Parse([]byte(text), a.starter.Box+".yaml")
+}
+
+func (w *wizard) reviewOptions(a *answers) options {
+	return options{sshUser: firstNonEmpty(w.o.sshUser, "root"), binary: w.o.binary, askSudo: a.via == viaSSH && a.facts != nil && !a.facts.Sudo}
+}
+
+func (w *wizard) showPlan(ctx context.Context, a *answers) error {
+	cfg, err := reviewConfig(a)
+	if err != nil {
+		return err
+	}
+	out, err := w.run.plan(ctx, cfg, w.reviewOptions(a))
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(w.out, string(out))
 	return nil
 }
 
@@ -112,7 +151,7 @@ func lanCandidates(a *answers) []lanChoice {
 		return out
 	}
 	for _, it := range a.impact.Items {
-		if it.Group != engine.ImpactCuts || it.Keep == nil {
+		if it.Group != engine.ImpactCuts || it.Keep == nil || it.RemovesAllow {
 			continue
 		}
 		if svc := it.Keep.Service; svc != "" {
@@ -183,15 +222,17 @@ func (w *wizard) showImpact(a *answers) {
 	for _, g := range engine.ImpactGroups {
 		var lines []ui.Line
 		for _, it := range a.impact.Items {
-			if it.Group != g || asked[it.Subject] || (it.Subject == self && !it.Gate) || it.Subject == "sshd" || it.Subject == "hostname" || it.Subject == "ssh" ||
-				(it.Subject == "ufw" && g == engine.ImpactChanges) {
+			if it.Account != "" || it.Group != g || asked[it.Subject] && !it.RemovesAllow || (it.Subject == self && !it.Gate) || it.Subject == "sshd" || it.Subject == "hostname" || it.Subject == "ssh" {
 				continue
 			}
 			mark := " "
-			if it.Gate && a.impact.FirstApply {
+			if it.Gate && (a.impact.FirstApply || sshReview(it) || it.RemovesAllow) {
 				mark = st.Warn("*")
 			}
 			d := it.Detail
+			if it.RemovesAllow && it.Keep != nil {
+				d += " To keep it, add " + config.AllowYAML(*it.Keep) + " to host.firewall.allow."
+			}
 			if it.Hint != "" {
 				d += " " + st.Dim("("+it.Hint+")")
 			}
@@ -228,9 +269,121 @@ func openGated(a *answers) []string {
 	asked := answeredPorts(a)
 	var open []string
 	for _, it := range a.impact.gated() {
-		if !asked[it.Subject] {
+		if it.RemovesAllow || !asked[it.Subject] {
 			open = append(open, it.Subject)
 		}
 	}
 	return open
+}
+
+func (w *wizard) approveAccount(it engine.ImpactItem) (bool, error) {
+	fmt.Fprintln(w.out, "\n"+it.Detail)
+	if !w.p.Interactive() || it.Reuse == "" {
+		return false, nil
+	}
+	return w.p.Confirm("Reuse "+it.Subject+" as the "+it.Account+" account with this access?", false)
+}
+
+// Retry with the existing config, including the owner's edits. The box
+// rechecks each answer and records it as root before granting access.
+func (w *wizard) resumeAccounts(ctx context.Context, cfg *config.Config, o *options) error {
+	report, err := w.run.impact(ctx, cfg, *o)
+	// An older apply may have retired the first login before recording
+	// the accounts. Review and apply using the same working login.
+	if err != nil && o.sshUser != "" && o.sshUser != cfg.Users.Admin.Name {
+		o.sshUser, o.askSudo = cfg.Users.Admin.Name, false
+		report, err = w.run.impact(ctx, cfg, *o)
+	}
+	if err != nil {
+		return fmt.Errorf("could not review accounts (%w). Check access and run keelbox up %s", err, cfg.Box)
+	}
+	var unanswered []string
+	for _, it := range report.Items {
+		if !it.Gate || it.Account == "" {
+			continue
+		}
+		account := &cfg.Users.Admin
+		if it.Account == "agent" {
+			account = &cfg.Users.Agent.Account
+		}
+		if it.Subject != account.Name || it.Account != "agent" && it.Account != "admin" {
+			return fmt.Errorf("the login changed. Check %s and run keelbox up %s", displayPath(o.configFile), cfg.Box)
+		}
+		ok, err := w.approveAccount(it)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			unanswered = append(unanswered, it.Hint)
+			continue
+		}
+		account.ReuseExisting = it.Reuse
+	}
+	if len(unanswered) > 0 {
+		return fmt.Errorf("an unfinished setup can leave accounts without records. Review each login on a terminal with keelbox up %s or edit %s.\n%s", cfg.Box, displayPath(o.configFile), strings.Join(unanswered, "\n"))
+	}
+	return nil
+}
+
+// reviewAccounts asks about each login separately, even with --yes or
+// --adopt. A new name may itself exist or change an sshd Match rule.
+func (w *wizard) reviewAccounts(ctx context.Context, a *answers) error {
+	for a.impact != nil {
+		var unanswered []string
+		renamed := false
+		for _, it := range a.impact.Items {
+			if it.Account == "" || !it.Gate {
+				continue
+			}
+			name, reuse := &a.starter.AdminName, &a.starter.ReuseAdmin
+			if it.Account == "agent" {
+				name, reuse = &a.starter.AgentName, &a.starter.ReuseAgent
+			}
+			if *reuse != "" && *reuse == it.Reuse && firstNonEmpty(*name, it.Account) == it.Subject {
+				continue
+			}
+			ok, err := w.approveAccount(it)
+			if err != nil {
+				return err
+			}
+			if ok {
+				*reuse = it.Reuse
+				continue
+			}
+			if !w.p.Interactive() {
+				unanswered = append(unanswered, it.Hint)
+				continue
+			}
+			alternative := "kb-" + it.Account
+			for alternative == it.Subject || alternative == a.starter.AdminName || alternative == a.starter.AgentName {
+				alternative += "2"
+			}
+			next, err := w.p.AskValid("Another name for the "+it.Account+" account", alternative, func(n string) error {
+				if n == it.Subject || n == "" {
+					return fmt.Errorf("choose a different name, for example %s", alternative)
+				}
+				*name = n
+				*reuse = ""
+				_, err := reviewConfig(a)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			*name = next
+			renamed = true
+			break
+		}
+		if len(unanswered) > 0 {
+			s := a.starter
+			return fmt.Errorf("each existing account needs separate approval. Run keelbox up %s on a terminal or set these choices in a config made with keelbox init %s.yaml --box %s --provider %s:\n%s", s.Box, s.Box, s.Box, a.via, strings.Join(unanswered, "\n"))
+		}
+		if !renamed {
+			break
+		}
+		if err := w.inspectImpact(ctx, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -912,3 +912,22 @@ func TestBackupDoctorReportsAge(t *testing.T) {
 		t.Errorf("stale backup: %v", l)
 	}
 }
+
+func TestPreviewFirewallLocalRules(t *testing.T) {
+	s := newSim(t)
+	s.ufw["enable"] = true
+	s.OK("ip -o addr show", "1: lo inet 127.0.0.1/8\n2: docker0 inet 172.17.0.1/16\n3: br-test inet6 fd12::1/64\n")
+	s.ufwAdded = []string{"ufw allow in on lo", "ufw allow in on docker0", "ufw allow from 172.17.0.0/16", "ufw allow from fd12::/64"}
+	e := simEnv(t, s, testConfig(t, ""))
+	local := "[ 1] Anywhere on lo ALLOW IN Anywhere\n[ 2] Anywhere on docker0 ALLOW IN Anywhere\n[ 3] Anywhere ALLOW IN 172.17.0.0/16\n[ 4] Anywhere (v6) ALLOW IN fd12::/64\n"
+	s.OK("ufw status numbered", local)
+	if f := verifyPreviewFirewall(t.Context(), e); f.Level != engine.LevelOK {
+		t.Errorf("Only local sources were admitted. Got %+v.", f)
+	}
+	for _, rule := range []string{"Anywhere on eth0 ALLOW IN Anywhere", "Anywhere ALLOW IN 172.16.0.0/12", "8401/tcp ALLOW IN 192.168.1.5", "Anywhere (v6) ALLOW IN fd12::/48", "8401/tcp ALLOW IN Anywhere # on docker0"} {
+		s.OK("ufw status numbered", local+"[ 5] "+rule+"\n")
+		if f := verifyPreviewFirewall(t.Context(), e); f.Level != engine.LevelFail || !strings.HasSuffix(f.Detail, "sudo ufw delete 5") {
+			t.Errorf("Doctor should report %q as rule 5. Got %+v.", rule, f)
+		}
+	}
+}

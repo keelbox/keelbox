@@ -94,8 +94,8 @@ func (g *gcpCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 	}
 }
 
-func (g *gcpCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {
-	f, changes, err := gcp.EnsureFirewall(ctx, g.cl, g.cfg.Box, publicSSH)
+func (g *gcpCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH *bool) ([]string, string, error) {
+	f, changes, err := gcp.EnsureFirewall(ctx, g.cl, g.cfg.Box, publicSSH, srv.sshPorts...)
 	if err != nil {
 		return changes, "", err
 	}
@@ -137,8 +137,8 @@ func (g *gcpCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func(
 		row("warn", "cloud-firewall", names+" apply to tag "+tag+" ("+f.Describe()+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return code
 	}
-	if !f.InStep(open) {
-		row("FAIL", "cloud-firewall", names+" ("+f.Describe()+") differ from what the box needs ("+describeGCPRules(open)+", every other inbound packet refused). Run keelbox apply "+box)
+	if !f.InStep(open, srv.sshPorts...) {
+		row("FAIL", "cloud-firewall", names+" ("+f.Describe()+") differ from what the box needs ("+describeGCPRules(open, srv.sshPorts...)+", every other inbound packet refused). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"
@@ -154,9 +154,9 @@ func (g *gcpCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func(
 	return code
 }
 
-func describeGCPRules(publicSSH bool) string {
+func describeGCPRules(publicSSH bool, sshPorts ...int) string {
 	var parts []string
-	for _, s := range gcp.AllowSpecs(publicSSH) {
+	for _, s := range gcp.AllowSpecs(publicSSH, sshPorts...) {
 		proto, port, _ := strings.Cut(s, ":")
 		parts = append(parts, "in "+proto+" "+port)
 	}

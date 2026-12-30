@@ -52,8 +52,8 @@ func TestDoctorEffectiveSudo(t *testing.T) {
 					t.Errorf("misleading finding: %+v", f)
 				}
 			}
-			if _, err := engine.Apply(t.Context(), e, All()); err != nil || s.content(tc.path) != body {
-				t.Fatalf("apply changed another rule or failed: %v", err)
+			if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "sudo visudo -f "+tc.path) || s.content(tc.path) != body {
+				t.Fatalf("apply changed or missed another rule: %v", err)
 			}
 			delete(s.Files, tc.path)
 			if fs := engine.Doctor(t.Context(), e, All()); engine.Failed(fs) {
@@ -203,10 +203,10 @@ func TestDoctorSudoGroup(t *testing.T) {
 	e := applied(t, s, "auto")
 	s.groups["sudo"] = append(s.groups["sudo"], "agent")
 	fs := engine.Doctor(t.Context(), e, All())
-	doctorRow(t, fs, "host", "agent-not-sudo", engine.LevelFail, "agent is in the sudo group", "keelbox apply testbox")
+	doctorRow(t, fs, "permissions", "agent-groups", engine.LevelFail, "agent is in the sudo group", "sudo gpasswd -d agent sudo")
 	doctorRow(t, fs, "permissions", "agent-sudo", engine.LevelFail, "/etc/sudoers", "keelbox apply testbox", "keelbox reboot testbox")
-	if f := verifyAgentSudo(t.Context(), e); strings.Contains(f.Detail, "visudo") || strings.Contains(f.Detail, "gpasswd") {
-		t.Errorf("apply handles the sudo group: %+v", f)
+	if f := verifyAgentSudo(t.Context(), e); strings.Contains(f.Detail, "visudo") || !strings.Contains(f.Detail, "gpasswd -d agent sudo") {
+		t.Errorf("keep the shared sudo rule: %+v", f)
 	}
 	// Group membership alone fails, even if the group grants no rights.
 	delete(s.Files, "/etc/sudoers")
@@ -214,7 +214,8 @@ func TestDoctorSudoGroup(t *testing.T) {
 	if !engine.Failed(fs) {
 		t.Fatal("sudo membership alone must fail doctor")
 	}
-	doctorRow(t, fs, "host", "agent-not-sudo", engine.LevelFail, "keelbox apply testbox")
+	doctorRow(t, fs, "permissions", "agent-groups", engine.LevelFail, "gpasswd -d agent sudo")
+	e.Adopt = true
 	if _, err := engine.Apply(t.Context(), e, All()); err != nil || engine.Failed(engine.Doctor(t.Context(), e, All())) {
 		t.Errorf("group membership not repaired: %v", err)
 	}
@@ -251,14 +252,18 @@ func TestScheduledDoctorRetriesSudoTimeout(t *testing.T) {
 	}
 }
 
-func TestApplyRemovesUnmarkedAgentSudoers(t *testing.T) {
+func TestApplyNeedsAdoptForUnmarkedAgentSudoers(t *testing.T) {
 	for _, mode := range []string{"auto", "manual"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newSim(t)
 			e := applied(t, s, mode)
 			s.AddFile(agentSudoers, "agent ALL=(ALL:ALL) NOPASSWD:ALL\n", 0o440)
 			fs := engine.Doctor(t.Context(), e, All())
-			doctorRow(t, fs, "permissions", "agent-sudo", engine.LevelFail, agentSudoers, "remove the agent's access with keelbox apply testbox")
+			doctorRow(t, fs, "permissions", "agent-sudo", engine.LevelFail, "sudo visudo -f "+agentSudoers)
+			if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "sudo visudo -f "+agentSudoers) || !s.has(agentSudoers) {
+				t.Fatalf("changed local grant or missed fix: %v", err)
+			}
+			e.Adopt = true
 			if _, err := engine.Apply(t.Context(), e, All()); err != nil || s.has(agentSudoers) {
 				t.Fatalf("apply left the unmarked file or failed: %v", err)
 			}

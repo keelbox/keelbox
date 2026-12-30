@@ -50,6 +50,11 @@ func (a Agents) Steps(e *engine.Env) []engine.Step {
 	// The vendors' installs come before the old store goes, so a box whose
 	// installer download fails keeps the old binaries until one succeeds.
 	var steps []engine.Step
+	if !e.Cfg.AgentSudo() {
+		guard := agentAccessStep()
+		guard.GuardsModule = true
+		steps = append(steps, guard)
+	}
 	for _, id := range e.Cfg.Agents {
 		if spec, ok := agentSpecs[id]; ok {
 			steps = append(steps, agentStep(e.Cfg.Users.Agent.Name, spec))

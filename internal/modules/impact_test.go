@@ -228,7 +228,7 @@ func TestImpactDockerIO(t *testing.T) {
 			t.Errorf("a replaced daemon is not also a restart: %+v", it)
 		}
 	}
-	if rep == nil || !rep.Gate || !strings.Contains(rep.Detail, "docker.io containerd runc is replaced") || !strings.Contains(rep.Detail, "3 running containers (db, scratch, web) stop") {
+	if rep == nil || !rep.Gate || !rep.NeedsAdopt || !strings.Contains(rep.Detail, "docker.io containerd runc is replaced") || !strings.Contains(rep.Detail, "3 running containers (db, scratch, web) stop") {
 		t.Errorf("replaces: %+v", rep)
 	}
 }
@@ -237,6 +237,7 @@ func TestImpactExistingAgentAccount(t *testing.T) {
 	s := homeServer(t)
 	s.AddUser("agent", 1002)
 	s.groups["sudo"] = append(s.groups["sudo"], "agent")
+	s.groups["docker"] = []string{"agent"}
 	s.OK("getent passwd", "agent:x:1002:1002::/home/agent:/bin/bash\n")
 	s.OK("getent group", "sudo:x:27:agent\ndocker:x:990:agent\n")
 	var it *engine.ImpactItem
@@ -245,7 +246,7 @@ func TestImpactExistingAgentAccount(t *testing.T) {
 			it = &x
 		}
 	}
-	if it == nil || !it.Gate || !strings.Contains(it.Detail, "leaves the sudo and docker groups") {
+	if it == nil || !it.Gate || it.Account != "agent" || it.Reuse == "" || !strings.Contains(it.Detail, "Groups: docker, sudo") || !strings.Contains(it.Detail, "sudo lists a rule") {
 		t.Errorf("agent: %+v", it)
 	}
 }
@@ -431,5 +432,32 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 	}
 	if it := find(items, "tailscaled"); it != nil {
 		t.Errorf("unattended_upgrades: false: %+v", it)
+	}
+}
+
+func TestImpactManagedAllowRemoval(t *testing.T) {
+	s := newSim(t)
+	const rules = "host: {firewall: {allow: [{name: media, port: 8096}, {port: 9000-9002, proto: udp, from: 192.168.1.5/32}]}}\n"
+	e := simEnv(t, s, testConfig(t, rules))
+	applyVia(t, e, overPublic, "admin")
+	s.ufwAdded = append(s.ufwAdded, "ufw allow 1234/tcp comment 'owner'")
+	cuts := func(extra string) []string {
+		var got []string
+		for _, it := range impactOf(t, s, extra) {
+			if it.Group == engine.ImpactCuts && it.Gate && it.Keep != nil {
+				got = append(got, it.Subject+" "+fromWhere(*it.Keep))
+				if !strings.Contains(it.Detail, fromWhere(*it.Keep)) {
+					t.Errorf("Review omitted who loses access. Got %+v.", it)
+				}
+			}
+		}
+		sort.Strings(got)
+		return got
+	}
+	if got := strings.Join(cuts(""), ", "); got != "8096/tcp the LAN, 9000-9002/udp 192.168.1.5/32" {
+		t.Errorf("Review must list each lost permission once, even without listeners. Got %q.", got)
+	}
+	if got := cuts(strings.Replace(rules, "media", "renamed", 1)); len(got) != 0 {
+		t.Errorf("A new label does not cut off access. Got %v.", got)
 	}
 }

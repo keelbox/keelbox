@@ -5,26 +5,26 @@ keelbox login acme tailscale    # the box joins your tailnet
 keelbox apply acme              # from a computer on that tailnet
 ```
 
-`keelbox up` runs both at its last step. Once keelbox has logged in to the box as the admin over your tailnet (your private Tailscale network), the box stops taking SSH from every other address. Until then, port 22 stays open.
+`keelbox up` runs both at its last step. By default, once the admin applies over Tailscale, sshd refuses logins from outside your tailnet. Review lists the SSH ports, including those held by `ssh.socket`.
 
 Locked out now? Go to [getting back in](#getting-back-in).
 
 ## What closes
 
-The box closes SSH only after it sees an apply arrive at its own tailnet address, as the admin. That apply changes three things:
+The box checks the admin connection reached its own tailnet address.
 
 | Where | Change |
 |---|---|
-| UFW on the box | SSH is admitted on the tailnet interface only. Only the rule that admits 22/tcp from anywhere is removed; your other rules stay. |
-| sshd on the box | A login that arrives at an address outside the tailnet is refused. |
-| The cloud firewall, on a server keelbox created | TCP 22 is removed. |
+| UFW on the box | keelbox removes its own public SSH rules. Your rules stay. |
+| sshd on the box | Refuses other networks except private sources in `lan` mode. |
+| The cloud firewall, on a server keelbox created | The public rules for all SSH ports go. |
 
-If this computer cannot reach the box over the tailnet, apply prints `public SSH stays open:` with the reason and closes nothing. Join this computer to the tailnet, or set `target.ssh.tailnet_host` to an address that reaches the box, and apply again. Once closed, keelbox commands try the tailnet address first, and with MagicDNS `ssh admin@acme` works.
+Before the first tailnet login, apply explains why public SSH stays open. Join this computer to the tailnet, or set `target.ssh.tailnet_host` to an address that reaches the box, and apply again. Once closed, keelbox commands try the tailnet address first, and with MagicDNS you can run `ssh admin@acme`. For a custom port use e.g. `ssh -p 2222 admin@acme`.
 
 To see the state:
 
 ```sh
-keelbox status acme    # the ssh row: "closed: tailnet only", or "closed to the internet: tailnet and LAN only"
+keelbox status acme    # Read the SSH row.
 keelbox doctor acme    # public-ssh, public-ssh-firewall and public-ssh-sshd
 ```
 
@@ -34,19 +34,21 @@ keelbox doctor acme    # public-ssh, public-ssh-firewall and public-ssh-sshd
 
 | Value | SSH closes | SSH opens again |
 |---|---|---|
-| `auto` (default) | once keelbox has reached the box over the tailnet, to every other address, the LAN included | when an apply arrives at the public address; or, at an apply on the box, when the tailnet is down or the box's tailnet address has changed |
-| `lan` | as `auto`, but to the internet only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` keep SSH | as `auto` |
+| `auto` (default) | An admin apply over Tailscale closes SSH outside the tailnet. | An apply arrives outside the tailnet, the tailnet goes down or the box loses its proven address. |
+| `lan` | Closure follows `auto`, but `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` keep SSH. | Reopening follows `auto` unless a LAN apply keeps its access. |
 | `open` | never | |
-| `closed` | once keelbox has reached the box over the tailnet; doctor fails until then | never, even while the tailnet is down |
+| `closed` | once keelbox has reached the box over the tailnet; doctor fails until then | a valid proof keeps SSH closed even on a run outside the tailnet or while Tailscale is down |
 
-`keelbox up` preselects `lan` for a machine on your LAN. `open` keeps SSH at the public address, with keys only.
+In `lan`, both ends of the connection must be in those private ranges. Link-local addresses and a public client forwarded to a private address do not qualify. If the remaining UFW rules might block this client on this port, apply keeps public SSH open and explains why.
+
+`keelbox up` preselects `lan` on your LAN. Your UFW restrictions still apply in every mode. If status says `restricted by UFW`, plan and doctor show how to admit another computer. A rule without a port for loopback, a container bridge or its subnet does not count as an SSH rule. If UFW admits traffic where sshd refuses logins, doctor lists the ports. To accept logins under those rules, set `host.firewall.public_ssh: open` and run `keelbox apply acme`.
 
 ## Before public SSH closes
 
-Once SSH is closed, the tailnet is the only way in. Two settings in the Tailscale admin console decide whether the box stays on it, and keelbox sets neither:
+With tailnet-only SSH, check two settings in the Tailscale admin console.
 
 - **Key expiry.** The box's Tailscale key expires after 180 days unless the tailnet sets another period. The box then leaves the tailnet until it is signed in again, which needs a way in. To turn expiry off: Machines, the box, Disable key expiry. `keelbox login` reminds you, and doctor's `tailnet-key` warns 30 days ahead. A machine joined with a tagged [auth key](automation.md#a-tailscale-auth-key-file) has expiry off already.
-- **ACLs.** A rule that stops this computer reaching the box on port 22 has the same effect as no tailnet.
+- **ACLs.** A rule that blocks the SSH port has the same effect as no tailnet.
 
 ## Getting back in
 
@@ -60,17 +62,19 @@ Try these first:
 
 When nothing reaches the box, three things refuse a login at its public address:
 
-1. The cloud firewall no longer admits TCP 22. You change that in the cloud account.
-2. UFW on the box admits SSH on `tailscale0` only.
+1. The cloud firewall no longer admits the SSH ports. You change that in the cloud account.
+2. UFW has lost the public SSH rules keelbox added.
 3. sshd on the box refuses logins from outside the tailnet, by `/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf`.
 
-The last two are on the box's disk, so opening port 22 in the cloud firewall is not enough. These three commands, as root on the box, undo both:
+The last two are on the box's disk, so also run these commands as root on the box. Throughout recovery, replace 22 in the examples with your SSH port. Check existing restrictions before allowing access.
 
 ```sh
 rm -f /etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf /var/lib/keelbox/public-ssh.json
-ufw allow 22/tcp
+ufw allow 22/tcp comment 'keelbox ssh'
 systemctl try-reload-or-restart ssh.service
 ```
+
+The comment lets keelbox remove the temporary rule when SSH closes again. If doctor still lists it, confirm a new login over Tailscale and run `sudo ufw delete allow 22/tcp` on the box. Check `sudo ufw show added` first if you used an older recovery command without the comment.
 
 `public-ssh.json` records that keelbox reached the box over the tailnet. Without it, the next apply leaves SSH open until an apply arrives over the tailnet again.
 
@@ -80,7 +84,7 @@ How you run them depends on the cloud, as below; a cloud can change its console 
 
 The web console needs a password, and keelbox's accounts have none, so use the rescue system.
 
-1. In the Hetzner Console, open the firewall `keelbox-acme` and add an inbound rule for TCP 22, or detach it.
+1. In the Hetzner Console, open the firewall `keelbox-acme` and add an inbound rule for your SSH port, or detach it.
 2. Enable the rescue system for the server and reboot into it. Log in with the rescue password: `ssh root@ADDRESS`.
 3. Mount the disk and edit it:
 
@@ -107,7 +111,7 @@ SSH-in-browser and `gcloud compute ssh` use port 22, and the serial console need
    gcloud compute instances start acme --zone ZONE --project PROJECT
    ```
 
-3. Admit TCP 22 in the box's allow rule:
+3. Admit your SSH port in the box's allow rule.
 
    ```sh
    gcloud compute firewall-rules update keelbox-acme-allow --rules udp:41641,tcp:22 --project PROJECT

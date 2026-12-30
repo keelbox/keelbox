@@ -33,8 +33,24 @@ func TestSSHDConfigWithoutRunSSHD(t *testing.T) {
 	x.On("sshd -T", Result{ExitCode: 255, Stderr: "Missing privilege separation directory: /run/sshd\n"})
 	x.On("unshare", Result{ExitCode: 1, Stderr: "unshare: unshare failed: Operation not permitted\n"})
 	_, err = SSHDConfig(context.Background(), x)
-	if err == nil || !strings.Contains(err.Error(), "Missing privilege separation directory") || !strings.HasSuffix(err.Error(), "sudo systemctl start ssh.service") ||
+	if err == nil || !strings.Contains(err.Error(), "Missing privilege separation directory") || !strings.HasSuffix(err.Error(), "sudo install -d -m 0755 /run/sshd") ||
 		!strings.Contains(err.Error(), "(unshare: unshare failed: Operation not permitted)") || strings.Contains(err.Error(), "mount -t tmpfs") {
 		t.Errorf("fallback failed: %v", err)
+	}
+}
+
+func TestSSHSettingsInterruptedInstall(t *testing.T) {
+	x := NewFake()
+	x.Fail("sshd -T")
+	x.AddFile("/usr/sbin/sshd", "", 0755)
+	x.OK("dpkg-query", "openssh-server iU\n")
+	x.OK("systemctl show", "ActiveState=inactive\n")
+	x.OK("ss -Hltnp", "")
+	if eff, ports, err := SSHSettings(t.Context(), x, ""); err != nil || eff != "" || len(ports) != 1 || ports[0] != 22 {
+		t.Errorf("Review must plan for the first start without suggesting package repair. Got %q, %v, %v.", eff, ports, err)
+	}
+	x.OK("ss -Hltnp", `LISTEN 0 128 *:22 *:* users:(("sshd",pid=5,fd=3))`)
+	if _, _, err := SSHSettings(t.Context(), x, ""); err == nil || strings.Contains(err.Error(), "dpkg --configure") {
+		t.Errorf("A live listener with unreadable settings must stop setup. Got %v.", err)
 	}
 }

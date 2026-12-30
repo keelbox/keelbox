@@ -28,7 +28,7 @@ Any device your Tailscale ACLs let reach the box, with no further sign-in. The c
 
 ## When it does not work
 
-`keelbox expose` and `keelbox doctor acme` name the cause and the fix. The logs:
+`keelbox expose` and `keelbox doctor acme` name the cause and the fix. Doctor ignores UFW rules confined to loopback, container bridges or their subnets. It reports a rule that lets another computer reach a preview port outside the tailnet. Check the logs with these commands.
 
 ```sh
 keelbox ssh acme --admin

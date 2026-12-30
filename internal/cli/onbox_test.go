@@ -44,7 +44,8 @@ func onBoxAs(t *testing.T, me string) {
 "updates":{"security":3,"reboot_required_since":"` + now + `"},
 "doctor":{"time":"` + now + `","ok":40,"warnings":2,"failures":1,"failing":["codex-sandbox"]},
 "agents":[{"cli":"codex","active":"0.166.0"}],
-"projects":{"dir":"~/projects","total":3,"list":[{"name":"shop","repo":false},{"name":"api\u001b[2J","repo":true,"uncommitted":3,"unpushed":2},{"name":"site","repo":true}]}}`
+"backup":{"last_failed":true,"skipped":2},
+"projects":{"checked":true,"dir":"~/projects","total":3,"list":[{"name":"shop","repo":false},{"name":"api\u001b[2J","repo":true,"uncommitted":3,"unpushed":2},{"name":"site","repo":true}]}}`
 	prev := `{"agent":"agent","ports":[8401,8499],"tailnet":{"connected":true,"https":true,"name":"devbox.tail1.ts.net","ips":["100.64.0.5"]},
 "certificate":true,"previews":[{"name":"demo","port":5173,"https_port":8401,"url":"https://devbox.tail1.ts.net:8401/","listening":true}],"source":"x","updated":"` + now + `"}`
 	if err := os.WriteFile(snapshotPath, []byte(snap), 0o644); err != nil {
@@ -95,6 +96,7 @@ func TestAgentStatusFromSnapshot(t *testing.T) {
 	}
 	for _, want := range []string{"devbox", "1 CPU", "256 MB of 768 MB memory limit at last watch run", "/ 41% used", "3 security, reboot", "1 failures, 2 warnings", "codex-sandbox",
 		"connected as devbox.tail1.ts.net, certificate in place", "demo https://devbox.tail1.ts.net:8401/ -> 127.0.0.1:5173", "agents     codex-cli 0.166.0\n", "needs root",
+		"backup     partial backup, 2 skipped. See keelbox backup devbox --list",
 		"projects   3 in ~/projects, 2 with work that is only on this box\n",
 		"           shop: not a git repository\n",
 		`           api\x1b[2J: 3 uncommitted changes, 2 commits not pushed` + "\n",

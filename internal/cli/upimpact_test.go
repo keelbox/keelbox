@@ -1,6 +1,11 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +18,7 @@ import (
 // container without a restart policy (both gated), a port up asks about
 // (gated, answered by the LAN-ports question), and Docker kept.
 func inUseReport() *impactReport {
-	return &impactReport{Impact: 1, FirstApply: true, Machine: &inventory.Inventory{Hostname: "lab"}, Items: []engine.ImpactItem{
+	return &impactReport{Impact: 1, FirstApply: true, Machine: &inventory.Inventory{Hostname: "lab", Listeners: []inventory.Listener{{Port: 8096, Proto: "tcp", Process: "python3", Name: "python", Label: "a Python app"}}}, Items: []engine.ImpactItem{
 		{Group: engine.ImpactCuts, Module: "host", Subject: "8096/tcp", Gate: true, Detail: "a Python app listens on the network now", Keep: &config.Allow{Name: "python", Port: config.Port(8096)}},
 		{Group: engine.ImpactCuts, Module: "host", Subject: "sam", Gate: true, Detail: "logs in over SSH with a password now; keelbox allows keys only"},
 		{Group: engine.ImpactRestarts, Module: "runtime", Subject: "docker", Gate: true, Detail: "the system daemon restarts: scratch has no restart policy and stays stopped",
@@ -63,7 +68,7 @@ func TestUpInUseAnsweredPortsNeedNoAdopt(t *testing.T) {
 	rep.Items = rep.Items[:1] // only the port up asks about
 	r := &fakeRunner{report: rep, probe: listeningProbe}
 	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--lan-ports", "none", "--ssh-key", key, "--yes")
-	if code != exitNeedsYou || !strings.HasPrefix(strings.Join(r.calls, "; "), "apply lab as ubuntu --adopt") {
+	if code != exitNeedsYou || !strings.HasPrefix(strings.Join(r.calls, "; "), "apply lab as ubuntu --accept-impact") {
 		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
 	}
 }
@@ -81,18 +86,17 @@ func TestUpInUseAsksOnATerminal(t *testing.T) {
 	// One yes accepts and goes ahead.
 	r = &fakeRunner{report: inUseReport(), probe: listeningProbe}
 	code, out = upWith(t, r, script("y"), args...) // the kept answers are used for lab: only the go-ahead
-	if code != 0 || !strings.HasPrefix(strings.Join(r.calls, "; "), "apply lab as ubuntu --adopt") || strings.Count(out, "Go ahead") != 1 {
+	if code != 0 || !strings.HasPrefix(strings.Join(r.calls, "; "), "apply lab as ubuntu --accept-impact") || strings.Count(out, "Go ahead") != 1 {
 		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
 	}
 }
 
-func TestUpWithoutImpactStillApplies(t *testing.T) {
+func TestUpWithoutImpactStops(t *testing.T) {
 	home := isolate(t)
 	key := laptopKey(t, home)
 	r := &fakeRunner{impactErr: errString("ssh: connection reset")}
 	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", key, "--yes")
-	if code != exitNeedsYou || !strings.Contains(out, "could not list what is in use there (ssh: connection reset); the first apply checks again") ||
-		strings.Join(r.calls, "; ") != "apply lab as ubuntu; signed-in?" {
+	if code == 0 || !strings.Contains(out, "could not list what is in use there (ssh: connection reset)") || len(r.calls) != 0 {
 		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
 	}
 }
@@ -213,5 +217,190 @@ func TestUpInUseCardFitsALongSubject(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestExistingReviewPlan(t *testing.T) {
+	home := isolate(t)
+	r := &fakeRunner{report: inUseReport(), probe: listeningProbe}
+	code, out := upWith(t, r, script("", "plan", "n"), "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--lan-ports", "none", "--ssh-key", laptopKey(t, home), "--gh=false", "--skip-sign-in")
+	if code != 0 || !strings.Contains(out, "keelbox plan lab") || !strings.Contains(out, "show every change") || !strings.Contains(out, "admin-sudoers") || !strings.Contains(out, "nothing changed") || len(r.calls) != 0 {
+		t.Fatalf("review %d: %s", code, out)
+	}
+}
+
+func TestExistingSSHProviderPort(t *testing.T) {
+	home := isolate(t)
+	r := &fakeRunner{}
+	_, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5:2222", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", laptopKey(t, home), "--yes")
+	cfg, _ := loadBox(t, "lab")
+	if cfg.Target.SSH.Host != "10.0.0.5" || cfg.Target.SSH.Port != 2222 {
+		t.Errorf("target %v: %s", cfg.Target.SSH, out)
+	}
+}
+
+func TestExistingBlockedReview(t *testing.T) {
+	home := isolate(t)
+	rep := &impactReport{Impact: 1, Machine: &inventory.Inventory{SSHD: inventory.SSHD{Ports: []int{2022, 2222}}}, Items: []engine.ImpactItem{
+		{Group: engine.ImpactCuts, Subject: "SSH sign-in", Gate: true, Detail: "second factor (AuthenticationMethods publickey,keyboard-interactive:pam)"},
+		{Group: engine.ImpactCuts, Subject: "access check", Detail: "apply stops before changes. Check sudo sshd -T"},
+	}}
+	r := &fakeRunner{report: rep}
+	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5:2222", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", laptopKey(t, home), "--adopt", "--yes")
+	if code == 0 || len(r.calls) > 0 || strings.Contains(out, "Go ahead") || !strings.Contains(out, "2022/tcp, 2222/tcp") || !strings.Contains(out, "*  SSH sign-in") || !strings.Contains(out, "keyboard-interactive:pam") {
+		t.Fatalf("exit %d calls %v\n%s", code, r.calls, out)
+	}
+}
+
+type accountRunner struct {
+	fakeRunner
+	retired, approved bool
+}
+
+func (r *accountRunner) apply(ctx context.Context, c *config.Config, o options, out, stderr io.Writer) int {
+	r.approved = c.Users.Admin.ReuseExisting == "SHA256:"+strings.Repeat("a", 43) && c.Users.Agent.ReuseExisting == "SHA256:"+strings.Repeat("b", 43)
+	return r.fakeRunner.apply(ctx, c, o, out, stderr)
+}
+
+func (r *accountRunner) impact(ctx context.Context, c *config.Config, o options) (impactReport, error) {
+	if r.retired && o.sshUser == "root" {
+		return impactReport{}, errors.New("root login disabled")
+	}
+	rep, err := r.fakeRunner.impact(ctx, c, o)
+	for _, a := range []string{c.Users.Admin.Name, c.Users.Agent.Name} {
+		if a == "admin" || a == "agent" {
+			token := "SHA256:" + strings.Repeat(a[:1], 43)
+			if a == "agent" {
+				token = "SHA256:" + strings.Repeat("b", 43)
+			}
+			rep.Items = append(rep.Items, engine.ImpactItem{Group: engine.ImpactChanges, Account: a, Subject: a, Gate: true, Reuse: token, Detail: "Existing " + a + " login, SHA256:old-key", Hint: "users." + a + ".reuse_existing: " + token + " or users." + a + ".name: kb-" + a})
+		}
+	}
+	return rep, err
+}
+
+func TestUpExistingAccountReview(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		input        *string
+		admin, agent string
+	}{
+		{"script", nil, "", ""},
+		{"accept both", script("y", "y"), "admin", "agent"},
+		{"rename admin", script("n", "owner", "y"), "owner", "agent"},
+		{"rename agent", script("y", "n", "builder"), "admin", "builder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolate(t)
+			key := laptopKey(t, home)
+			r := &accountRunner{}
+			args := []string{"up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--ssh-key", key, "--agents", "none", "--tailscale=false", "--gh=false", "--skip-sign-in", "--yes", "--adopt"}
+			code, out := upWith(t, r, tc.input, args...)
+			if tc.input == nil {
+				if code != 2 || !strings.Contains(out, "users.admin.reuse_existing:") || !strings.Contains(out, "users.agent.name: kb-agent") || !strings.Contains(out, "SHA256:old-key") || len(r.calls) != 0 || isRegistered("lab") {
+					t.Fatalf("%d %v\n%s", code, r.calls, out)
+				}
+				return
+			}
+			if code != 0 || strings.Count(out, "Reuse ") != 2 || strings.Count(out, "account with this access? [y/N]") != 2 {
+				t.Fatalf("%d\n%s", code, out)
+			}
+			cfg, _ := loadBox(t, "lab")
+			if cfg.Users.Admin.Name != tc.admin || cfg.Target.SSH.User != tc.admin || cfg.Users.Agent.Name != tc.agent || (cfg.Users.Admin.ReuseExisting != "") != (tc.admin == "admin") || (cfg.Users.Agent.ReuseExisting != "") != (tc.agent == "agent") {
+				t.Fatalf("%+v\n%s", cfg.Users, out)
+			}
+		})
+	}
+}
+
+func TestUpResumesAccountReview(t *testing.T) {
+	partWay(t, isolate(t))
+	r := &accountRunner{}
+	code, out := upWith(t, r, nil, "up", "lab", "--yes", "--adopt")
+	if code != 2 || len(r.calls) > 0 || !strings.Contains(out, "keelbox up lab") || !strings.Contains(out, "users.admin.reuse_existing") {
+		t.Errorf("unattended resume: %d %v\n%s", code, r.calls, out)
+	}
+	r = &accountRunner{retired: true}
+	r.signed = true
+	code, out = upWith(t, r, script("y", "y"), "up", "lab", "--yes")
+	if code != 0 || strings.Count(out, "Reuse ") != 2 || !r.approved || len(r.calls) == 0 || r.calls[0] != "apply lab as admin" {
+		t.Errorf("terminal resume: %d %v\n%s", code, r.calls, out)
+	}
+}
+
+func TestUpPackageReplacementNeedsAdopt(t *testing.T) {
+	home := isolate(t)
+	report := inUseReport()
+	report.Items = []engine.ImpactItem{{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, NeedsAdopt: true, Detail: "docker.io would be removed"}}
+	r := &fakeRunner{report: report}
+	code, out := upWith(t, r, script("y"), "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", laptopKey(t, home), "--yes")
+	if code != 2 || !strings.Contains(out, "keelbox up lab --provider ssh --adopt") || strings.Contains(out, "no terminal") || len(r.calls) > 0 {
+		t.Fatalf("exit %d: %v\n%s", code, r.calls, out)
+	}
+}
+
+func TestReviewNewSSHServer(t *testing.T) {
+	a := &answers{via: viaLocal, impact: &impactReport{Machine: &inventory.Inventory{SSHD: inventory.SSHD{NewServer: true, Ports: []int{22}}}}}
+	out := strings.Join((&wizard{}).machineChanges(a), " ")
+	if !strings.Contains(out, "OpenSSH Server") || !strings.Contains(out, "keys only") || strings.Contains(out, "After admin") {
+		t.Error(out)
+	}
+}
+
+func TestReviewRestrictedSSH(t *testing.T) {
+	a := &answers{via: viaSSH, impact: &impactReport{Machine: &inventory.Inventory{
+		SSHD: inventory.SSHD{Ports: []int{2222}},
+		UFW:  inventory.UFW{Active: true, DefaultIn: "deny"},
+	}}}
+	a.starter.Box = "lab"
+	out := strings.Join((&wizard{}).machineChanges(a), " ")
+	for _, want := range []string{"tailscale0", "sudo ufw prepend allow from ADDRESS to any port 2222 proto tcp", "host.firewall.public_ssh: open", "keelbox apply lab"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Review omitted %q. Got %s", want, out)
+		}
+	}
+}
+
+func TestUpSecondComputerAllow(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		home := isolate(t)
+		key := laptopKey(t, home)
+		rep := &impactReport{Impact: 1, Box: "lab", Machine: &inventory.Inventory{}}
+		// Exercise the same JSON boundary as a remote plan.
+		body := `{"items":[{"module":"host","group":"cuts","subject":"8096/tcp","gate":true,"removes_allow":true,"detail":"The LAN loses access to 8096/tcp.","keep":{"Name":"media","Port":8096}}]`
+		if saved {
+			body += `,"applied_allow":[{"Name":"media","Port":8096},{"Port":"9000-9002","Proto":"udp","From":"192.168.1.0/24"},{"Service":"unifi"}]`
+		}
+		if err := json.Unmarshal([]byte(body+"}"), rep); err != nil {
+			t.Fatal(err)
+		}
+		r := &fakeRunner{report: rep, probe: listeningProbe}
+		code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "admin", "--agents", "none", "--tailscale=false", "--ssh-key", key, "--yes")
+		if !saved {
+			if code != 2 || len(r.calls) != 0 || !strings.Contains(out, "Cuts off:") || !strings.Contains(out, "The LAN loses access to 8096/tcp") || !strings.Contains(out, "{name: media, port: 8096}") || !strings.Contains(out, "--adopt") {
+				t.Errorf("A missing saved config must leave the cut for review. Got exit %d, calls %v and %s.", code, r.calls, out)
+			}
+			continue
+		}
+		if code != exitNeedsYou || strings.Contains(out, "loses access") {
+			t.Fatalf("The laptop should start with the box's permissions. Got exit %d and %s.", code, out)
+		}
+		cfg, _ := loadBox(t, "lab")
+		want := []config.Allow{{Name: "media", Port: config.Port(8096)}, {Port: config.Ports(9000, 9002), Proto: "udp", From: "192.168.1.0/24"}, {Service: "unifi"}}
+		if !slices.Equal(cfg.Host.Firewall.Allow, want) {
+			t.Errorf("The laptop saved %v. Expected %v.", cfg.Host.Firewall.Allow, want)
+		}
+	}
+}
+
+func TestUpReviewUFWSSHOnConfiguredBox(t *testing.T) {
+	home := isolate(t)
+	rep := &impactReport{Impact: 1, Machine: &inventory.Inventory{}, Items: []engine.ImpactItem{
+		{Group: engine.ImpactCuts, Module: "host", Subject: "SSH access", Gate: true, Detail: "UFW would block SSH from other networks."},
+	}}
+	r := &fakeRunner{report: rep}
+	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", laptopKey(t, home), "--yes")
+	if code != 2 || len(r.calls) != 0 || !strings.Contains(out, "*  SSH access") || !strings.Contains(out, "--adopt") {
+		t.Fatalf("Review must stop without acceptance. Got exit %d, calls %v and %s.", code, r.calls, out)
 	}
 }

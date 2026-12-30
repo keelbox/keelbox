@@ -181,7 +181,7 @@ func TestSSHProblemLeavesHostKeyErrorsAlone(t *testing.T) {
 func TestMachineChangesSayWhatIsInstalled(t *testing.T) {
 	w := &wizard{}
 	a := &answers{via: viaLocal, starter: config.Starter{NoTailscale: true, Agents: []string{}}}
-	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "New accounts admin and agent; Docker and Node installed.") {
+	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "Accounts admin and agent. Docker and Node installed.") {
 		t.Errorf("no agents, no Tailscale:\n%s", got)
 	}
 	a.starter = config.Starter{}
@@ -192,12 +192,15 @@ func TestMachineChangesSayWhatIsInstalled(t *testing.T) {
 
 func TestAdminConfirmedIsOneLine(t *testing.T) {
 	log := "host\n  ok      packages\n  change  cloud-user-locked: lock cloud default account ubuntu (SSH and sudo)\n\nApplied 1 change in 2s.\n"
-	if got := adminConfirmed(log, "admin", "ubuntu", ui.Style{}); got != "  ok admin logs in with your key and uses sudo; ubuntu locked (1 change)" {
+	if got := adminConfirmed(log, "admin", ui.Style{}); got != "  ok admin logs in with your key and uses sudo; ubuntu locked (1 change)" {
 		t.Errorf("%q", got)
+	}
+	if got := adminConfirmed(strings.Replace(log, "ubuntu", "debian, sam", 1), "admin", ui.Style{}); !strings.Contains(got, "debian, sam locked") {
+		t.Errorf("wrong account: %s", got)
 	}
 	log = "host\n  change  bootstrap-sudoers: remove /etc/sudoers.d/90-keelbox-bootstrap, which gives sam sudo without a password\n\nApplied 1 change in 2s.\n" +
 		"Removed /etc/sudoers.d/90-keelbox-bootstrap, which gives sam sudo without a password; sudo asks for the password again.\n"
-	if got := adminConfirmed(log, "admin", "sam", ui.Style{}); got != "  ok admin logs in with your key and uses sudo (1 change)\n  Removed /etc/sudoers.d/90-keelbox-bootstrap, which gives sam sudo without a password; sudo asks for the password again." {
+	if got := adminConfirmed(log, "admin", ui.Style{}); got != "  ok admin logs in with your key and uses sudo (1 change)\n  Removed /etc/sudoers.d/90-keelbox-bootstrap, which gives sam sudo without a password; sudo asks for the password again." {
 		t.Errorf("%q", got)
 	}
 }

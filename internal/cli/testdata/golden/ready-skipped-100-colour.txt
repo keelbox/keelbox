@@ -3,7 +3,7 @@
 
   Claude Code and Codex are installed and run as the agent, an account keelbox gives
   no sudo, which can install Ubuntu packages (keelbox install). The box is not on your
-  tailnet yet, so SSH from the internet is still open. It closes after
+  tailnet yet, so public SSH still depends on your firewall. It closes after
   [38;5;179mkeelbox login devbox-2 tailscale[0m, then [38;5;179mkeelbox apply devbox-2[0m.
 
 [38;5;59m╭─[0m [1;38;5;179mStart working[0m [38;5;59m──────────────────────────────────────────────────────────────────────╮[0m

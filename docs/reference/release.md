@@ -176,7 +176,7 @@ A development build (`version` shows a git description or `dev`) never downloads
 | `release` | | Recorded in the logbook at every apply, and compared by the downgrade guard. |
 | `os.ubuntu`, `os.arch` | | The supported platforms: Ubuntu 24.04 and 26.04, amd64 and arm64. apply refuses any other. |
 | `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version, and pins apt to the series. The apt key must match the fingerprint. |
-| `tailscale.gpg_fingerprint`, `github_cli.gpg_fingerprint` | key | The apt keys must match. The packages are the repository's current ones. |
+| `tailscale.gpg_fingerprint`, `github_cli.gpg_fingerprint`, `github_cli.previous_gpg_fingerprint` | key | Tailscale requires its sole primary. [GitHub CLI](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) requires its current primary and allows only the listed previous one alongside it. |
 | `mise.version`, `mise.sha256` | exact | Installs that mise, checked against the SHA-256 for the box's architecture. |
 | `node`, `pnpm` | exact | Installed through mise for the agent. |
 | `caddy.version`, `caddy.sha512` | exact | Installs that Caddy for previews from the release tarball, checked against the SHA-512. |

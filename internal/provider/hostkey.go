@@ -62,6 +62,43 @@ func isKeyType(s string) bool {
 	return strings.HasPrefix(s, "ssh-") || strings.HasPrefix(s, "ecdsa-sha2-") || strings.HasPrefix(s, "sk-")
 }
 
+// OpenSSH skips one options field. Only a backslash immediately before
+// a double quote escapes it. Never print or execute the options.
+func AuthorizedLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || s[0] == '#' || strings.ContainsAny(s, "\v\f\r\x00") {
+		return ""
+	}
+	if isAuthorizedKey(s) {
+		return s
+	}
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) && s[i+1] == '"' {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case ' ', '\t':
+			if !quoted {
+				key := strings.TrimSpace(s[i:])
+				if isAuthorizedKey(key) {
+					return key
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+func isAuthorizedKey(s string) bool {
+	fields := strings.Fields(s)
+	return len(fields) >= 2 && isKeyType(fields[0]) && !strings.ContainsAny(fields[0], `=",`)
+}
+
 // knownHostsName is how known_hosts names a host: bare on port 22,
 // [host]:port otherwise.
 func knownHostsName(host string, port int) string {
@@ -193,6 +230,9 @@ func (s *SSH) TrustHost(ctx context.Context) error {
 			return err
 		}
 		offered = keys
+	}
+	if len(offered) > 0 {
+		s.Connected(ctx)
 	}
 	keys, err := s.choose(ctx, r, peer, offered)
 	if err != nil {

@@ -35,8 +35,8 @@ Where the box runs and how keelbox reaches it.
 |---|---|---|---|
 | `target.provider` | string | `local` | `local`: keelbox runs on the box. `ssh`: a machine you have. `hetzner`, `aws`, `digitalocean` or `gcp`: keelbox creates the server. `vm`: keelbox creates an Ubuntu VM on Linux with KVM or an Apple silicon Mac. |
 | `target.ssh.host` | string | none | Required for `ssh`. An address or DNS name, not an `~/.ssh/config` alias. Optional for a cloud provider: commands after `create` connect to this name, trusting only the host keys already pinned for the server's IP. |
-| `target.ssh.port` | int | `22` | 1 to 65535. |
-| `target.ssh.user` | string | `users.admin.name` | The account keelbox connects as. `--ssh-user` overrides it for one command. |
+| `target.ssh.port` | int | `22` | Connection port, 1 to 65535. Set by e.g. `--host example.org:2222`. Does not configure sshd. |
+| `target.ssh.user` | string | `users.admin.name` | keelbox keeps this login. A refused admin login defers any pending SSH hardening. An explicit `--ssh-user` overrides the login once and requires the handover to succeed. |
 | `target.ssh.identity_file` | path | none | The private key for ssh. Unset: your ssh agent and default keys. |
 | `target.ssh.known_hosts` | path | `~/.config/keelbox/known_hosts` | keelbox's own known_hosts, checked strictly. For Linux VM login startup, use an absolute path or one starting with `~/`. `~/.ssh/known_hosts` is not read. |
 | `target.ssh.tailnet_host` | string | none | Where to reach the box on the tailnet: `host` or `host:port`. Unset: the Tailscale IPv4 the box reports. Commands try it first, then the public address (the host reaches its own VM at the VM's port), and it inherits the public address's pinned host keys. Needs `access.tailscale`. |
@@ -78,16 +78,16 @@ With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` def
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `host.hostname` | string | `box` | Same rule as `box`. Added to `/etc/hosts` when it does not resolve. `keelbox up` writes the machine's own hostname here when it differs from the box name. |
+| `host.hostname` | string | `box` | Same rule as `box`. Added to `/etc/hosts` if unresolved. `up` keeps the machine's hostname. |
 | `host.timezone` | string | `UTC` | A zone name in `/usr/share/zoneinfo`, such as `Europe/London`. |
 | `host.locale` | string | `C.UTF-8` | A UTF-8 locale such as `en_GB.UTF-8`, generated if needed and set as `LANG`. |
 | `host.swap` | size | `2G` | Use a size such as `512M` or `2G`. `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. A container uses its host's swap. |
-| `host.packages` | list | none | Extra apt packages. Removing a name leaves the package installed. |
+| `host.packages` | list | none | Extra apt packages. Omission never uninstalls them. Only `host.firewall.enabled` installs `ufw`. |
 | `host.unattended_upgrades` | bool | `true` | Unattended security updates, and [updates](release.md#updates-between-applies) from the Tailscale, Docker and GitHub CLI repositories keelbox added. `false` turns them off. |
 | `host.auto_reboot` | string | `nightly` | When the box reboots for an installed update: [values below](#auto_reboot). |
-| `host.firewall.enabled` | bool | `true` | UFW: deny inbound, allow outbound, allow 22/tcp, allow everything on `tailscale0`. `false` leaves UFW as it is. |
-| `host.firewall.public_ssh` | string | `auto` | When 22/tcp is open to the internet: [values below](#public_ssh). `closed` with Tailscale off is an error; `auto` and `lan` then leave it open. `true` and `false` read as `open` and `closed`. |
-| `host.firewall.allow` | list | `[]` | Ports open to the LAN or a network you name, besides SSH. The tailnet reaches every port regardless. [Fields below](#allow). `keelbox up` offers the services it finds listening. |
+| `host.firewall.enabled` | bool | `true` | Fresh UFW admits SSH, `tailscale0` and allowed ports. Existing rules and logging stay. Restricted outbound defaults or persistent firewall packages stop apply. `false` skips UFW. |
+| `host.firewall.public_ssh` | string | `auto` | [Public access](#public_ssh) to all SSH ports. Without Tailscale, `closed` fails and `auto` and `lan` stay open. `true` and `false` read as `open` and `closed`. |
+| `host.firewall.allow` | list | `[]` | Non-SSH ports for the LAN or a named network. [Fields below](#allow). `up` offers listening services. |
 | `host.firewall.link_local_accounts` | list | `[]` | Accounts besides root that keep link-local addresses, a cloud's metadata service among them, on every port: [below](#link_local_accounts). |
 | `host.power.sleep` | string | `allow` | `never` masks the sleep, suspend and hibernate targets and has logind ignore the lid and idle; with a display manager running, the logind part takes effect at the next boot. Reboots and shutdowns still work. `allow` undoes only what `never` did. For [a laptop or desktop used as a box](../guides/machine-in-use.md). |
 | `host.disk.warn_percent` | int | `85` | 1 to 99, below `fail_percent`. Raises `disk-warn` when `/`, `/home` or `/var/lib/docker` is this full, and daily while it stays over. |
@@ -110,12 +110,12 @@ After any orderly reboot, each tmux pane that ran Claude Code or Codex reopens i
 
 | Value | Effect |
 |---|---|
-| `public_ssh: auto` | Closes 22/tcp once an apply has reached sshd over the tailnet as the admin. Opens again if that stops holding. |
+| `public_ssh: auto` | Closes after an admin apply over Tailscale. Reopens if proof lapses. |
 | `public_ssh: lan` | As `auto`, but the private ranges keep SSH: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7`. `keelbox up` sets it on a LAN when you keep SSH there. |
 | `public_ssh: open` | Never closes it. |
-| `public_ssh: closed` | As `auto`, and stays closed while the tailnet is down. doctor fails until it is closed. |
+| `public_ssh: closed` | After proof, stays closed through outages and public sessions. Doctor fails until closed. |
 
-Closed means the UFW rule is removed, sshd refuses logins on addresses outside the tailnet, and the cloud firewall of a server keelbox created drops 22. More in [closing public SSH](../guides/public-ssh.md).
+Closure removes keelbox's public UFW and cloud SSH rules. sshd restricts logins by address. Even `open` and `lan` preserve UFW restrictions by address or interface. See [closing public SSH](../guides/public-ssh.md).
 
 ### allow
 
@@ -135,7 +135,7 @@ host:
       - {name: games, port: 27015-27030, proto: udp}
 ```
 
-Each port and source gets a UFW rule commented `keelbox allow NAME`, and the same exception in the guard for system Docker containers' published ports. Removing an entry removes its rules. An entry with `host.firewall.enabled: false` is an error.
+Each source and port gets a Docker guard exception and a UFW rule marked `keelbox allow NAME`. Matching owner rules stay. Removing entries removes managed rules. Requires `host.firewall.enabled: true`.
 
 ### link_local_accounts
 
@@ -161,24 +161,26 @@ host:
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `users.lock_cloud_user` | bool | `true` | Lock [the image's default account](../guides/adopting-a-box.md#the-images-default-account), such as `ubuntu`, once the admin is proven. `keelbox up` on this machine writes `false` when run from that account. |
-| `users.admin.name` | string | `admin` | A Linux user name: lowercase, starting with a letter or `_`, at most 31 characters. Not `root`, `daemon`, `bin`, `sys`, `nobody`, `syslog`, `docker` or the agent's name. |
+| `users.lock_cloud_user` | bool | `true` | Lock [the image login](../guides/adopting-a-box.md#the-images-default-account) after admin confirmation unless named by `target.ssh.user`. Local `up` from that login writes `false`. |
+| `users.admin.name` | string | `admin` | Lowercase Linux name, up to 31 characters, starting with a letter or `_`. Not `root`, `daemon`, `bin`, `sys`, `nobody`, `syslog`, `docker` or the agent's name. |
+| `users.admin.reuse_existing` | string | none | Approve this account and its keys with the value from `keelbox plan acme --impact`. All logins get passwordless sudo. |
 | `users.admin.ssh_authorized_keys` | list | none | OpenSSH public key lines: `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp*`, `sk-ssh-ed25519@openssh.com` or `sk-ecdsa-sha2-nistp256@openssh.com`. |
-| `users.admin.ssh_authorized_key_files` | list | none | Paths to `.pub` files, one or more keys each, read on the computer that runs keelbox, so the same path can be another key on another computer. `keelbox up` writes the key itself under `ssh_authorized_keys` instead. The admin needs at least one key from either list, because apply turns off SSH passwords and root login. |
+| `users.admin.ssh_authorized_key_files` | list | none | Local `.pub` files, one or more keys each. Paths can resolve to different keys on different computers. `keelbox up` writes keys under `ssh_authorized_keys`. The admin needs at least one key across both lists for key-only SSH. |
 | `users.admin.sudo` | bool | `true` | The admin always has passwordless sudo. `false` is an error; leave the key out. |
 | `users.agent.name` | string | `agent` | As `users.admin.name`. |
+| `users.agent.reuse_existing` | string | none | Separate approval at [review](../guides/machine-in-use.md). |
 | `users.agent.ssh_authorized_keys` | list | none | As for the admin. `login`, `attach`, `sessions` and `ssh` log in as the agent with one of these. |
 | `users.agent.ssh_authorized_key_files` | list | none | As for the admin. |
 | `users.agent.permissions` | string | `auto` | `auto`: `keelbox install`, run by the agent, installs Ubuntu packages through a root service that checks each request. `manual`: the same command records a request for `keelbox approve`. `full`: passwordless sudo, and the security model's limits on the agent do not hold. More in [what the agent may change](../guides/work-on-the-box.md#what-the-agent-may-change). |
 | `users.agent.sudo` | bool | `false` | Alias of `users.agent.permissions: full`. A value that disagrees with `permissions` is an error naming the key to remove. |
-| `users.agent.limits.cpu` | string | none | A share of all CPUs for the agent's processes together, `5%` to `100%`, as `CPUQuota` on the agent's `user-UID.slice` (75% of 4 CPUs is `CPUQuota=300%`). At 100% keelbox omits the quota. `keelbox up` proposes 75% for CPU and memory on [a machine that runs other services](../guides/machine-in-use.md). |
+| `users.agent.limits.cpu` | string | none | Total agent CPU share, `5%` to `100%`, as `CPUQuota` on the agent's `user-UID.slice` (75% of 4 CPUs is `CPUQuota=300%`). At 100% keelbox omits the quota. `keelbox up` proposes 75% for CPU and memory on [a machine that runs other services](../guides/machine-in-use.md). |
 | `users.agent.limits.memory` | string | `90%` | A share of RAM, `10%` to `95%`; a size of at least 256M such as `8G`; or `none`. At this ceiling (`MemoryMax`) the kernel stops the agent's largest process and the rest keep running; the same share of swap applies. The remaining RAM keeps SSH, Tailscale and the admin responsive. A ceiling you set also slows the agent's services from 90% of it (`MemoryHigh`); the default does not. `none` lifts keelbox's ceiling. `limits: {memory: none}` alone removes all keelbox limits. CPU and memory shares [follow the box's size](../guides/resize-park-resume.md#when-you-resize-the-machine-yourself). A fixed size stays fixed. |
 | `users.agent.limits.cpu_weight` | int | `50` | `CPUWeight` on `user.slice` and the agent's slice, 1 to 10000. System services have 100, so they get two thirds of contended CPU. |
 | `users.agent.limits.io_weight` | int | `50` | As `cpu_weight`, for disk (`IOWeight`). Works only on disks using the `bfq` scheduler; doctor says which do. |
 | `users.agent.git.name` | string | none | The name on the agent's commits: one line, at most 100 characters, no `<` or `>`. With `email`, apply sets `user.name`, `user.email` and, when unset, `init.defaultBranch main` in the agent's global git config. Without both, git on the box refuses to commit and doctor warns. |
 | `users.agent.git.email` | string | none | The email on the agent's commits. Needs `name`. |
 
-In a container keelbox writes the memory share in bytes, using the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`.
+Container memory shares use bytes based on the smaller of `MemTotal` and `/sys/fs/cgroup/memory.max`.
 
 On the agent's slice the last drop-in to set each property wins. To override `50-keelbox-limits.conf`, use a file that sorts after it, such as `90-mine.conf`. For `MemoryMax`, `systemctl set-property` writes `50-MemoryMax.conf`, which sorts before it. keelbox leaves your files alone. Doctor warns if one overrides a keelbox setting.
 
@@ -188,7 +190,7 @@ Keys in keelbox's managed block of `authorized_keys` are replaced on each apply.
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx from Docker's apt repository: the system daemon for root, and a rootless daemon for the agent. |
+| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx from Docker's apt repository: the system daemon for root, and a rootless daemon for the agent. Even with `false`, apply and doctor check system socket access outside `full`. |
 | `runtime.node` | bool | `true` | mise in `/usr/local/bin`, with the release's Node and pnpm for the agent. |
 | `runtime.gh` | bool | `true` | GitHub CLI from GitHub's apt repository. |
 
@@ -243,7 +245,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 | `backup.schedule` | string | `daily` | A systemd `OnCalendar` expression for `keelbox-backup.timer`, such as `hourly` or `*-*-* 03:00`. A run missed while the box was off happens at the next boot. |
 | `backup.keep.daily` | int | `7` | `restic forget --keep-daily`, per path. `0` leaves the rule out. |
 | `backup.keep.weekly` | int | `4` | `--keep-weekly`. |
-| `backup.keep.monthly` | int | `6` | `--keep-monthly`. At least one of the three must be above 0. Every run forgets what the policy does not keep, and prunes. |
+| `backup.keep.monthly` | int | `6` | `--keep-monthly`. One rule must exceed 0. Only complete runs prune the paths backed up. |
 | `backup.paths` | list | the agent's home | Absolute, clean paths, not `/`, no commas. A path in the agent's or admin's home is read and restored as that account; any other as root. |
 | `backup.exclude` | list | `node_modules`, `.cache`, `.npm`, `.pnpm-store`, `.local/share/pnpm`, `.local/share/mise`, `.local/share/claude/versions`, `.codex/packages`, `.local/share/docker`, `.local/share/containers`, `.rustup`, `.cargo/registry`, `go/pkg/mod`, `keelbox-restore` | tar `--exclude` patterns, matched against any part of a path. The defaults leave out what apply reinstalls. Setting the list replaces the defaults: to back up the agent CLIs too, repeat it without `.local/share/claude/versions` and `.codex/packages`. A pattern cannot start with `-`. Directories with a `CACHEDIR.TAG` are always left out. |
 | `backup.stale_after` | duration | `48h` | doctor fails when the last successful backup is older. At least `1h`. |
@@ -329,7 +331,7 @@ Pushover's priority 2, which repeats until acknowledged, is not used.
 | installs | `install-request` | warn | With `users.agent.permissions: manual`, a package request waits for `keelbox approve`. Names the packages, not the agent's reason. |
 | keelbox | `test` | info | `keelbox notify test`. |
 | keelbox | `notify-throttled` | warn | Agent events went over their budget and were dropped. |
-| backup | `backup-failed` | warn | Accepted in `notify.mute`; never raised. |
+| backup | `backup-failed` | warn | First failed or partial run after a complete backup or setup. |
 | backup | `backup-stale` | urgent | Accepted in `notify.mute`; never raised. |
 
 Codex has no hook for usage limits, so a Codex limit raises no event.

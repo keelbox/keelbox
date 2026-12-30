@@ -45,9 +45,12 @@ type UFW struct {
 	Rules     int    `json:"rules"`                // rules UFW enforces now
 	// Admits is the ports the user's own rules allow in ("8081/tcp",
 	// "8000:8010/tcp" for a range), from
-	// ufw show added, which lists them whether UFW is on or not. Rules by
-	// application name (OpenSSH, Samba) are not resolved.
+	// ufw show added, which lists them whether UFW is on or not. Application
+	// profiles are expanded with ufw app info.
 	Admits []string `json:"admits,omitempty"`
+	// Added keeps the original comments and sources for the on-box
+	// comparison with keelbox's managed rules.
+	Added string `json:"-"`
 }
 
 // Admit reports whether one of the user's rules allows port/proto in.
@@ -131,8 +134,11 @@ func (a Account) In(g string) bool {
 
 // SSHD is sshd's effective configuration (sshd -T).
 type SSHD struct {
-	PasswordAuth    bool   `json:"password_auth"`
-	PermitRootLogin string `json:"permit_root_login,omitempty"`
+	NewServer             bool   `json:"new_server,omitempty"`
+	Ports                 []int  `json:"ports,omitempty"`
+	AuthenticationMethods string `json:"authentication_methods,omitempty"`
+	PasswordAuth          bool   `json:"password_auth"`
+	PermitRootLogin       string `json:"permit_root_login,omitempty"`
 	// PubkeyAuth is pubkeyauthentication, yes unless sshd says no.
 	PubkeyAuth bool `json:"pubkey_auth"`
 	// AuthorizedKeysFiles is authorizedkeysfile: paths with %h, %u and %%,
@@ -193,7 +199,7 @@ func (inv *Inventory) Account(name string) (Account, bool) {
 }
 
 // Collect reads the machine. It runs as root and changes nothing.
-func Collect(ctx context.Context, x system.Executor) *Inventory {
+func Collect(ctx context.Context, x system.Executor, connection ...string) *Inventory {
 	inv := &Inventory{}
 	out := func(name string, args ...string) string {
 		s, err := system.Output(ctx, x, system.C(name, args...))
@@ -210,7 +216,8 @@ func Collect(ctx context.Context, x system.Executor) *Inventory {
 		inv.Virt = v
 	}
 	inv.UFW = ParseUFW(out("ufw", "status", "verbose"))
-	inv.UFW.Admits = ParseUFWAdded(out("ufw", "show", "added"))
+	inv.UFW.Added = out("ufw", "show", "added")
+	inv.UFW.Admits = admitted(InboundRules(ctx, x, inv.UFW.Added))
 	if ps := out("docker", "-H", DockerSocket, "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Ports}}\t{{.Image}}\t{{.ID}}"); ps != "" || system.Succeeds(ctx, x, system.C("docker", "-H", DockerSocket, "version", "--format", "{{.Server.Version}}")) {
 		inv.Docker.Running = true
 		var names []string
@@ -231,14 +238,17 @@ func Collect(ctx context.Context, x system.Executor) *Inventory {
 			inv.containers[portKey(p.Port, p.Proto)] = c.Name
 		}
 	}
-	inv.Listeners = ParseListeners(strings.Split(out("ss", "-Hltunp"), "\n"), inv.containers)
+	sshd, ports, first, _ := system.InspectSSH(ctx, x, strings.Join(connection, ""))
+	inv.SSHD = ParseSSHD(sshd)
+	inv.SSHD.Ports = ports
+	inv.SSHD.NewServer = first
+	inv.Listeners = ParseListeners(strings.Split(out("ss", "-Hltunp"), "\n"), inv.containers, inv.SSHD.Ports...)
 	inv.recognise(x)
 	shadow, _ := x.ReadFile("/etc/shadow")
 	passwd := out("getent", "passwd")
 	inv.Accounts = ParseAccounts(passwd, string(shadow), out("getent", "group"))
 	inv.LinkLocal = ParseLinkLocalPeers(strings.Split(out("ss", "-Htunpe"), "\n"), passwd)
-	sshd, _ := system.SSHDConfig(ctx, x)
-	inv.SSHD = ParseSSHD(sshd)
+
 	// Whether a password login is all an account has: its keys, read as the
 	// account itself, since a home is the account's to change (ADR 0015).
 	for i, a := range inv.Accounts {
@@ -279,29 +289,9 @@ func ParseUFW(s string) UFW {
 	return u
 }
 
-var addedPortRe = regexp.MustCompile(`^ufw allow (?:in )?(?:from \S+ to any port )?(\d+(?::\d+)?)(?:/(tcp|udp)| proto (tcp|udp))?(?: comment .*)?$`)
-
-// ParseUFWAdded reads ufw show added for the ports allow rules admit.
+// ParseUFWAdded parses numeric rules without a live profile database.
 func ParseUFWAdded(s string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, l := range strings.Split(s, "\n") {
-		m := addedPortRe.FindStringSubmatch(strings.TrimSpace(l))
-		if m == nil {
-			continue
-		}
-		protos := []string{firstNonEmpty(m[2], m[3])}
-		if protos[0] == "" {
-			protos = []string{"tcp", "udp"}
-		}
-		for _, p := range protos {
-			if k := m[1] + "/" + p; !seen[k] {
-				seen[k] = true
-				out = append(out, k)
-			}
-		}
-	}
-	return out
+	return admitted(InboundRules(context.Background(), nil, s))
 }
 
 // ParseContainers reads docker ps lines (name, state, ports, image, ID,
@@ -416,6 +406,8 @@ func ParseSSHD(s string) SSHD {
 	for _, l := range strings.Split(s, "\n") {
 		k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
 		switch k {
+		case "authenticationmethods":
+			d.AuthenticationMethods = v
 		case "passwordauthentication":
 			d.PasswordAuth = v == "yes"
 		case "permitrootlogin":

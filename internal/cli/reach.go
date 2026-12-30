@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -118,7 +119,11 @@ func reach(ctx context.Context, cfg *config.Config, public addr, stderr io.Write
 		return public // never ask the user to trust a key for the tailnet name
 	}
 	err := dialable(ctx, t, 8*time.Second)
-	if err == nil || public.host == "" {
+	if err == nil {
+		s.Connected(ctx)
+		return t
+	}
+	if public.host == "" {
 		return t
 	}
 	notef(stderr, "no answer over the tailnet at %s (%v); trying the public address %s", t, err, public)
@@ -151,9 +156,16 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	}
 	// Reached over the tailnet already (target.ssh.host is the tailnet
 	// name, say): that apply was the proof.
+	port := cfg.Target.SSH.Port
 	if !vm {
-		if st, err := boxPublicSSH(ctx, cfg, public); err == nil && st.State == "closed" {
-			return 0, public
+		if st, err := boxPublicSSH(ctx, cfg, public); err == nil {
+			if st.State == "closed" {
+				return 0, public
+			}
+			// A router may translate the public port. Use a local listener on the tailnet.
+			if len(st.Ports) > 0 && !slices.Contains(st.Ports, port) {
+				port = st.Ports[0]
+			}
 		}
 	}
 	open := func(why string) (int, addr) {
@@ -161,8 +173,8 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		return 0, public
 	}
 	admin := o
-	admin.sshUser, admin.askSudo = "", false
-	pub := sshTarget(cfg, public, admin, io.Discard, io.Discard)
+	admin.sshUser, admin.askSudo = cfg.Users.Admin.Name, false
+	pub := sshTarget(cfg, public, o, io.Discard, io.Discard)
 	out, err := pub.Output(ctx, "tailscale status --json 2>/dev/null || true")
 	self := modules.ParseTailnetSelf(out)
 	if vm {
@@ -194,7 +206,7 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	if h, p := cfg.TailnetHostPort(); h != "" {
 		t, ok = addr{h, p}, true
 	} else if ip := pickTailnetIP(self.IPs); ip != "" {
-		t, ok = addr{ip, cfg.Target.SSH.Port}, true
+		t, ok = addr{ip, port}, true
 	}
 	if !ok {
 		return open("the box reports no tailnet address")
@@ -217,6 +229,7 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		}
 	}
 	if derr == nil {
+		ts.Connected(ctx)
 		derr = ts.WaitReachable(ctx, 30*time.Second)
 	}
 	if derr != nil {
@@ -243,6 +256,14 @@ func boxPublicSSH(ctx context.Context, cfg *config.Config, a addr) (modules.Publ
 	}
 	if err := json.Unmarshal([]byte(out), &st); err != nil {
 		return modules.PublicSSHStatus{}, fmt.Errorf("read %s: %w", modules.PublicSSHStatusPath, err)
+	}
+	if st.State != "open" && st.State != "restricted" && st.State != "closed" {
+		return modules.PublicSSHStatus{}, fmt.Errorf("unknown public SSH state. Run keelbox apply %s", cfg.Box)
+	}
+	for _, port := range st.Ports {
+		if port < 1 || port > 65535 {
+			return modules.PublicSSHStatus{}, fmt.Errorf("invalid SSH port recorded. Check sudo sshd -T and run keelbox apply %s", cfg.Box)
+		}
 	}
 	return st, nil
 }

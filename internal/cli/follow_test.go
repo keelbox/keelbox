@@ -31,6 +31,8 @@ type fakeRunBox struct {
 	log      []byte
 	running  bool
 	down     int // connection attempts that fail before it comes back
+	refuse   bool
+	tries    []time.Time
 	stopped  int
 	grew     chan struct{}
 	cut      chan struct{} // ends the stream as a dropped connection does
@@ -80,7 +82,14 @@ func (b *fakeRunBox) offline() bool {
 }
 
 func (b *fakeRunBox) Output(ctx context.Context, remote string) (string, error) {
+	b.mu.Lock()
+	refuse := b.refuse
+	b.tries = append(b.tries, time.Now())
+	b.mu.Unlock()
 	if b.offline() {
+		if refuse {
+			return "", errors.New("ssh: connect to host acme port 22: Connection refused")
+		}
 		return "", errors.New("ssh: connect to host: Connection timed out")
 	}
 	if !strings.Contains(remote, "date +%s") {
@@ -340,6 +349,37 @@ func TestFollowRidesOutALostConnection(t *testing.T) {
 	}
 	if strings.Count(tf.out.String(), "admin-user") != 1 {
 		t.Errorf("lines replayed twice after reconnecting:\n%s", tf.out)
+	}
+}
+
+// ufw limit counts refused tries too, so the follower has to go quiet.
+func TestFollowGoesQuietWhenRefused(t *testing.T) {
+	b := newFakeRunBox()
+	tf := newTestFollower(t, b, "", false)
+	old := quietFor
+	lostFor, retryEvery, quietFor = 5*time.Second, 5*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { quietFor = old })
+	b.start()
+	done := runFollow(tf.f)
+	waitFor(t, func() bool { return strings.Contains(tf.out.String(), "admin-user") }, "the first steps")
+	b.mu.Lock()
+	b.down, b.refuse, b.tries = 4, true, nil // the stream's own end is not a try
+	b.mu.Unlock()
+	b.cut <- struct{}{}
+	waitFor(t, func() bool { return strings.Contains(tf.errOut.String(), "reconnected to acme") }, "the reconnection")
+	b.finish()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d\n%s", code, tf.errOut)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.tries) < 4 {
+		t.Fatalf("%d tries", len(b.tries))
+	}
+	for i := 2; i < 4; i++ {
+		if gap := b.tries[i].Sub(b.tries[i-1]); gap < quietFor {
+			t.Errorf("try %d came %s after the last, want at least %s", i+1, gap, quietFor)
+		}
 	}
 }
 

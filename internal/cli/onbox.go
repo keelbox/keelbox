@@ -188,7 +188,10 @@ func agentStatus(stdout, stderr io.Writer) int {
 	if agents := agentVersions(context.Background()); len(agents) > 0 {
 		row("agents", strings.Join(agents, ", "))
 	}
-	projectRows(stdout, s.Projects)
+	if b := s.Backup; b != nil && b.Skipped > 0 {
+		row("backup", partialBackup(b, s.Box))
+	}
+	projectRows(stdout, s.Box, s.Projects)
 	if st, err := installs.LoadState(installRequestsPath); err == nil {
 		if n := len(st.Pending()); n > 0 {
 			row("requests", fmt.Sprintf("%d waiting for the owner's approval (keelbox install --status)", n))

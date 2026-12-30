@@ -838,7 +838,13 @@ func TestCreateByHandAfterAMove(t *testing.T) {
 // createdCloud is a cloud whose create makes the server at once.
 type createdCloud struct {
 	*hetznerCloud
-	ip string
+	ip       string
+	attached bool
+}
+
+func (c *createdCloud) firewall(_ context.Context, _ *cloudServer, open *bool) ([]string, string, error) {
+	c.attached = open == nil
+	return nil, "", nil
 }
 
 func (c *createdCloud) create(context.Context, provider.HostKeyPair, func(string, ...any)) (*cloudServer, error) {
@@ -858,9 +864,12 @@ func TestCreateByHandRecordsTheServerItMade(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	cfg := mustLoad(t, "acme")
 	var out strings.Builder
-	cl := &createdCloud{&hetznerCloud{cl: newHetznerClient(goodToken), cfg: cfg}, "203.0.113.9"}
+	cl := &createdCloud{&hetznerCloud{cl: newHetznerClient(goodToken), cfg: cfg}, "203.0.113.9", false}
 	if code := cloudCreate(context.Background(), cl, cfg, options{}, t.Logf, &out, &out); code == 0 {
 		t.Fatalf("the fake ssh set the box up\n%s", out.String())
+	}
+	if !cl.attached {
+		t.Error("new server reached SSH setup before attaching its firewall")
 	}
 	_, st := loadBox(t, "acme")
 	if st.Stage != stageServer || st.Address != "203.0.113.9" || !st.Applying || st.Answers != nil || notCreated(cfg) {

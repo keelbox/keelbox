@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"path"
 	"slices"
 	"sort"
@@ -134,6 +135,7 @@ func newSim(t *testing.T) *sim {
 		ufw:  map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
 	s.AddFile("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n", 0o644)
 	s.AddFile("/etc/hostname", "ubuntu\n", 0o644)
+	s.AddFile("/etc/default/ufw", "IPV6=yes\n", 0o644)
 	s.AddFile("/etc/hosts", "127.0.0.1 localhost\n", 0o644)
 	s.AddFile("/etc/fstab", "LABEL=root / ext4 defaults 0 1\n", 0o644)
 	s.AddFile("/usr/share/zoneinfo/UTC", "", 0o644)
@@ -893,6 +895,12 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		case "stop":
 			s.units[unit] = false
 		case "show":
+			if unit == "ssh.socket" || unit == "ssh.service" {
+				if s.units[unit] {
+					return res("ActiveState=active\nListen=[::]:22 (Stream)\n")
+				}
+				return res("ActiveState=inactive\n")
+			}
 			if strings.Contains(c.String(), "-p DropInPaths") {
 				return res(strings.Join(s.agentDropIns(), " ") + "\n")
 			}
@@ -929,9 +937,11 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			if strings.Contains(string(data), "AllowAgentForwarding no") {
 				out = "allowagentforwarding no\n"
 			}
-			lanClient := strings.Contains(s.content(sshdTailnetOnly), " Address *,!10.0.0.0/8") &&
-				(strings.Contains(arg(2), "addr=192.168.") || strings.Contains(arg(2), "addr=10."))
-			if s.has(sshdTailnetOnly) && strings.Contains(arg(2), "laddr=") && !strings.Contains(arg(2), "laddr=100.") && !lanClient {
+			_, peer, _ := strings.Cut(arg(2), ",addr=")
+			peer, _, _ = strings.Cut(peer, ",")
+			ip, _ := netip.ParseAddr(peer)
+			lanClient := strings.Contains(s.content(sshdTailnetOnly), " Address *,!10.0.0.0/8") && ip.IsPrivate()
+			if s.has(sshdTailnetOnly) && strings.Contains(arg(2), "laddr=") && !strings.Contains(arg(2), "laddr=100.") && !strings.Contains(arg(2), "laddr=127.") && !lanClient {
 				out += "denyusers *\n"
 			}
 			return res(out)
@@ -957,6 +967,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 						settings[f[0]] = f[1]
 					}
 				}
+			}
+			if settings["port"] == "" {
+				settings["port"] = "22"
 			}
 			if settings["passwordauthentication"] == "" {
 				settings["passwordauthentication"] = "yes"
@@ -987,8 +1000,14 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		if arg(0) == "show" && arg(1) == "added" {
 			out := "Added user rules (see 'ufw status' for running firewall):\n"
+			if s.ufw["tailscale0"] {
+				out += "ufw allow in on tailscale0 comment 'keelbox tailnet'\n"
+			}
 			if s.ufw["ssh"] {
 				out += "ufw allow 22/tcp comment 'keelbox ssh'\n"
+			}
+			if !s.ufw["ssh"] && !s.ufw["tailscale0"] && len(s.ufwAdded) == 0 {
+				out += "(None)\n"
 			}
 			for _, r := range s.ufwAdded {
 				out += r + "\n"
@@ -1012,6 +1031,10 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			s.ufw["enable"] = true
 		case arg(0) == "allow" && arg(1) == "22/tcp":
 			s.ufw["ssh"] = true
+		case arg(0) == "allow" && strings.HasSuffix(arg(1), "/tcp"):
+			s.ufwAdded = append(s.ufwAdded, "ufw allow "+arg(1)+" comment 'keelbox ssh'")
+		case arg(0) == "delete" && arg(2) != "22/tcp":
+			s.ufwAdded = slices.DeleteFunc(s.ufwAdded, func(l string) bool { return l == "ufw allow "+arg(2)+" comment 'keelbox ssh'" })
 		case arg(0) == "allow" && arg(3) == "tailscale0":
 			s.ufw["tailscale0"] = true
 		case arg(0) == "delete":
@@ -1217,6 +1240,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res(`[{"ifname":"tailscale0","addr_info":[` + strings.Join(info, ",") + `]}]`)
 	case "bash", "sh":
+		if arg(0) == "-s" && arg(1) == "--" && strings.Contains(string(c.Stdin), "os.scandir") {
+			return res("T 0\n")
+		}
 		if arg(1) == tunProbe.Args[1] {
 			if s.noTun {
 				return failed(c)
@@ -1255,6 +1281,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res("")
 	case "test":
+		if arg(0) == "-w" && arg(1) == "/var/run/docker.sock" && !contains(s.userGroups(c.User), "docker") {
+			return failed(c)
+		}
 		return res("")
 	case "docker":
 		// The system socket answers docker group members; the rootless one
@@ -1320,5 +1349,7 @@ func simEnv(t *testing.T, s *sim, c *config.Config) *engine.Env {
 	if err := engine.CheckPlatform(facts, s.m); err != nil {
 		t.Fatal(err)
 	}
-	return &engine.Env{X: s, Cfg: c, M: s.m, Facts: facts, AptStale: true, Self: simSelf}
+	// Most tests exercise a complete apply from the owner's computer.
+	facts.InvokingUser = c.Users.Admin.Name
+	return &engine.Env{X: s, Cfg: c, M: s.m, Facts: facts, SSHConnection: overPublic, AptStale: true, Self: simSelf}
 }

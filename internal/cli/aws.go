@@ -115,15 +115,15 @@ func (a *awsCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 	}
 }
 
-func (a *awsCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {
-	changes, ports, err := aws.EnsurePorts(ctx, a.cl, a.cfg.Box, publicSSH)
+func (a *awsCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH *bool) ([]string, string, error) {
+	changes, ports, err := aws.EnsurePorts(ctx, a.cl, a.cfg.Box, publicSSH, srv.sshPorts...)
 	if err != nil {
 		return changes, "", err
 	}
 	return changes, "of instance " + a.cfg.Box + ": " + aws.DescribePorts(ports), nil
 }
 
-func (a *awsCloud) doctor(ctx context.Context, _ *cloudServer, publicSSH func() (bool, error), row func(level, check, detail string)) int {
+func (a *awsCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func() (bool, error), row func(level, check, detail string)) int {
 	box, code := a.cfg.Box, 0
 	ports, err := a.cl.Ports(ctx, box)
 	if err != nil {
@@ -134,8 +134,8 @@ func (a *awsCloud) doctor(ctx context.Context, _ *cloudServer, publicSSH func() 
 	switch {
 	case err != nil:
 		row("warn", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
-	case !aws.SamePorts(ports, aws.PortRules(open)):
-		row("FAIL", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+") differs from what the box needs ("+aws.DescribePorts(aws.PortRules(open))+"). Run keelbox apply "+box)
+	case !aws.SamePorts(ports, aws.PortRules(open, srv.sshPorts...)):
+		row("FAIL", "cloud-firewall", "instance firewall ("+aws.DescribePorts(ports)+") differs from what the box needs ("+aws.DescribePorts(aws.PortRules(open, srv.sshPorts...))+"). Run keelbox apply "+box)
 		code = 1
 	case open:
 		row("ok", "cloud-firewall", "instance firewall: "+aws.DescribePorts(ports)+"; SSH admitted until the tailnet is proven")
