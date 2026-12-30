@@ -75,7 +75,7 @@ keelbox apply acme --adopt    # accept changes marked *
 
 `plan --impact` reads firewall rules without probing your LAN. A first apply stops for `*` changes (exit 1). Restricting SSH or dropping an optional second factor always needs acceptance. A required challenge stops setup.
 
-Replacing Ubuntu's Docker with Docker Engine requires `--adopt`. Containers stop. Images, volumes, `log-driver` and its options stay. `runtime.docker: false` skips setup but leaves an installed guard running. Outside `full`, [privileged access](troubleshooting.md#the-agents-sudo-rights) blocks agent installation even with Docker setup off.
+Replacing Ubuntu's Docker with Docker Engine requires `--adopt`. Containers stop. Images, volumes, `log-driver` and its options stay. `runtime.docker: false` skips Docker setup and keeps an installed guard updated. Outside `full`, [privileged access](troubleshooting.md#the-agents-sudo-rights) blocks agent installation even with Docker setup off.
 
 Every file keelbox writes is in [files on the box](../reference/box-files.md).
 

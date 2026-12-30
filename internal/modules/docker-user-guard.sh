@@ -51,23 +51,36 @@ elif [ -r "$cache" ]; then
 fi
 
 guard() {
-	# Only a successful table read can establish that the chain is missing.
-	# Exit 4 includes a lock timeout, even on a box with IPv6 enabled.
-	rules=$($ipt -w 10 -S 2>/dev/null) || {
-		rc=$?
-		if [ "$ipt" = ip6tables ] && [ "$rc" -ne 4 ]; then
-			echo "keelbox: cannot read the ip6tables filter table, skipping IPv6" >&2
-			return 0
+	# iptables-nft can reject a whole table for one native rule in INPUT.
+	# An existing chain needs no FORWARD probe, even on a mixed ruleset.
+	rules=$($ipt -w 10 -S DOCKER-USER 2>&1) || {
+		if [ "$?" -eq 4 ]; then
+			echo "keelbox: cannot read $ipt DOCKER-USER: $rules" >&2
+			return 1
 		fi
-		echo "keelbox: cannot read the $ipt filter table (exit $rc)" >&2
-		return 1
+		rc=0
+		forward=$($ipt -w 10 -S FORWARD 2>&1 >/dev/null) || rc=$?
+		case "$rules$forward" in
+			*incompatible*)
+				echo "keelbox: cannot read $ipt chains: $rules $forward" >&2
+				return 1 ;;
+		esac
+		if [ "$rc" -ne 0 ]; then
+			if [ "$ipt" = ip6tables ] && [ "$rc" -ne 4 ]; then
+				echo "keelbox: cannot read the ip6tables filter table, skipping IPv6" >&2
+				return 0
+			fi
+			echo "keelbox: cannot read $ipt FORWARD: $forward" >&2
+			return 1
+		fi
+		$ipt -w 10 -N DOCKER-USER || return 1
+		printf '%s\n' '# Managed by keelbox.' > "/run/keelbox-$ipt-docker-user" || return 1
+		rules=
 	}
-	chain=no
 	first=yes
 	jumps=0
 	while IFS= read -r rule; do
 		case "$rule" in
-			'-N DOCKER-USER') chain=yes ;;
 			'-A DOCKER-USER -j KEELBOX-DOCKER')
 				jumps=$((jumps + 1)) ;;
 			'-A DOCKER-USER '*) [ "$jumps" -gt 0 ] || first=no ;;
@@ -75,10 +88,6 @@ guard() {
 	done <<RULES
 $rules
 RULES
-	if [ "$chain" = no ]; then
-		$ipt -w 10 -N DOCKER-USER || return 1
-		printf '%s\n' '# Managed by keelbox.' > "/run/keelbox-$ipt-docker-user" || return 1
-	fi
 	# Restore only our chain. Move a displaced jump in the same commit.
 	{
 		printf '%s\n' '*filter' ':KEELBOX-DOCKER - [0:0]' \

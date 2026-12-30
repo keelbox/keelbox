@@ -2005,6 +2005,19 @@ test "$ended" -le "$(systemctl show -p ExecMainStartTimestampMonotonic --value d
 	console(links)
 	check("after reboot", true)
 	console("iptables -w 10 -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
+	// A native counter in INPUT can make an unqualified -S fail, even
+	// though all three chains used by the guard are still readable.
+	console(`for ipt in iptables ip6tables; do
+  "$ipt" -V | grep -q nf_tables || continue
+  family=ip
+  if [ "$ipt" = ip6tables ]; then family=ip6; fi
+  nft add rule "$family" filter INPUT ct state established counter
+  if "$ipt" -w 10 -S >/root/filter-check 2>&1; then exit 1; fi
+  grep incompatible /root/filter-check
+done
+systemctl restart keelbox-docker-guard.service
+keelbox doctor --local /etc/keelbox/keelbox.yaml >/root/guard-check
+grep 'ok    docker-inbound-guard .*IPv4 and IPv6' /root/guard-check`)
 }
 
 // A TCP handshake is a failure even if the server never answers HTTP.

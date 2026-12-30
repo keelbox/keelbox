@@ -37,7 +37,7 @@ func TestDockerGuardUpgrade(t *testing.T) {
 		}
 	}
 	for _, file := range []string{unit, dockerGuardUnit} {
-		if !strings.Contains(s.content(file), "TimeoutStartSec=120") {
+		if !strings.Contains(s.content(file), "TimeoutStartSec=140") {
 			t.Errorf("%s lacks time for discovery and both families", file)
 		}
 	}
@@ -87,16 +87,24 @@ esac`)
 echo "$*" >> "$0.$FAIL"
 [ "$1 $2" = "-w 10" ] || exit 2
 shift 2
+incompatible() {
+  echo "iptables v1.8.10 (nf_tables): table 'filter' is incompatible, use 'nft' tool." >&2
+  exit 1
+}
+case "$FAIL:${0##*/}:$*" in
+  no6:ip6tables:*|no4:iptables:*) echo "table unavailable" >&2; exit 3 ;;
+  lock:iptables:*|lock6:ip6tables:*|"probe:ip6tables:-S FORWARD") echo "Another app is currently holding the xtables lock." >&2; exit 4 ;;
+  "input:"*":-S"|"input:"*":-S INPUT"|"forward:"*":-S"|"forward:"*":-S FORWARD") incompatible ;;
+  "badforward:ip6tables:-S FORWARD"|"baduser:ip6tables:-S DOCKER-USER") incompatible ;;
+esac
 case "$*" in
-  "-S")
+  "-S FORWARD") echo "-P FORWARD DROP" ;;
+  "-S DOCKER-USER")
     case "$FAIL:${0##*/}" in
-      no6:ip6tables|no4:iptables) echo "table unavailable" >&2; exit 3 ;;
-      lock:iptables|lock6:ip6tables) echo "Another app is currently holding the xtables lock." >&2; exit 4 ;;
+      cold:*) echo "iptables: No chain/target/match by that name." >&2; exit 1 ;;
+      early:*|badforward:ip6tables|probe:ip6tables) echo "iptables v1.8.10 (nf_tables): chain 'DOCKER-USER' in table 'filter' does not exist" >&2; exit 1 ;;
     esac
-    echo "-P FORWARD DROP"
-    case "$FAIL" in early|cold) exit 0 ;; esac
     echo "-N DOCKER-USER"
-    echo "-A FORWARD -j DOCKER-USER"
     case "$FAIL" in
       ls) echo "-A DOCKER-USER -j RETURN"; echo "-A DOCKER-USER -j KEELBOX-DOCKER" ;;
       inspect) echo "-A DOCKER-USER -j KEELBOX-DOCKER" ;;
@@ -118,7 +126,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 			t.Fatalf("Docker failure=%s: %v\n%s", fail, err, out)
 		}
 	}
-	for _, fail := range []string{"cold", "no", "ls", "inspect", "early", "empty"} {
+	for _, fail := range []string{"cold", "no", "ls", "inspect", "early", "empty", "input", "forward"} {
 		if fail == "early" {
 			// Revalidate the cache even if something else has written it.
 			if err := os.WriteFile(cache, []byte("kb1_2.3-4\nabcdefghijklmno\nlxdbr7\nbad+\nbad rule\nabcdefghijklmnop\n"), 0600); err != nil {
@@ -150,9 +158,9 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 				t.Fatal(err)
 			}
 			// A live rebuild must never flush a chain or manipulate FORWARD.
-			wantCalls := "-w 10 -S\n"
+			wantCalls := "-w 10 -S DOCKER-USER\n"
 			if fail == "early" || fail == "cold" {
-				wantCalls += "-w 10 -N DOCKER-USER\n"
+				wantCalls += "-w 10 -S FORWARD\n-w 10 -N DOCKER-USER\n"
 			}
 			if string(calls) != wantCalls {
 				t.Errorf("%s, %s commands: %s, want %s", ipt, fail, calls, wantCalls)
@@ -186,7 +194,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 -A KEELBOX-DOCKER -o lxdbr7 -m conntrack --ctstate NEW -j DROP
 `
 			}
-			for _, pattern := range strings.Fields("eno+ enp+ ens+ enx+ enP+ end+ eth0+ eth1+ eth2+ eth3+ eth4+ eth5+ eth6+ eth7+ eth8+ eth9+ wlan+ wlp+ wlo+ wls+ wlx+ wwan+ wwp+ wwo+ wws+ wwx+ bond+ wg+ tun+ tap+ ppp+ tailscale+ zt+ cni+ flannel+ cali+ vxlan.calico vxlan-v6.calico wireguard.cali cilium+ lxc+ kube+ virbr+ vnet+ lxdbr+ incusbr+ vmbr+") {
+			for _, pattern := range strings.Fields("eno+ enp+ ens+ enx+ enP+ end+ enX+ enu+ eth0+ eth1+ eth2+ eth3+ eth4+ eth5+ eth6+ eth7+ eth8+ eth9+ wlan+ wlp+ wlo+ wls+ wlx+ wwan+ wwp+ wwo+ wws+ wwx+ bond+ wg+ tun+ tap+ ppp+ tailscale+ zt+ cni+ flannel+ cali+ vxlan.calico vxlan-v6.calico wireguard.cali cilium+ lxc+ kube+ virbr+ vnet+ lxdbr+ incusbr+ vmbr+") {
 				want += "-A KEELBOX-DOCKER -o " + pattern + " -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j RETURN\n"
 			}
 			want += "-A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP\n"
@@ -204,6 +212,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 	}
 	for _, tc := range []struct{ mode, ipt string }{
 		{"no6", "ip6tables"}, {"no4", "iptables"}, {"lock", "iptables"}, {"lock6", "ip6tables"},
+		{"probe", "ip6tables"}, {"badforward", "ip6tables"}, {"baduser", "ip6tables"},
 	} {
 		cmd := exec.Command("/bin/sh", "-c", script, "guard", "early")
 		cmd.Env = []string{"PATH=" + dir, "FAIL=" + tc.mode}
@@ -218,7 +227,11 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 			t.Errorf("%s: expected failed guard", tc.mode)
 		}
 		calls, _ := os.ReadFile(filepath.Join(dir, tc.ipt+"."+tc.mode))
-		if _, err := os.Stat(filepath.Join(dir, tc.ipt+"-restore."+tc.mode)); !os.IsNotExist(err) || string(calls) != "-w 10 -S\n" {
+		want := "-w 10 -S DOCKER-USER\n"
+		if !strings.HasPrefix(tc.mode, "lock") {
+			want += "-w 10 -S FORWARD\n"
+		}
+		if _, err := os.Stat(filepath.Join(dir, tc.ipt+"-restore."+tc.mode)); !os.IsNotExist(err) || string(calls) != want {
 			t.Errorf("%s: changed an unreadable table: %s", tc.mode, calls)
 		}
 	}
@@ -251,19 +264,19 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 func TestDoctorDockerGuard(t *testing.T) {
 	const guard = "docker-inbound-guard"
 	for _, ipt := range []string{"iptables", "ip6tables"} {
-		for _, tc := range []struct{ from, to string }{
-			{"-A FORWARD -j DOCKER-USER", ""},
-			{"-A DOCKER-USER -j KEELBOX-DOCKER", ""},
-			{"-A DOCKER-USER -j KEELBOX-DOCKER", "-A DOCKER-USER -j ACCEPT\n-A DOCKER-USER -j KEELBOX-DOCKER"},
-			{"-A DOCKER-USER -j KEELBOX-DOCKER", "-A DOCKER-USER -i lo -j KEELBOX-DOCKER"},
-			{"-o docker+", "-o docker0"},
-			{"--ctstate DNAT -j DROP", "--ctstate DNAT -j RETURN"},
+		for _, tc := range []struct{ chain, rules string }{
+			{"FORWARD", "-P FORWARD DROP"},
+			{"DOCKER-USER", "-N DOCKER-USER"},
+			{"DOCKER-USER", "-A DOCKER-USER -j ACCEPT\n-A DOCKER-USER -j KEELBOX-DOCKER"},
+			{"DOCKER-USER", "-A DOCKER-USER -i lo -j KEELBOX-DOCKER"},
+			{"KEELBOX-DOCKER", strings.Replace(simDockerGuard, "-o docker+", "-o docker0", 1)},
+			{"KEELBOX-DOCKER", strings.Replace(simDockerGuard, "--ctstate DNAT -j DROP", "--ctstate DNAT -j RETURN", 1)},
 		} {
 			s := newSim(t)
 			e := applied(t, s, "auto")
-			s.OK(ipt+" -w 10 -S", strings.Replace(simDockerFilter, tc.from, tc.to, 1))
+			s.OK(ipt+" -w 10 -S "+tc.chain, tc.rules)
 			want := []string{ipt, "sudo systemctl restart " + dockerGuardName}
-			if strings.HasPrefix(tc.from, "-A FORWARD") {
+			if tc.chain == "FORWARD" {
 				want = []string{ipt, "restart docker.service", "stops containers without a restart policy"}
 			}
 			doctorRow(t, verifyDocker(t.Context(), e), "runtime", guard, engine.LevelFail, want...)
@@ -288,9 +301,23 @@ func TestDockerGuardFamilies(t *testing.T) {
 		e := applied(t, s, "auto")
 		s.Fail(ipt)
 		f := verifyDockerGuard(t.Context(), e)
-		if (ipt == "ip6tables" && f.Level != engine.LevelOK) || (ipt == "iptables" && f.Level != engine.LevelFail) ||
+		if (ipt == "ip6tables" && f.Level != engine.LevelWarn) || (ipt == "iptables" && f.Level != engine.LevelFail) ||
 			!strings.Contains(f.Detail, ipt) || strings.Contains(f.Detail, "restart docker.service") {
 			t.Errorf("unreadable %s filter: %+v", ipt, f)
+		}
+		if ipt == "ip6tables" {
+			s.units["failed:"+dockerGuardEarly] = true
+			doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", engine.LevelFail, "early")
+			delete(s.units, "failed:"+dockerGuardEarly)
+			s.AddFile("/proc/sys/net/ipv6/conf/all/disable_ipv6", "1\n", 0644)
+			s.AddFile("/proc/net/if_inet6", "20010db8000000000000000000000001 02 40 00 80 eth0\n", 0444)
+			doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", engine.LevelWarn, "IPv6 unguarded")
+			s.AddFile("/proc/net/if_inet6", "", 0444)
+			doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", engine.LevelOK, "IPv6", "disabled")
+			delete(s.Files, "/proc/sys/net/ipv6/conf/all/disable_ipv6")
+			s.AddFile("/sys/module/ipv6/parameters/disable", "1\n", 0444)
+			doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", engine.LevelOK, "IPv6", "disabled")
+			delete(s.Files, "/sys/module/ipv6/parameters/disable")
 		}
 		s.On(ipt, system.Result{ExitCode: 4, Stderr: "Another app is currently holding the xtables lock."})
 		if f := verifyDockerGuard(t.Context(), e); f.Level != engine.LevelFail || strings.Contains(f.Detail, "restart") {
@@ -316,9 +343,70 @@ func TestDockerGuardFamilies(t *testing.T) {
 	}
 	delete(s.Files, dockerDaemon)
 	delete(s.units, "docker.service")
-	s.OK("iptables -w 10 -S", "-P FORWARD ACCEPT")
+	s.OK("iptables -w 10 -S FORWARD", "-P FORWARD ACCEPT")
 	if f := verifyDockerGuard(t.Context(), e); f.Level != engine.LevelFail || strings.Contains(f.Detail, "restart docker.service") {
 		t.Errorf("no system Docker service: %+v", f)
+	}
+}
+
+func TestDockerGuardNativeRules(t *testing.T) {
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		for _, chain := range []string{"INPUT", "FORWARD", "DOCKER-USER", "KEELBOX-DOCKER"} {
+			s := newSim(t)
+			e := applied(t, s, "auto")
+			// iptables-nft rejects the whole table or the affected chain.
+			s.OnFunc(ipt+" -w 10 -S", func(c system.Cmd) (system.Result, error) {
+				if len(c.Args) == 3 || c.Args[3] == chain {
+					r := system.Result{ExitCode: 1, Stderr: "table 'filter' is incompatible, use 'nft' tool."}
+					return r, &system.ExitError{Cmd: c, Result: r}
+				}
+				return s.run(c)
+			})
+			f := verifyDockerGuard(t.Context(), e)
+			if chain == "INPUT" {
+				if f.Level != engine.LevelOK || !strings.Contains(f.Detail, "IPv4 and IPv6") {
+					t.Errorf("%s INPUT affected doctor: %+v", ipt, f)
+				}
+			} else if f.Level != engine.LevelFail || !strings.Contains(f.Detail, "sudo "+ipt+" -w 10 -S "+chain) {
+				t.Errorf("%s %s misdiagnosed: %+v", ipt, chain, f)
+			}
+			// The service needs just KEELBOX-DOCKER to spot a missing bridge.
+			s.AddFile(dockerBridges, "enp9\n", 0600)
+			if ipt == "ip6tables" {
+				s.OK("iptables -w 10 -S KEELBOX-DOCKER", simDockerGuard+"-A KEELBOX-DOCKER -o enp9 -m conntrack --ctstate NEW -j DROP\n")
+			}
+			st, err := dockerGuardServiceStep().Check(t.Context(), e)
+			if chain == "KEELBOX-DOCKER" {
+				if err == nil {
+					t.Errorf("%s: service ignored an incompatible guard", ipt)
+				}
+			} else if err != nil || st.OK || !strings.Contains(st.Detail, ipt+" bridge enp9") {
+				t.Errorf("%s %s hid a missing bridge: %+v, %v", ipt, chain, st, err)
+			}
+		}
+	}
+}
+
+func TestDockerGuardServiceMissingChain(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	s.AddFile(dockerBridges, "enp9\n", 0600)
+	s.OK("iptables -w 10 -S KEELBOX-DOCKER", simDockerGuard+"-A KEELBOX-DOCKER -o enp9 -m conntrack --ctstate NEW -j DROP\n")
+	s.Fail("ip6tables -w 10 -S KEELBOX-DOCKER")
+	check := dockerGuardServiceStep().Check
+	if st, err := check(t.Context(), e); err != nil || st.OK || !strings.Contains(st.Detail, "ip6tables") {
+		t.Errorf("missing guard: %+v, %v", st, err)
+	}
+	const probe = "ip6tables -w 10 -S FORWARD"
+	s.Fail(probe)
+	if st, err := check(t.Context(), e); err != nil || !st.OK {
+		t.Errorf("unavailable IPv6: %+v, %v", st, err)
+	}
+	for _, r := range []system.Result{{ExitCode: 4}, {ExitCode: 1, Stderr: "table 'filter' is incompatible"}} {
+		s.On(probe, r)
+		if _, err := check(t.Context(), e); err == nil || !strings.Contains(err.Error(), probe) {
+			t.Errorf("misdiagnosed %v: %v", r, err)
+		}
 	}
 }
 
@@ -339,7 +427,7 @@ func TestDockerGuardNewBridge(t *testing.T) {
 	}
 	s.OnFunc("systemctl restart "+dockerGuardName, func(c system.Cmd) (system.Result, error) {
 		for _, ipt := range []string{"iptables", "ip6tables"} {
-			s.OK(ipt+" -w 10 -S", strings.Replace(simDockerFilter, "-o docker+", "-o enp9 -m conntrack --ctstate NEW -j DROP\n-A KEELBOX-DOCKER -o docker+", 1))
+			s.OK(ipt+" -w 10 -S KEELBOX-DOCKER", strings.Replace(simDockerGuard, "-o docker+", "-o enp9 -m conntrack --ctstate NEW -j DROP\n-A KEELBOX-DOCKER -o docker+", 1))
 		}
 		return s.run(c)
 	})
@@ -360,12 +448,68 @@ func TestDoctorDockerGuardAfterOptOut(t *testing.T) {
 	if _, err := engine.Apply(t.Context(), e, All()); err != nil || !s.units[dockerGuardName] || !s.has(dockerGuardScript) {
 		t.Fatalf("existing guard should stay: %v", err)
 	}
-	s.OK("iptables -w 10 -S", "-P FORWARD ACCEPT")
+	s.OK("iptables -w 10 -S FORWARD", "-P FORWARD ACCEPT")
 	doctorRow(t, engine.Doctor(t.Context(), e, All()), "runtime", "docker-inbound-guard", engine.LevelFail, "FORWARD")
+	delete(s.units, "docker.service")
+	s.OK("systemctl show -p LoadState --value docker.service", "loaded\n")
+	doctorRow(t, engine.Doctor(t.Context(), e, All()), "runtime", "docker-inbound-guard", engine.LevelFail, "status docker.service")
+	s.OK("systemctl show -p LoadState --value docker.service", "not-found\n")
+	doctorRow(t, engine.Doctor(t.Context(), e, All()), "runtime", "docker-inbound-guard", engine.LevelWarn,
+		"sudo systemctl disable --now "+dockerGuardName+" "+dockerGuardEarly+" && sudo "+dockerGuardScript+" remove && sudo rm -f "+dockerGuardScript)
+	s.AddFile(dockerGuardScript, "0.7.0 guard without a remove command", 0755)
+	doctorRow(t, engine.Doctor(t.Context(), e, All()), "runtime", "docker-inbound-guard", engine.LevelWarn,
+		"keelbox apply testbox", "sudo "+dockerGuardScript+" remove")
 	s.Fail("systemctl is-enabled --quiet " + dockerGuardName)
 	for _, f := range (Runtime{}).Verify(t.Context(), e) {
 		if f.Check == "docker-inbound-guard" {
 			t.Errorf("disabled guard checked: %+v", f)
+		}
+	}
+}
+
+func TestDockerGuardOptOutDoesNotWakeDocker(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "runtime: {docker: false}\n"))
+	s.AddFile(dockerGuardScript, "old guard", 0755)
+	s.units["enabled:"+dockerGuardName] = true
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	if s.content(dockerGuardScript) != dockerGuardScriptText(e.Cfg) || s.Ran("systemctl restart "+dockerGuardName) {
+		t.Error("upgrade should leave the late guard for Docker's next start")
+	}
+}
+
+func TestDockerGuardUpgradeAfterOptOut(t *testing.T) {
+	for _, have := range []string{"neither", "enabled", "script", "both"} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, "runtime: {docker: false}\n"))
+		s.units["docker.service"] = true
+		if have == "enabled" || have == "both" {
+			s.units["enabled:"+dockerGuardName] = true
+		}
+		if have == "script" || have == "both" {
+			s.AddFile(dockerGuardScript, "old guard", 0755)
+		}
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+		if s.pkgs["docker-ce"] != "" || s.has(dockerDaemon) || s.Ran("systemctl restart docker.service") {
+			t.Error("opt-out changed Docker")
+		}
+		if have == "neither" {
+			if s.has(dockerGuardScript) || s.has(dockerGuardUnit) || s.has(unitDir+dockerGuardEarly) {
+				t.Error("installed a new guard after opt-out")
+			}
+			continue
+		}
+		if s.content(dockerGuardScript) != dockerGuardScriptText(e.Cfg) || s.content(dockerGuardUnit) != dockerGuardUnitText ||
+			!s.units["enabled:"+dockerGuardEarly] || !s.Ran("systemctl restart "+dockerGuardName) {
+			t.Errorf("%s: old guard not upgraded", have)
+		}
+		s.Calls = nil
+		if again, err := engine.Apply(t.Context(), e, All()); err != nil || len(again.Changes) != 0 || s.Ran("systemctl restart "+dockerGuardName) {
+			t.Errorf("%s: second apply: %v %v", have, again.Changes, err)
 		}
 	}
 }

@@ -29,7 +29,7 @@ const (
 // iptables output interface patterns shared by the guard and Review.
 // Explicit Docker bridge names take precedence over these conventions (ADR 0150).
 var routedInterfaces = []string{
-	"eno+", "enp+", "ens+", "enx+", "enP+", "end+",
+	"eno+", "enp+", "ens+", "enx+", "enP+", "end+", "enX+", "enu+",
 	"eth0+", "eth1+", "eth2+", "eth3+", "eth4+", "eth5+", "eth6+", "eth7+", "eth8+", "eth9+",
 	"wlan+", "wlp+", "wlo+", "wls+", "wlx+", "wwan+", "wwp+", "wwo+", "wws+", "wwx+", "bond+",
 	"wg+", "tun+", "tap+", "ppp+", "tailscale+", "zt+",
@@ -63,7 +63,7 @@ Before=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=120
+TimeoutStartSec=140
 ExecStart=` + dockerGuardScript + ` early
 
 [Install]
@@ -78,7 +78,7 @@ PartOf=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=120
+TimeoutStartSec=140
 RemainAfterExit=yes
 ExecStart=` + dockerGuardScript + `
 
@@ -141,6 +141,10 @@ func dockerRunning(ctx context.Context, x system.Executor) bool {
 	return system.Succeeds(ctx, x, system.C("systemctl", "is-active", "--quiet", "docker.service"))
 }
 
+func dockerGuardEnabled(ctx context.Context, x system.Executor) bool {
+	return system.Succeeds(ctx, x, system.C("systemctl", "is-enabled", "--quiet", dockerGuardName))
+}
+
 func guardReturns(dev string, bridges []string) bool {
 	if slices.Contains(bridges, dev) {
 		return false
@@ -154,18 +158,42 @@ func guardReturns(dev string, bridges []string) bool {
 	return false
 }
 
-// Read a whole filter table once. A failed read says nothing about missing
-// chains. As in the script, skip unavailable IPv6 but fail on contention.
-func dockerFilter(ctx context.Context, e *engine.Env, ipt string) ([]string, error) {
-	cmd := system.C(ipt, "-w", "10", "-S")
+// iptables-nft rejects a whole table for native rules in unrelated chains.
+// An empty slice means a missing chain, nil an unavailable IPv6 filter.
+func dockerFilter(ctx context.Context, e *engine.Env, ipt, chain string) ([]string, error) {
+	cmd := system.C(ipt, "-w", "10", "-S", chain)
 	r, err := e.X.Run(ctx, cmd)
-	if err != nil {
-		if ipt == "ip6tables" && r.ExitCode != 4 {
+	if err == nil {
+		return strings.Split(r.Stdout, "\n"), nil
+	}
+	if r.ExitCode != 4 && !strings.Contains(r.Stderr, "incompatible") {
+		if chain != "FORWARD" {
+			if forward, err := dockerFilter(ctx, e, ipt, "FORWARD"); err != nil || forward == nil {
+				return nil, err
+			}
+			return []string{}, nil
+		}
+		if ipt == "ip6tables" {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("could not read the %s filter table. Run %s", ipt, adminCommand(e, "sudo "+cmd.String()))
 	}
-	return strings.Split(r.Stdout, "\n"), nil
+	return nil, fmt.Errorf("could not read %s %s. Check %s", ipt, chain, adminCommand(e, "sudo "+cmd.String()))
+}
+
+func ipv6Disabled(x system.Executor) bool {
+	disabled := func(path string) bool {
+		b, err := x.ReadFile(path)
+		return err == nil && strings.TrimSpace(string(b)) == "1"
+	}
+	if disabled("/sys/module/ipv6/parameters/disable") {
+		return true
+	}
+	// An interface can turn IPv6 back on without changing conf/all.
+	if !disabled("/proc/sys/net/ipv6/conf/all/disable_ipv6") {
+		return false
+	}
+	addrs, err := x.ReadFile("/proc/net/if_inet6")
+	return err == nil && len(addrs) == 0
 }
 
 func missingBridgeDrop(rules, bridges []string) string {
@@ -193,7 +221,7 @@ func dockerGuardServiceStep() engine.Step {
 			return st, nil
 		}
 		for _, ipt := range []string{"iptables", "ip6tables"} {
-			rules, err := dockerFilter(ctx, e, ipt)
+			rules, err := dockerFilter(ctx, e, ipt, "KEELBOX-DOCKER")
 			if err != nil {
 				return engine.Status{}, err
 			}
@@ -207,7 +235,7 @@ func dockerGuardServiceStep() engine.Step {
 		return st, nil
 	}
 	s.Apply = func(ctx context.Context, e *engine.Env) error {
-		if !system.Succeeds(ctx, e.X, system.C("systemctl", "is-enabled", "--quiet", dockerGuardName)) {
+		if !dockerGuardEnabled(ctx, e.X) {
 			if _, err := e.X.Run(ctx, system.C("systemctl", "enable", dockerGuardName)); err != nil {
 				return err
 			}
@@ -223,6 +251,20 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	broken := func(reason, unit string) engine.Finding {
 		return fail("runtime", check, reason+". Published ports may be public. Run "+adminCommand(e, "sudo systemctl restart "+unit))
 	}
+	running := dockerRunning(ctx, e.X)
+	if !e.Cfg.Docker() && !running {
+		state, _ := system.Output(ctx, e.X, system.C("systemctl", "show", "-p", "LoadState", "--value", "docker.service"))
+		if state == "not-found" {
+			// 0.7.0 ignored "remove" and would reinstall the blanket drop.
+			detail := "docker.service is missing. "
+			if script, _ := e.X.ReadFile(dockerGuardScript); string(script) != dockerGuardScriptText(e.Cfg) {
+				detail += "First update the guard with keelbox apply " + e.Cfg.Box + ". "
+			}
+			remove := "sudo systemctl disable --now " + dockerGuardName + " " + dockerGuardEarly +
+				" && sudo " + dockerGuardScript + " remove && sudo rm -f " + dockerGuardScript
+			return warn("runtime", check, detail+"If you removed Docker, remove the guard with "+adminCommand(e, remove))
+		}
+	}
 	data, readErr := e.X.ReadFile(dockerDaemon)
 	cfg, err := parseDaemonJSON(dockerDaemon, data)
 	if err != nil || readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
@@ -231,9 +273,9 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	if cfg["firewall-backend"] == "nftables" {
 		return warn("runtime", check, "The Docker guard does not apply to the native nftables backend. Filter published ports yourself or set \"firewall-backend\" to \"iptables\" with "+adminCommand(e, "sudoedit "+dockerDaemon))
 	}
-	running := dockerRunning(ctx, e.X)
 	bridges := append([]string{"docker+", "br-+"}, reviewBridges(ctx, e.X, running)...)
 	var guarded, details []string
+	var unavailableIPv6 bool
 	for _, ipt := range []string{"iptables", "ip6tables"} {
 		family := "IPv4"
 		if ipt == "ip6tables" {
@@ -243,12 +285,16 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 			details = append(details, family+" unguarded (\""+ipt+"\": false in "+dockerDaemon+")")
 			continue
 		}
-		rules, err := dockerFilter(ctx, e, ipt)
+		if ipt == "ip6tables" && ipv6Disabled(e.X) {
+			details = append(details, "IPv6 disabled on the host")
+			continue
+		}
+		rules, err := dockerFilter(ctx, e, ipt, "FORWARD")
 		if err != nil {
 			return fail("runtime", check, err.Error())
 		}
 		if rules == nil {
-			details = append(details, "IPv6 unguarded (cannot read the ip6tables filter table)")
+			unavailableIPv6 = true
 			continue
 		}
 		user := slices.Index(rules, "-A FORWARD -j DOCKER-USER")
@@ -259,9 +305,17 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 			}
 			return broken(ipt+" FORWARD lacks a jump to DOCKER-USER before Docker's forwarding rules. Restarting Docker stops containers without a restart policy", "docker.service")
 		}
+		rules, err = dockerFilter(ctx, e, ipt, "DOCKER-USER")
+		if err != nil {
+			return fail("runtime", check, err.Error())
+		}
 		first := slices.IndexFunc(rules, func(line string) bool { return strings.HasPrefix(line, "-A DOCKER-USER ") })
 		if first < 0 || rules[first] != "-A DOCKER-USER -j KEELBOX-DOCKER" {
 			return broken(ipt+" DOCKER-USER does not jump to KEELBOX-DOCKER first", dockerGuardName)
+		}
+		rules, err = dockerFilter(ctx, e, ipt, "KEELBOX-DOCKER")
+		if err != nil {
+			return fail("runtime", check, err.Error())
 		}
 		if dev := missingBridgeDrop(rules, bridges); dev != "" {
 			return broken(ipt+" KEELBOX-DOCKER lacks the drop for "+dev, dockerGuardName)
@@ -273,6 +327,9 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	}
 	if system.Succeeds(ctx, e.X, system.C("systemctl", "is-failed", "--quiet", dockerGuardEarly)) {
 		return broken("The early Docker guard failed at startup", dockerGuardEarly+" && sudo systemctl restart "+dockerGuardName)
+	}
+	if unavailableIPv6 {
+		return warn("runtime", check, "IPv6 unguarded. Published ports may be public. Check "+adminCommand(e, "sudo ip6tables -w 10 -S FORWARD"))
 	}
 	if e.Cfg.Docker() {
 		if st, _ := engine.ServiceStep("docker-guard-service", dockerGuardName).Check(ctx, e); !st.OK {

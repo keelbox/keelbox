@@ -263,7 +263,7 @@ func TestDisabledModulesAreSkipped(t *testing.T) {
 	}
 	for _, c := range s.Commands() {
 		for _, bad := range []string{"tailscale", "docker", "mise", "git clone", "(as agent) bash"} {
-			if strings.Contains(c, bad) && c != "(as agent) test -w /var/run/docker.sock" {
+			if strings.Contains(c, bad) && c != "(as agent) test -w /var/run/docker.sock" && c != "systemctl is-enabled --quiet "+dockerGuardName {
 				t.Errorf("disabled feature ran %q", c)
 			}
 		}

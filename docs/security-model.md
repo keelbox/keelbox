@@ -136,7 +136,7 @@ A fresh UFW denies inbound traffic except SSH, the tailnet and the ports in `hos
 
 1. Return traffic between containers on the same named Docker bridge. Drop other traffic leaving through `docker+`, `br-+` or a discovered Docker bridge, even one called `lxdbr7`. The prefixes can match unrelated interfaces too.
 2. Return traffic whose destination was translated (DNAT) on these outgoing interfaces.
-   - Ethernet and bonds use `eno+`, `enp+`, `ens+`, `enx+`, `enP+`, `end+`, `eth0+` through `eth9+` and `bond+`.
+   - Ethernet and bonds use `eno+`, `enp+`, `ens+`, `enx+`, `enP+`, `end+`, `enX+`, `enu+`, `eth0+` through `eth9+` and `bond+`.
    - Wireless networks use `wlan+`, `wlp+`, `wlo+`, `wls+`, `wlx+`, `wwan+`, `wwp+`, `wwo+`, `wws+` and `wwx+`.
    - Tunnels use `wg+`, `tun+`, `tap+`, `ppp+`, `tailscale+` and `zt+`.
    - Container networks use `cni+`, `flannel+`, `cali+`, `vxlan.calico`, `vxlan-v6.calico`, `wireguard.cali`, `cilium+`, `lxc+` and `kube+`.
@@ -149,7 +149,9 @@ Review lists DNAT forwards through `br0` and other unlisted bridges under **Cuts
 
 Before Docker starts, the guard uses the last successful bridge list. It refreshes the list afterwards, keeping the old one if discovery fails. Without a saved list only the prefixes and DNAT rules apply. Docker 29 reinstalls its jump from FORWARD before restarting containers. This leaves a gap for containers kept running with live restore. An early failure lets Docker start and can leave ports open until the second pass.
 
-Doctor checks for early failure, the jumps and the drops, even after `runtime.docker: false` if the guard remains enabled. It reports unguarded families when `iptables` or `ip6tables` is false in `/etc/docker/daemon.json`. The guard skips IPv6 if its filter table is unavailable. With Docker's [native nftables backend](https://docs.docker.com/engine/network/firewall-nftables/), supply your own forwarding rules.
+Doctor checks for early failure, the jumps and the drops, reading each chain separately. Native rules in unrelated chains can prevent a whole-table listing. Lock timeouts and incompatible chains fail the check. If the guard skips unavailable IPv6 filtering, doctor warns unless the host disables IPv6 or Docker disables `ip6tables`. Doctor reports `iptables` or `ip6tables` set to false in `/etc/docker/daemon.json`. With Docker's [native nftables backend](https://docs.docker.com/engine/network/firewall-nftables/), supply your own forwarding rules.
+
+With `runtime.docker: false`, apply still updates the guard if its unit is enabled or its script exists. Doctor checks an enabled guard. If you remove Docker, follow doctor's command to disable both guard units, clear the rules and delete the script.
 
 With Ubuntu's defaults, UFW reload, disable and enable keep the guard. In `/etc/default/ufw`, `MANAGE_BUILTINS=yes` can flush both families and `IPV6=no` can replace IPv6 rules. After a flush, run `sudo systemctl restart docker` to rebuild the chains. Containers without a restart policy stay stopped.
 

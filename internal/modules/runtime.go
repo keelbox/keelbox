@@ -72,8 +72,20 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 		)
 		steps = append(steps, rootlessSteps(e)...)
 	} else {
-		// keelbox leaves an existing Docker alone, without holding it.
 		steps = append(steps, absentStep("docker-series-pin", dockerPin))
+		// An old guard still filters routed traffic after Docker setup is
+		// switched off. Keep it current without installing or starting Docker.
+		script, _ := e.X.Stat(dockerGuardScript)
+		ctx := context.Background()
+		if script.Exists || dockerGuardEnabled(ctx, e.X) {
+			steps = append(steps, dockerGuardSteps(e.Cfg)...)
+			if dockerRunning(ctx, e.X) {
+				steps = append(steps, dockerGuardServiceStep())
+			} else {
+				// Starting the late guard could activate docker.socket.
+				steps = append(steps, unitEnabledStep("docker-guard-service", dockerGuardName))
+			}
+		}
 	}
 	if e.Cfg.GH() {
 		steps = append(steps,
@@ -736,7 +748,7 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	if e.Cfg.Docker() {
 		out = append(out, verifyDocker(ctx, e)...)
-	} else if system.Succeeds(ctx, e.X, system.C("systemctl", "is-enabled", "--quiet", dockerGuardName)) {
+	} else if dockerGuardEnabled(ctx, e.X) {
 		out = append(out, verifyDockerGuard(ctx, e))
 	}
 	if e.Cfg.GH() {
