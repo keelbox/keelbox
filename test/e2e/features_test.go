@@ -1570,7 +1570,7 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 	}
 	running := ""
 	for i := 0; i < 20; i++ {
-		running = strings.TrimSpace(must(t, host, "admin", "sudo docker inspect -f '{{.State.Running}}' e2e-uu 2>&1; sudo iptables -n -L DOCKER-USER 2>&1 | grep -q KEELBOX-DOCKER && echo guard; true"))
+		running = strings.TrimSpace(must(t, host, "admin", "sudo docker inspect -f '{{.State.Running}}' e2e-uu 2>&1; sudo iptables -w 10 -n -L DOCKER-USER 2>&1 | grep -q KEELBOX-DOCKER && echo guard; true"))
 		if running == "true\nguard" {
 			break
 		}
@@ -1916,16 +1916,16 @@ mkdir -p /run/kb-peer
 for n in 2 3; do
   systemd-run --unit=kb-peer$n ip netns exec peer$n python3 -m http.server 8080 --bind 10.77.$n.2 --directory /run/kb-peer
 done
-iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080
-iptables -t nat -A PREROUTING -i link1 -p tcp --dport 18084 -j DNAT --to-destination 10.77.3.2:8080`
+iptables -w 10 -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080
+iptables -w 10 -t nat -A PREROUTING -i link1 -p tcp --dport 18084 -j DNAT --to-destination 10.77.3.2:8080`
 	console(links)
 	console(`docker network create -o com.docker.network.bridge.name=lxdbr7 before
 docker run -d --restart unless-stopped -p 18081:80 nginx:alpine
-docker run -d --restart unless-stopped --network before -p 18082:80 nginx:alpine`)
+docker run -d --restart unless-stopped --network before --name kb-web -p 18082:80 nginx:alpine`)
 	check := func(when string, guarded bool) {
 		t.Helper()
 		console(`test "$(sysctl -n net.ipv4.ip_forward)" = 1
-iptables -S FORWARD | grep -x -- '-P FORWARD ACCEPT'
+iptables -w 10 -S FORWARD | grep -x -- '-P FORWARD ACCEPT'
 ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.2.2:8080/ >/dev/null
 ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.1.1:18084/ >/dev/null`)
 		const forward = "ip netns exec peer1 curl -fsS --max-time 3 http://10.77.1.1:18080/ >/dev/null"
@@ -1936,9 +1936,10 @@ ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --m
 grep -x lxdbr7 /var/lib/keelbox/docker-bridges
 systemctl is-enabled --quiet keelbox-docker-guard-early.service
 for ipt in iptables ip6tables; do
-  "$ipt" -C FORWARD -j DOCKER-USER
-  "$ipt" -S DOCKER-USER 1 | grep -Fx -- '-A DOCKER-USER -j KEELBOX-DOCKER'
-  "$ipt" -C KEELBOX-DOCKER -o lxdbr7 -m conntrack --ctstate NEW -j DROP
+  "$ipt" -w 10 -C FORWARD -j DOCKER-USER
+  "$ipt" -w 10 -S DOCKER-USER 1 | grep -Fx -- '-A DOCKER-USER -j KEELBOX-DOCKER'
+  "$ipt" -w 10 -C KEELBOX-DOCKER -i lxdbr7 -o lxdbr7 -j RETURN
+  "$ipt" -w 10 -C KEELBOX-DOCKER -o lxdbr7 -m conntrack --ctstate NEW -j DROP
 done`)
 			ports = append(ports, 18083)
 		} else {
@@ -1959,15 +1960,28 @@ done`)
 	if out, code := up(ip, "--lan-ports", "none", "--adopt"); code != 0 {
 		t.Fatalf("up: %d\n%s", code, out)
 	}
+	// A second bridge named like a routed interface needs its own drop
+	// before publication. The first bridge still needs local and outbound HTTP.
+	console(`docker network create -o com.docker.network.bridge.name=lxdbr8 later
+cfg=/etc/keelbox/keelbox.yaml
+if keelbox doctor --local "$cfg" >/root/guard-check; then exit 1; fi
+grep 'FAIL  docker-inbound-guard .*lxdbr8' /root/guard-check
+keelbox apply --local "$cfg"
+iptables -w 10 -C KEELBOX-DOCKER -o lxdbr8 -m conntrack --ctstate NEW -j DROP
+modprobe br_netfilter
+sysctl -w net.bridge.bridge-nf-call-iptables=1
+docker run --rm --network before nginx:alpine sh -ec '
+  wget -q -T 5 -O /dev/null http://kb-web/
+  wget -q -T 5 -O /dev/null http://10.77.2.2:8080/'`)
 	console(`docker network create -o com.docker.network.bridge.name=kb-after after
 docker run -d --restart unless-stopped --network after -p 18083:80 nginx:alpine`)
 	check("after apply", true)
 	console(`for action in reload disable enable; do
   ufw --force "$action"
   for ipt in iptables ip6tables; do
-    "$ipt" -C FORWARD -j DOCKER-USER
-    "$ipt" -C DOCKER-USER -j KEELBOX-DOCKER
-    "$ipt" -C KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
+    "$ipt" -w 10 -C FORWARD -j DOCKER-USER
+    "$ipt" -w 10 -C DOCKER-USER -j KEELBOX-DOCKER
+    "$ipt" -w 10 -C KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
   done
 done`)
 	// Keep trying from outside through both service starts. The custom
@@ -1990,7 +2004,7 @@ test "$ended" -le "$(systemctl show -p ExecMainStartTimestampMonotonic --value d
 	reboot(t, ip)
 	console(links)
 	check("after reboot", true)
-	console("iptables -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
+	console("iptables -w 10 -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
 }
 
 // A TCP handshake is a failure even if the server never answers HTTP.

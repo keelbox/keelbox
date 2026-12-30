@@ -320,7 +320,7 @@ Keep the admin session open while testing a new connection. If no file is named,
 |---|---|---|
 | `docker-rootless` | the agent's Docker daemon does not answer | as the agent: `systemctl --user status docker` |
 | `docker-system-socket` | the agent can use root's Docker daemon | as the admin: `ls -l /var/run/docker.sock` |
-| `docker-inbound-guard` | early startup failed or a firewall jump or drop is missing | run the restart command shown by doctor as the admin. Restarting Docker stops containers without a restart policy. |
+| `docker-inbound-guard` | the [guard](../security-model.md#unintended-public-ports) failed, lacks rules or does not apply | follow doctor's instructions as the admin. Restarting Docker stops containers without a restart policy. |
 
 Check `id agent` and `getfacl /var/run/docker.sock`. Remove the grant shown by doctor and correct the daemon's socket settings so a restart does not restore it.
 

@@ -464,7 +464,7 @@ func TestImpactManagedAllowRemoval(t *testing.T) {
 
 func TestImpactPortForwards(t *testing.T) {
 	s := newSim(t)
-	s.OK("iptables -t nat -S", `
+	s.OK("iptables -w 10 -t nat -S", `
 -A DOCKER -p tcp --dport 8181 -j DNAT --to-destination 172.17.0.2:80
 -A DOCKER-INGRESS -p tcp --dport 8182 -j DNAT --to-destination 172.17.0.3:80
 -A OUTPUT -p tcp --dport 8183 -j DNAT --to-destination 10.1.0.2:80
@@ -472,7 +472,7 @@ func TestImpactPortForwards(t *testing.T) {
 -A PREROUTING ! -i docker0 -p tcp -m tcp --dport 8443 -m comment --comment "old --dport 123" -j DNAT --to-destination 10.1.0.3:443
 -A MY-VM -p udp -m multiport --dports 53,5353 -j DNAT --to-destination 10.1.0.4
 -A POSTROUTING -j MASQUERADE`)
-	s.OK("ip6tables -t nat -S", "-A PREROUTING -p tcp --dport 2222 -j DNAT --to-destination [fd00::2]:22")
+	s.OK("ip6tables -w 10 -t nat -S", "-A PREROUTING -p tcp --dport 2222 -j DNAT --to-destination [fd00::2]:22")
 	var cuts []string
 	for _, it := range engine.Gated(impactOf(t, s, "")) {
 		if it.Group == engine.ImpactCuts && it.Module == "runtime" {
@@ -487,7 +487,7 @@ func TestImpactPortForwards(t *testing.T) {
 			t.Errorf("Missing %s in %v", want, cuts)
 		}
 	}
-	s.Fail("ip6tables -t nat -S")
+	s.Fail("ip6tables -w 10 -t nat -S")
 	var report string
 	for _, it := range impactOf(t, s, "") {
 		if it.Group == engine.ImpactCuts {
@@ -506,7 +506,9 @@ func TestImpactPortForwards(t *testing.T) {
 
 func TestImpactForwardRoutes(t *testing.T) {
 	s := homeServer(t)
-	s.OK("iptables -t nat -S", `
+	s.OK("iptables -w 10 -t nat -S", `
+-A KUBE-SEP-API -p tcp -j DNAT --to-destination 192.0.2.11:6443
+-A PREROUTING -p tcp -j DNAT --to-destination 127.0.0.53:53
 -A KUBE-SEP-ONE -p tcp -j DNAT --to-destination 10.1.0.1:8000
 -A PREROUTING -j DNAT --to-destination 10.1.0.2
 -A PREROUTING -j DNAT --to-destination 10.1.0.3:80
@@ -514,11 +516,13 @@ func TestImpactForwardRoutes(t *testing.T) {
 -A PREROUTING -j DNAT --to-destination 10.1.0.5:80
 -A PREROUTING -j DNAT --to-destination 10.1.0.6:80
 -A PREROUTING -j DNAT --to-destination 10.1.0.7-10.1.0.9`)
-	s.OK("ip6tables -t nat -S", `
+	s.OK("ip6tables -w 10 -t nat -S", `
 -A KUBE-SEP-V6 -j DNAT --to-destination [fd00::1]:80
 -A PREROUTING -j DNAT --to-destination fd00::2`)
 	s.OK("docker -H "+inventory.DockerSocket+" network ls", "abc\n")
 	s.OK("docker -H "+inventory.DockerSocket+" network inspect", "lxdbr7\n")
+	s.OK("ip route get 192.0.2.11", "local 192.0.2.11 dev lo src 192.0.2.11 uid 0\n    cache <local>\n")
+	s.OK("ip route get 127.0.0.53", "local 127.0.0.53 dev lo src 127.0.0.1 uid 0\n    cache <local>\n")
 	s.OK("ip route get 10.1.0.1", "10.1.0.1 dev cali123 src 10.1.0.254")
 	s.OK("ip route get 10.1.0.2", "10.1.0.2 via 10.1.0.1 dev enp1s0")
 	s.OK("ip route get 10.1.0.3", "10.1.0.3 dev lxdbr7")
@@ -545,12 +549,15 @@ func TestImpactForwardRoutes(t *testing.T) {
 
 func TestImpactManyForwardRoutes(t *testing.T) {
 	s := newSim(t)
-	s.OK("iptables -t nat -S", strings.Repeat("-A KUBE-SEP-ONE -j DNAT --to-destination 10.1.0.1:80\n", 105))
+	s.OK("iptables -w 10 -t nat -S", strings.Repeat("-A KUBE-SEP-ONE -j DNAT --to-destination 10.1.0.1:80\n", 105))
 	s.Fail("ip route get 10.1.0.1")
 	var cuts []string
 	for _, it := range engine.Gated(impactOf(t, s, "")) {
 		if it.Subject == "DNAT" {
 			cuts = append(cuts, it.Detail)
+			if !strings.Contains(it.Hint, "before the first apply") {
+				t.Errorf("Misleading guard opt-out: %s", it.Hint)
+			}
 		}
 	}
 	if len(cuts) != 6 || !strings.Contains(cuts[5], "100 more") {

@@ -222,7 +222,7 @@ func Collect(ctx context.Context, x system.Executor, connection ...string) *Inve
 	inv.UFW.Added = out("ufw", "show", "added")
 	inv.UFW.Admits = admitted(InboundRules(ctx, x, inv.UFW.Added))
 	for _, cmd := range []string{"iptables", "ip6tables"} {
-		rules, err := system.Output(ctx, x, system.C(cmd, "-t", "nat", "-S"))
+		rules, err := system.Output(ctx, x, system.C(cmd, "-w", "10", "-t", "nat", "-S"))
 		if err != nil {
 			inv.UncheckedNAT = append(inv.UncheckedNAT, cmd)
 			continue

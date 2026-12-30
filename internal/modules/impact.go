@@ -258,7 +258,8 @@ func blockedForwards(ctx context.Context, x system.Executor, inv *inventory.Inve
 		addr, err := netip.ParseAddr(host)
 		if err == nil && addr.Zone() == "" {
 			if _, seen := returns[addr]; !seen {
-				returns[addr] = guardReturns(routeDevice(ctx, x, addr), bridges)
+				dev, local := routeDevice(ctx, x, addr)
+				returns[addr] = local || guardReturns(dev, bridges)
 			}
 			if returns[addr] {
 				continue
@@ -269,18 +270,21 @@ func blockedForwards(ctx context.Context, x system.Executor, inv *inventory.Inve
 	return blocked
 }
 
-func routeDevice(ctx context.Context, x system.Executor, addr netip.Addr) string {
+func routeDevice(ctx context.Context, x system.Executor, addr netip.Addr) (dev string, local bool) {
 	out, err := system.Output(ctx, x, system.C("ip", "route", "get", addr.String()))
 	if err != nil {
-		return ""
+		return "", false
 	}
 	fields := strings.Fields(firstLine(out))
+	if len(fields) > 0 && fields[0] == "local" {
+		return "", true // Local delivery goes through INPUT, never FORWARD.
+	}
 	for i := 0; i+1 < len(fields); i++ {
 		if fields[i] == "dev" {
-			return fields[i+1]
+			return fields[i+1], false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // Impact: the system Docker daemon, its containers and what reaches them.
@@ -295,23 +299,24 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
 	const maxForwards = 5
+	const guardHint = "set runtime.docker: false before the first apply to skip the guard. An installed guard stays enabled"
 	forwards := blockedForwards(ctx, e.X, inv)
 	for i, f := range forwards {
 		if i == maxForwards {
 			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
 				Detail: plural(len(forwards)-i, "more port forward", "more port forwards") + " the Docker guard may block",
-				Hint:   "runtime.docker: false skips Docker setup"})
+				Hint:   guardHint})
 			break
 		}
 		// A LAN listener on the same port gets its own question. Accepting
 		// that listener must never silently accept losing this forward.
 		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
 			Detail: fmt.Sprintf("the Docker guard blocks new connections on %s/%s forwarded to %s unless an exception applies", f.Port, f.Proto, f.Destination),
-			Hint:   "runtime.docker: false skips Docker setup"})
+			Hint:   guardHint})
 	}
 	for _, cmd := range inv.UncheckedNAT {
 		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT",
-			Detail: "could not check port forwards the Docker guard may block. Check sudo " + cmd + " -t nat -S"})
+			Detail: "could not check port forwards the Docker guard may block. Check sudo " + cmd + " -w 10 -t nat -S"})
 	}
 	var back, stay []string
 	for _, ct := range inv.Docker.Containers {

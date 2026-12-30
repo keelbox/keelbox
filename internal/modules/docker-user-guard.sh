@@ -7,13 +7,13 @@ cache=@CACHE@
 
 if [ "${1-}" = remove ]; then
 	for ipt in iptables ip6tables; do
-		$ipt -D DOCKER-USER -j KEELBOX-DOCKER 2>/dev/null || :
-		$ipt -F KEELBOX-DOCKER 2>/dev/null || :
-		$ipt -X KEELBOX-DOCKER 2>/dev/null || :
+		$ipt -w 10 -D DOCKER-USER -j KEELBOX-DOCKER 2>/dev/null || :
+		$ipt -w 10 -F KEELBOX-DOCKER 2>/dev/null || :
+		$ipt -w 10 -X KEELBOX-DOCKER 2>/dev/null || :
 		# -X alone refuses a referenced or non-empty chain. Never flush it.
 		marker=/run/keelbox-$ipt-docker-user
 		if [ -f "$marker" ]; then
-			$ipt -X DOCKER-USER 2>/dev/null || :
+			$ipt -w 10 -X DOCKER-USER 2>/dev/null || :
 			rm -f "$marker"
 		fi
 	done
@@ -22,11 +22,11 @@ if [ "${1-}" = remove ]; then
 fi
 
 discover() {
-	ids=$(docker -H unix:///var/run/docker.sock network ls -q --no-trunc --filter driver=bridge) || return 1
+	ids=$(timeout 20 docker -H unix:///var/run/docker.sock network ls -q --no-trunc --filter driver=bridge) || return 1
 	[ -n "$ids" ] || return 0
 	# Split Docker's IDs, never its interface names. Globbing is off.
 	# shellcheck disable=SC2086
-	docker -H unix:///var/run/docker.sock network inspect --format '@BRIDGE_FORMAT@' $ids
+	timeout 20 docker -H unix:///var/run/docker.sock network inspect --format '@BRIDGE_FORMAT@' $ids
 }
 
 custom_bridges() {
@@ -51,8 +51,32 @@ elif [ -r "$cache" ]; then
 fi
 
 guard() {
-	if ! rules=$($ipt -S DOCKER-USER 2>/dev/null); then
-		$ipt -N DOCKER-USER || return 1
+	# Only a successful table read can establish that the chain is missing.
+	# Exit 4 includes a lock timeout, even on a box with IPv6 enabled.
+	rules=$($ipt -w 10 -S 2>/dev/null) || {
+		rc=$?
+		if [ "$ipt" = ip6tables ] && [ "$rc" -ne 4 ]; then
+			echo "keelbox: cannot read the ip6tables filter table, skipping IPv6" >&2
+			return 0
+		fi
+		echo "keelbox: cannot read the $ipt filter table (exit $rc)" >&2
+		return 1
+	}
+	chain=no
+	first=yes
+	jumps=0
+	while IFS= read -r rule; do
+		case "$rule" in
+			'-N DOCKER-USER') chain=yes ;;
+			'-A DOCKER-USER -j KEELBOX-DOCKER')
+				jumps=$((jumps + 1)) ;;
+			'-A DOCKER-USER '*) [ "$jumps" -gt 0 ] || first=no ;;
+		esac
+	done <<RULES
+$rules
+RULES
+	if [ "$chain" = no ]; then
+		$ipt -w 10 -N DOCKER-USER || return 1
 		printf '%s\n' '# Managed by keelbox.' > "/run/keelbox-$ipt-docker-user" || return 1
 	fi
 	# Restore only our chain. Move a displaced jump in the same commit.
@@ -70,6 +94,7 @@ guard() {
 		printf '%s\n' '-A KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP' \
 			'-A KEELBOX-DOCKER -o br-+ -m conntrack --ctstate NEW -j DROP'
 		for bridge in $names; do
+			printf '%s\n' "-A KEELBOX-DOCKER -i $bridge -o $bridge -j RETURN"
 			printf '%s\n' "-A KEELBOX-DOCKER -o $bridge -m conntrack --ctstate NEW -j DROP"
 		done
 		interfaces='@INTERFACES@'
@@ -77,17 +102,6 @@ guard() {
 			printf '%s\n' "-A KEELBOX-DOCKER -o $dev -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j RETURN"
 		done
 		printf '%s\n' '-A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP'
-		first=yes
-		jumps=0
-		while IFS= read -r rule; do
-			case "$rule" in
-				'-A DOCKER-USER -j KEELBOX-DOCKER')
-					jumps=$((jumps + 1)) ;;
-				'-A '*) [ "$jumps" -gt 0 ] || first=no ;;
-			esac
-		done <<RULES
-$rules
-RULES
 		if [ "$first" = no ] || [ "$jumps" -ne 1 ]; then
 			while [ "$jumps" -gt 0 ]; do
 				printf '%s\n' '-D DOCKER-USER -j KEELBOX-DOCKER'
@@ -96,7 +110,7 @@ RULES
 			printf '%s\n' '-I DOCKER-USER 1 -j KEELBOX-DOCKER'
 		fi
 		printf '%s\n' COMMIT
-	} | "${ipt}-restore" --noflush
+	} | "${ipt}-restore" -w 10 --noflush
 }
 
 status=0

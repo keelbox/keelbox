@@ -305,6 +305,17 @@ func (s *sim) showAgentSlice() string {
 		quota, value("cpu.weight"), value("memory.max"), value("memory.swap.max"), value("memory.high"), value("memory.current"))
 }
 
+const simDockerFilter = `-P FORWARD DROP
+-N DOCKER-USER
+-N KEELBOX-DOCKER
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER-USER -j KEELBOX-DOCKER
+-A KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
+-A KEELBOX-DOCKER -o br-+ -m conntrack --ctstate NEW -j DROP
+-A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP
+`
+
 func res(out string) (system.Result, error) { return system.Result{Stdout: out}, nil }
 
 func failed(c system.Cmd) (system.Result, error) {
@@ -1303,23 +1314,13 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res("29.9.3\n")
 	case "iptables", "ip6tables":
-		if strings.Join(a, " ") == "-t nat -S" {
-			return res("")
-		}
-		if !s.units["keelbox-docker-guard.service"] {
-			return failed(c)
-		}
 		switch strings.Join(a, " ") {
-		case "-S FORWARD":
-			return res("-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n-A FORWARD -j DOCKER-FORWARD\n")
-		case "-S DOCKER-USER":
-			return res("-N DOCKER-USER\n-A DOCKER-USER -j KEELBOX-DOCKER\n")
-		case "-S KEELBOX-DOCKER":
-			return res(`-N KEELBOX-DOCKER
--A KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
--A KEELBOX-DOCKER -o br-+ -m conntrack --ctstate NEW -j DROP
--A KEELBOX-DOCKER -m conntrack --ctstate NEW -m conntrack --ctstate DNAT -j DROP
-`)
+		case "-w 10 -t nat -S":
+			return res("")
+		case "-w 10 -S":
+			if s.units[dockerGuardName] {
+				return res(simDockerFilter)
+			}
 		}
 		return failed(c)
 	case "node", "pnpm":

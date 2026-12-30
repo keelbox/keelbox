@@ -130,21 +130,26 @@ With `manual` nothing is installed until you run `keelbox approve` from your com
 
 A fresh UFW denies inbound traffic except SSH, the tailnet and the ports in `host.firewall.allow`, which it admits only from private ranges or the network the entry names. A cloud box also sits behind the cloud's firewall, which admits only SSH and Tailscale's UDP 41641: a Cloud Firewall on Hetzner and DigitalOcean, the instance firewall on AWS Lightsail, and two rules on the box's network tag on Google Cloud. Rootless ports are ordinary sockets behind UFW. Doctor checks UFW and, from your computer, the cloud firewall.
 
-System Docker can publish ports before UFW filters local traffic. In IPv4 and IPv6, `DOCKER-USER` jumps first to `KEELBOX-DOCKER`. The guard returns established and related traffic, arrivals on `tailscale0`, `docker0` or `br-+`, and sources, protocols and original ports in `host.firewall.allow`. For other new forwards it applies these rules in order. A trailing `+` matches any suffix.
+**Docker's userland proxy** answers some published ports on the host. UFW's inbound rules filter these connections. The forwarding guard never sees them. A published port can be reachable while UFW is off. An IPv6 client reached a container on `docker0` during `ufw disable` and briefly during `ufw reload`.
 
-1. Drop traffic leaving through `docker+`, `br-+` or a discovered Docker bridge, even one called `lxdbr7`. The prefixes can match unrelated interfaces too.
+**Forwarded connections** to system containers bypass UFW's inbound rules. With Docker's iptables backend, `DOCKER-USER` jumps first to `KEELBOX-DOCKER`. The guard returns established and related traffic, arrivals on `tailscale0`, `docker0` or `br-+`, and sources, protocols and original ports in `host.firewall.allow`. For other new forwards it applies these rules in order. A trailing `+` matches any suffix.
+
+1. Return traffic between containers on the same named Docker bridge. Drop other traffic leaving through `docker+`, `br-+` or a discovered Docker bridge, even one called `lxdbr7`. The prefixes can match unrelated interfaces too.
 2. Return traffic whose destination was translated (DNAT) on these outgoing interfaces.
-   - Ethernet and wireless networks use `en+`, `eth+`, `wl+`, `ww+` and `bond+`.
+   - Ethernet and bonds use `eno+`, `enp+`, `ens+`, `enx+`, `enP+`, `end+`, `eth0+` through `eth9+` and `bond+`.
+   - Wireless networks use `wlan+`, `wlp+`, `wlo+`, `wls+`, `wlx+`, `wwan+`, `wwp+`, `wwo+`, `wws+` and `wwx+`.
    - Tunnels use `wg+`, `tun+`, `tap+`, `ppp+`, `tailscale+` and `zt+`.
    - Container networks use `cni+`, `flannel+`, `cali+`, `vxlan.calico`, `vxlan-v6.calico`, `wireguard.cali`, `cilium+`, `lxc+` and `kube+`.
    - Guest networks use `virbr+`, `vnet+`, `lxdbr+`, `incusbr+` and `vmbr+`.
 3. Drop remaining DNAT traffic. Other routing continues.
 
-RETURN hands traffic back to the remaining rules. Docker's chains, UFW's forwarding rules and the FORWARD policy still decide whether it passes.
+Review lists DNAT forwards through `br0` and other unlisted bridges under **Cuts off**. RETURN hands traffic back to the remaining rules. Docker's chains, UFW's forwarding rules and the FORWARD policy still decide whether it passes.
 
-**Custom Docker bridges** need attention. A new bridge matching a return pattern can expose published ports until discovery. Direct routing to container addresses skips DNAT altogether. Use 1 to 15 ASCII letters, digits, dots, underscores or hyphens. Run `sudo systemctl restart keelbox-docker-guard` after creating a network and before publishing or enabling direct routes.
+**Custom Docker bridges** need attention. A new bridge matching a return pattern can expose published ports until discovery. Direct routing to container addresses skips DNAT altogether. Use 1 to 15 ASCII letters, digits, dots, underscores or hyphens. Run `sudo systemctl restart keelbox-docker-guard` after creating a network and before publishing or enabling direct routes. Doctor names a bridge missing its drop. The next apply refreshes the guard.
 
-Before Docker starts, the guard uses the last successful bridge list. It refreshes the list afterwards, keeping the old one if discovery fails. Without a saved list only the prefixes and DNAT rules apply. Docker 29 reinstalls its jump from FORWARD before restarting containers. This leaves a gap for containers kept running with live restore. The guard requires Docker's iptables backend. An early failure lets Docker start and can leave ports open until the second pass. Doctor checks for that failure, both families' jumps and the drop rules.
+Before Docker starts, the guard uses the last successful bridge list. It refreshes the list afterwards, keeping the old one if discovery fails. Without a saved list only the prefixes and DNAT rules apply. Docker 29 reinstalls its jump from FORWARD before restarting containers. This leaves a gap for containers kept running with live restore. An early failure lets Docker start and can leave ports open until the second pass.
+
+Doctor checks for early failure, the jumps and the drops, even after `runtime.docker: false` if the guard remains enabled. It reports unguarded families when `iptables` or `ip6tables` is false in `/etc/docker/daemon.json`. The guard skips IPv6 if its filter table is unavailable. With Docker's [native nftables backend](https://docs.docker.com/engine/network/firewall-nftables/), supply your own forwarding rules.
 
 With Ubuntu's defaults, UFW reload, disable and enable keep the guard. In `/etc/default/ufw`, `MANAGE_BUILTINS=yes` can flush both families and `IPV6=no` can replace IPv6 rules. After a flush, run `sudo systemctl restart docker` to rebuild the chains. Containers without a restart policy stay stopped.
 

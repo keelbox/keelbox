@@ -61,14 +61,14 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 			dockerPackagesStep(),
 			daemonJSONStep("docker-daemon-json", dockerDaemon, "root", func(ctx context.Context, e *engine.Env) error {
 				// Only when the file changed: a restart stops running containers.
-				if !system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "docker.service")) {
+				if !dockerRunning(ctx, e.X) {
 					return nil
 				}
 				_, err := e.X.Run(ctx, system.C("systemctl", "restart", "docker.service"))
 				return err
 			}),
 			dockerServiceStep(),
-			engine.ServiceStep("docker-guard-service", dockerGuardName),
+			dockerGuardServiceStep(),
 		)
 		steps = append(steps, rootlessSteps(e)...)
 	} else {
@@ -236,21 +236,29 @@ func dockerPackagesStep() engine.Step {
 	}
 }
 
-// mergeDaemonJSON overlays keelbox's keys on an existing daemon.json,
-// keeping unrelated settings.
-func mergeDaemonJSON(path string, existing []byte) ([]byte, bool, error) {
+func parseDaemonJSON(path string, existing []byte) (map[string]any, error) {
 	cur := map[string]any{}
 	if len(strings.TrimSpace(string(existing))) > 0 {
 		if err := json.Unmarshal(existing, &cur); err != nil {
-			return nil, false, fmt.Errorf("%s is not valid JSON: %w", path, err)
+			return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
 		}
+	}
+	if cur == nil {
+		return nil, fmt.Errorf("%s contains null. Set it to a JSON object such as {}", path)
+	}
+	return cur, nil
+}
+
+// mergeDaemonJSON overlays keelbox's keys on an existing daemon.json,
+// keeping unrelated settings.
+func mergeDaemonJSON(path string, existing []byte) ([]byte, bool, error) {
+	cur, err := parseDaemonJSON(path, existing)
+	if err != nil {
+		return nil, false, err
 	}
 	// Options belong to their driver. Even json-file may be tuned.
 	if _, ok := cur["log-driver"]; ok {
 		return existing, false, nil
-	}
-	if cur == nil {
-		return nil, false, fmt.Errorf("%s contains null. Set it to a JSON object such as {}", path)
 	}
 	for k, v := range dockerLogOpts {
 		cur[k] = v
@@ -728,6 +736,8 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	if e.Cfg.Docker() {
 		out = append(out, verifyDocker(ctx, e)...)
+	} else if system.Succeeds(ctx, e.X, system.C("systemctl", "is-enabled", "--quiet", dockerGuardName)) {
+		out = append(out, verifyDockerGuard(ctx, e))
 	}
 	if e.Cfg.GH() {
 		if v, err := versionOf(ctx, e, "gh"); err != nil {

@@ -60,7 +60,7 @@ Type `plan` at `Go ahead?` for every step.
 
 Only root can reach the machine's SSH ports and link-local addresses, including cloud metadata. `host.firewall.link_local_accounts` keeps an account's link-local access.
 
-Review uses `ip route get` to check DNAT destinations against the [Docker guard](../security-model.md#unintended-public-ports). **Cuts off** lists up to five possible losses, including unknown routes, and counts the rest. It flags unreadable NAT tables.
+Review checks DNAT routes with `ip route get`. It misses native nftables forwards and flags unreadable NAT tables. **Cuts off** lists up to five [Docker guard](../security-model.md#unintended-public-ports) risks, including unknown routes, and counts the rest.
 
 **Cuts off** lists networks losing SSH or a managed port and how to keep access. Unattended `up` needs `--adopt` even on a configured box.
 
@@ -75,7 +75,7 @@ keelbox apply acme --adopt    # accept changes marked *
 
 `plan --impact` reads firewall rules without probing your LAN. A first apply stops for `*` changes (exit 1). Restricting SSH or dropping an optional second factor always needs acceptance. A required challenge stops setup.
 
-Replacing Ubuntu's Docker packages with Docker Engine always needs `--adopt`. Images and volumes stay. Containers stop. An existing `log-driver` and its options stay. `runtime.docker: false` skips Docker setup. Outside `full`, apply stops before installing agents if the account has [privileged access](troubleshooting.md#the-agents-sudo-rights), even with Docker setup off.
+Replacing Ubuntu's Docker with Docker Engine requires `--adopt`. Containers stop. Images, volumes, `log-driver` and its options stay. `runtime.docker: false` skips setup but leaves an installed guard running. Outside `full`, [privileged access](troubleshooting.md#the-agents-sudo-rights) blocks agent installation even with Docker setup off.
 
 Every file keelbox writes is in [files on the box](../reference/box-files.md).
 
