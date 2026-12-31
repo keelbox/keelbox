@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.8.0-rc.1](https://github.com/keelbox/keelbox/compare/v0.7.2...v0.8.0-rc.1) (2026-12-31)
+
+This is a test version. `keelbox self-update` does not offer it.
+
+### Before you upgrade
+
+* Upgrading from 0.7.0 brings two stricter checks that 0.7.1 introduced. A backup that skips files now counts as partial and exits 1. Apply stops if the agent could already become root through a sudo rule, a group such as `docker` or `lxd`, or the system Docker socket, unless `users.agent.permissions` is `full`. [Upgrading from 0.7.0](https://github.com/keelbox/keelbox/blob/v0.8.0-rc.1/docs/guides/upgrades.md#upgrading-from-070) has the steps for both.
+* `keelbox plan BOX --json` now returns JSON. It used to print text.
+* `keelbox up` for a new box without a terminal now needs `--outbound internet-only` or `--outbound open`, also with `--yes`. Without one it stops with exit 2 before any change. On a terminal it asks. Boxes you already have keep their setting.
+
+### Features
+
+* Limit a box to the internet. With `keelbox up NAME --outbound internet-only`, or `keelbox network BOX --internet-only` later, the box's non-root accounts and its containers on Docker's bridge networks cannot open connections to your home or office network. Add exceptions with `--allow`, and lift the limit with `--open`. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Copy a project to a box with `keelbox bring BOX`, including commits you have not pushed and work you have not committed. Before you confirm, it lists what it holds back, such as `.env` files. It checks file names, not their contents. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Copy your Claude Code and Codex settings to a box with `keelbox settings BOX`. You choose each item. In MCP server settings, values that could be credentials become placeholders. An instruction file that may contain one has to be chosen on its own. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Remove keelbox from a machine you keep with `keelbox uninstall BOX`. `--dry-run` lists what would change. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Choose "Just the basics" in `keelbox up` to leave out Docker, swap, developer tools and session recovery. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Install Antigravity and OpenCode alongside Claude Code and Codex. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* See in `keelbox status` whether each agent is working or waiting for you. ([#84](https://github.com/keelbox/keelbox/pull/84))
+
+### Bug Fixes
+
+* Let only root use the local SSH socket that Ubuntu 26.04 opens. The agent's account could reach the SSH server through it, although it still needed an accepted key. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Ask before turning on UFW would stop traffic the server routes for virtual machines, a VPN or another network. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Turn UFW on at boot, and fail `keelbox doctor` when it is not. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Report a firewall rule placed ahead of keelbox's Docker rules in `keelbox doctor`. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Stop `keelbox rollback` before any change when the older version does not know an agent in the config. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Keep the box's log readable after a damaged line. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Give the agent's services their memory slow-down mark on every first setup. `keelbox doctor` sometimes failed with `agent-limits` until a second apply. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Name the command that helps when a reinstall of the SSH server was cut off on Ubuntu 24.04. ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Say when an apply reopens SSH to the internet, before and after, and how to close it. For example, it happens when you change `public_ssh` from `lan` to `auto` and apply from outside your tailnet, and keelbox used to say that SSH "stays open". ([#84](https://github.com/keelbox/keelbox/pull/84))
+* Stop before UFW closes a second SSH port, such as Dropbear on 2222, when keelbox cannot tell which computer you are on. ([#84](https://github.com/keelbox/keelbox/pull/84))
+
 ## [0.7.2](https://github.com/keelbox/keelbox/compare/v0.7.1...v0.7.2) (2026-12-31)
 
 ### Bug Fixes
