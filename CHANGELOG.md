@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.1](https://github.com/keelbox/keelbox/compare/v0.7.0...v0.7.1) (2026-12-31)
+
+### Features
+
+* Use your boxes from another computer. `keelbox invite` shows a six-character code, and `keelbox join` on the other computer takes it, so there are no key files to copy. Both computers need the same Tailscale account. ([#79](https://github.com/keelbox/keelbox/pull/79))
+
+### Bug Fixes
+
+* Keep your way in when you set up a server that is already in use. keelbox reads the SSH ports, login lists and UFW rules it finds, for IPv4 and IPv6, and stops before any change if the result would refuse your connection. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Keep your own UFW rules. A rule that admits one address stays that narrow, and `keelbox plan BOX --impact` lists who would lose SSH access. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Ask before reusing an account that already exists. Every apply, including on a box you already have, now stops when the agent could become root through a sudo rule, a privileged group or the system Docker socket, unless `users.agent.permissions` is `full`. The error names the fix. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Stop keelbox's Docker rules cutting off traffic a server routes for others. Since 0.1.0 they silently did this to VPN gateways, routers and virtual machines on the same server. To remove that block, run `keelbox self-update`, then `keelbox apply BOX`. If keelbox also turned UFW on, UFW's own default still refuses routed traffic: allow it with `sudo ufw route allow in on INTERFACE`, naming the interface it arrives on. A port forward keelbox cannot tell from Docker's is still blocked, and `keelbox plan BOX --impact` lists those it finds. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Keep the published ports of the system's Docker containers closed while Docker starts. They could answer from outside for a moment at boot and when Docker restarted. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Install GitHub CLI after GitHub's change of package signing key. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Count stashes, ignored files such as `.env`, loose files and hidden directories before `keelbox destroy`, and stop when `~/projects` cannot be read. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Report a backup that skipped files as partial, and keep the last complete one. Such a backup used to count as a success. It now exits 1 and sends the `backup-failed` alert. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Finish `keelbox up` on a server that limits SSH connections with `ufw limit`. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Bring sessions back after a reboot when one of their windows had already ended. ([#81](https://github.com/keelbox/keelbox/pull/81))
+* Ask sudo what the agent may run in `keelbox doctor`, and end each finding with its fix. ([#78](https://github.com/keelbox/keelbox/pull/78))
+
 ## [0.7.0](https://github.com/keelbox/keelbox/compare/v0.6.0...v0.7.0) (2026-12-28)
 
 ### Features
