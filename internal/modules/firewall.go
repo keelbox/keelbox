@@ -396,7 +396,7 @@ func (s ufwState) sshScopes(port int, lan bool) (permits, refusals []string, all
 
 // The default after apply is deny. When reviewing a transition, report
 // only new losses. An active firewall already enforces explicit refusals.
-func (s ufwState) sshRestriction(ports []int, lan bool) string {
+func (s ufwState) sshRestriction(ports []int, lan, unknown bool) string {
 	var notes []string
 	for _, port := range ports {
 		permits, refusals, all := s.sshScopes(port, lan)
@@ -414,19 +414,23 @@ func (s ufwState) sshRestriction(ports []int, lan bool) string {
 		default:
 			who = "outside the permitted sources (" + strings.Join(permits, ", ") + "). No rule admits other networks."
 		}
-		notes = append(notes, fmt.Sprintf("UFW blocks SSH on %d/tcp %s To keep access for another computer, replace ADDRESS with its address in %s.", port, who, allowClient("ADDRESS", port)))
+		if unknown {
+			notes = append(notes, fmt.Sprintf("UFW restricts SSH on %d/tcp.", port))
+		} else {
+			notes = append(notes, fmt.Sprintf("UFW blocks SSH on %d/tcp %s To keep access for another computer, replace ADDRESS with its address in %s.", port, who, allowClient("ADDRESS", port)))
+		}
 	}
 	return strings.Join(notes, " ")
 }
 
-func plannedSSHRestriction(policies []ufwState, ports []int) string {
+func plannedSSHRestriction(policies []ufwState, ports []int, unknown bool) string {
 	if len(policies) == 1 {
-		return policies[0].sshRestriction(ports, false)
+		return policies[0].sshRestriction(ports, false, unknown)
 	}
 	var notes []string
 	for _, port := range ports {
-		v4 := policies[0].sshRestriction([]int{port}, false)
-		v6 := policies[1].sshRestriction([]int{port}, false)
+		v4 := policies[0].sshRestriction([]int{port}, false, unknown)
+		v6 := policies[1].sshRestriction([]int{port}, false, unknown)
 		switch {
 		case v4 == v6:
 			if v4 != "" {
@@ -504,6 +508,14 @@ func admissionError(e *engine.Env, client string, port int) error {
 	return fmt.Errorf("cannot confirm UFW admits SSH on %d/tcp. Review sudo ufw show added. If this client should have access, run %s, then keelbox apply %s", port, allowClient(client, port), e.Cfg.Box)
 }
 
+func unknownClientError(e *engine.Env, detail string) error {
+	why := strings.TrimSpace(detail + " UFW could block SSH clients and yours is unknown.")
+	return fmt.Errorf("%s Retry without sudo in a fresh OpenSSH shell outside tmux, screen, zellij and your editor. "+
+		"Allowing only your address does not clear this here. At a desktop, use a text console (Ctrl+Alt+F3). "+
+		"For any session or job, including a web terminal, ssh localhost, systemd, cron, Ansible or cloud-init, "+
+		"run keelbox apply %s from another computer", why, e.Cfg.Box)
+}
+
 func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, error) {
 	var plan ufwPlan
 	for _, a := range e.Cfg.AllowRules() {
@@ -527,28 +539,31 @@ func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, err
 			removed = append(removed, p)
 		}
 	}
-	// A local shell may already reach SSH by a path outside UFW. Check
-	// it only when tightening the policy or withdrawing a managed rule.
-	checkClient := e.SSHConnection != "" || s.tightening() || len(removed) > 0
-	if !checkClient && (e.LocalSSHConnection != "" || e.SSHClientUnknown) {
-		_, drop := allowDiff(wantAllow(e, ports...), managedAllows(s.added))
-		checkClient = len(drop) > 0
-	}
-	addTail := e.Cfg.Tailscale() && !s.tailnet
-	if addTail {
-		plan.cmds = append(plan.cmds, []string{"allow", "in", "on", "tailscale0", "comment", "keelbox tailnet"})
-	}
 	conn := firewallConnection(e)
 	client, server, hasClient := parseSSHConnection(conn)
 	var current int
 	if hasClient {
 		current, _ = strconv.Atoi(strings.Fields(conn)[3])
+	}
+	unknown := e.SSHClientUnknown || conn != "" && (!hasClient || current <= 0 || current > 65535)
+	extraPort := current > 0 && current <= 65535 && !slices.Contains(ports, current)
+	// Removing an unrelated service rule leaves SSH access unchanged.
+	withdrawSSH := len(removed) > 0
+	if !withdrawSSH && (e.LocalSSHConnection != "" || unknown) {
+		_, drop := allowDiff(wantAllow(e, ports...), managedAllows(s.added))
+		withdrawSSH = slices.ContainsFunc(drop, func(r allowRule) bool {
+			return r.proto == "tcp" && (r.port.Contains(current) || slices.ContainsFunc(ports, r.port.Contains))
+		})
+	}
+	checkClient := e.SSHConnection != "" || s.tightening() || withdrawSSH
+	addTail := e.Cfg.Tailscale() && !s.tailnet
+	if addTail {
+		plan.cmds = append(plan.cmds, []string{"allow", "in", "on", "tailscale0", "comment", "keelbox tailnet"})
+	}
+	if hasClient && !unknown {
 		peer, _ := netip.ParseAddr(client)
-		local, _ := netip.ParseAddr(server)
-		// A remote apply can arrive through a forward. Keep its IPv6
-		// check even if both ends of the final hop are on loopback.
-		localLoopback := e.SSHConnection == "" && peer.IsLoopback() && local.IsLoopback()
-		if checkClient && !localLoopback && peer.Is6() && !s.ipv6 {
+		// Remote forwards still require IPv6 even on loopback.
+		if checkClient && peer.Is6() && !s.ipv6 {
 			if e.SSHConnection == "" && slices.Contains(ports, current) && s.ownerSSH(current) {
 				return plan, fmt.Errorf("UFW would drop this IPv6 SSH connection. %s Otherwise reconnect over IPv4. Then run keelbox apply %s", restoreSSHRule(current), e.Cfg.Box)
 			}
@@ -556,7 +571,7 @@ func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, err
 		}
 		// A local shell can report a port missing from the listeners.
 		// Check it without granting a new exception on that port.
-		if checkClient && current > 0 && current <= 65535 && !slices.Contains(ports, current) {
+		if checkClient && extraPort {
 			if allowed, _ := s.admits(e, current, true, false, false); !allowed {
 				return plan, admissionError(e, client, current)
 			}
@@ -567,7 +582,7 @@ func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, err
 	for _, p := range ports {
 		addSSH := !closed && needsSSHRule(policies, p)
 		var limited bool
-		if p == current {
+		if p == current && !unknown {
 			tail := e.Cfg.Tailscale() && readTailnetFacts(ctx, e).isTailnetAddr(server)
 			var allowed bool
 			allowed, limited = s.admits(e, p, closed, tail, addSSH || tail && addTail)
@@ -602,14 +617,22 @@ func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, err
 				after.rules = append(after.rules, inventory.Inbound{Action: "allow", Proto: "tcp", Port: strconv.Itoa(p)})
 			}
 		}
-		restriction = plannedSSHRestriction(policies, ports)
+		// An inherited port can be the only evidence of a second SSH
+		// server. Check general access without opening that port.
+		if unknown && extraPort {
+			ports = append(slices.Clip(ports), current)
+		}
+		restriction = plannedSSHRestriction(policies, ports, unknown)
 		if s.tightening() {
 			plan.cut = restriction
 		} else {
 			plan.note = strings.TrimSpace(plan.note + " " + restriction)
 		}
 	}
-	losesIPv6 := e.SSHConnection == "" && s.tightening() && !s.ipv6 && s.globalIPv6
+	// Without a global address, an IPv6 login can still be link-local.
+	peer, _ := netip.ParseAddr(client)
+	inheritedIPv6 := hasClient && peer.Unmap().Is6() && !peer.IsLoopback()
+	losesIPv6 := e.SSHConnection == "" && s.tightening() && !s.ipv6 && (s.globalIPv6 || unknown && inheritedIPv6)
 	if losesIPv6 {
 		fix := "Set IPV6=yes in /etc/default/ufw."
 		if i := slices.IndexFunc(ports, s.ownerSSH); i >= 0 {
@@ -619,10 +642,8 @@ func firewallPlan(ctx context.Context, e *engine.Env, ports []int) (ufwPlan, err
 	}
 	// One answer to the review must not lock out the person giving it.
 	// Without the client's address nobody can say whether it would.
-	unknown := e.SSHClientUnknown || conn != "" && (!hasClient || current <= 0 || current > 65535)
-	if unknown && checkClient && (closed || restriction != "" || losesIPv6) {
-		why := strings.TrimSpace(plan.cut + " UFW would refuse some SSH clients and yours is unknown.")
-		return plan, fmt.Errorf("%s Open a new SSH shell, outside tmux, screen and your editor, and run keelbox there without sudo. It calls sudo itself. At the console, run keelbox outside tmux", why)
+	if unknown && checkClient && (closed || withdrawSSH || restriction != "" || losesIPv6) {
+		return plan, unknownClientError(e, plan.cut)
 	}
 	if refusal != nil {
 		if len(policies) > 1 && plan.cut != "" {

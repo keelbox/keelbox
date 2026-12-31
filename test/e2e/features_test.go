@@ -2299,27 +2299,41 @@ runtime: {docker: false, node: false, gh: false}
 access: {tailscale: {enabled: false}}
 agents: []
 CONFIG
-if ! command -v tmux >/dev/null; then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y tmux
-fi
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y tmux dtach curl
 ufw status | grep 'Status: inactive'`)
+	// Ubuntu has no zellij package. Check the upstream release in the guest.
+	must(t, ip, "ubuntu", `set -eu
+case "$(uname -m)" in
+    x86_64)  sum=d67bee93df7f870fabc1803c8520c250316f6821038ce44dbee007931c2f1c3f ;;
+    aarch64) sum=1afea91eb2306c74816b26f1d0ac75e60c59596138eb65435779379c85d09c02 ;;
+esac
+curl -fsSL --retry 3 "https://github.com/zellij-org/zellij/releases/download/v0.46.2/zellij-no-web-$(uname -m)-unknown-linux-musl.tar.gz" -o zellij.tar.gz
+echo "$sum  zellij.tar.gz" | sha256sum -c -
+tar -xzf zellij.tar.gz zellij`)
 	const plan = "keelbox plan --local /etc/test.yaml --impact"
+	const apply = "keelbox apply --local /etc/test.yaml --adopt"
 	const withoutClient = "sudo -n env -u SSH_CONNECTION " + plan
+	const tmux = `tmux -L "review-$$" -f /dev/null new-session -d`
+	const zellij = `~/zellij attach --create-background --close-on-exit "review-$$" --`
 	// The detached server has no sshd ancestor. Start keelbox as the
 	// login without SSH_CONNECTION, so calling sudo itself cannot help.
-	tmuxPlan := func() string {
+	detached := func(start, command string, want ...string) string {
 		t.Helper()
 		return must(t, ip, "ubuntu", `set -eu
 rm -f ~/review.done
-tmux -L "review-$$" -f /dev/null new-session -d 'env -u SSH_CONNECTION `+plan+` >~/review.tmp 2>&1; mv ~/review.tmp ~/review.done'
+`+start+` sh -c 'env -u SSH_CONNECTION `+command+` >~/review.tmp 2>&1; echo "Exit status $?." >>~/review.tmp; mv ~/review.tmp ~/review.done'
 timeout 60 sh -c 'until test -f ~/review.done; do sleep 0.2; done'
-cat ~/review.done`, "keelbox plan --impact")
+cat ~/review.done`, want...)
+	}
+	detachedPlan := func(start string) string {
+		t.Helper()
+		return detached(start, plan, "keelbox plan --impact")
 	}
 	if out := must(t, ip, "ubuntu", withoutClient, "allow 22/tcp comment keelbox ssh"); strings.Contains(out, "* SSH access") {
 		t.Fatalf("An open SSH rule should need no client address. Got %s.", out)
 	}
-	if out := tmuxPlan(); !strings.Contains(out, "allow 22/tcp comment keelbox ssh") || strings.Contains(out, "yours is unknown") {
+	if out := detachedPlan(tmux); !strings.Contains(out, "allow 22/tcp comment keelbox ssh") || strings.Contains(out, "yours is unknown") {
 		t.Fatalf("A fresh box should need no client address inside tmux. Got %s.", out)
 	}
 	const rule = "allow from 192.0.2.5 to any port 22 proto tcp"
@@ -2327,21 +2341,29 @@ cat ~/review.done`, "keelbox plan --impact")
 	peer := strings.TrimSpace(must(t, ip, "ubuntu", `echo "${SSH_CONNECTION%% *}"`))
 	fix := "sudo ufw prepend allow from " + peer + " to any port 22 proto tcp"
 	for _, cmd := range []string{
-		"keelbox apply --local /etc/test.yaml --adopt",
+		apply,
 		"keelbox up test --provider local --tailscale=false --agents none --gh=false --lan-ports none --yes --adopt",
 	} {
 		if out, err := sshRun(t, ip, "ubuntu", nil, cmd); err == nil || !strings.Contains(out, fix) {
 			t.Fatalf("Expected refusal with %q. Got %v and %s.", fix, err, out)
 		}
 	}
-	const retry = "Open a new SSH shell, outside tmux, screen and your editor, and run keelbox there without sudo."
+	const retry = "Retry without sudo in a fresh OpenSSH shell outside tmux, screen, zellij and your editor."
 	if out, err := sshRun(t, ip, "ubuntu", nil, withoutClient); err == nil || !strings.Contains(out, "apply stops before changes") || !strings.Contains(out, retry) {
 		t.Fatalf("A missing SSH client should stop the plan and explain how to retry. Got %v and %s.", err, out)
 	}
-	if out := tmuxPlan(); !strings.Contains(out, "yours is unknown") || !strings.Contains(out, retry) {
-		t.Fatalf("The tmux server must not count as a console. Got %s.", out)
+	for _, start := range []string{tmux, zellij, `dtach -n ~/review-$$.sock`} {
+		if out := detachedPlan(start); !strings.Contains(out, "yours is unknown") || !strings.Contains(out, retry) ||
+			!strings.Contains(out, "keelbox apply test") {
+			t.Fatalf("The detached server started by %s must not count as a console. Got %s.", start, out)
+		}
 	}
-	if out, err := sshRun(t, ip, "ubuntu", nil, "sudo -n env -u SSH_CONNECTION keelbox apply --local /etc/test.yaml --adopt"); err == nil || !strings.Contains(out, "yours is unknown") {
+	detached(zellij, apply, "Exit status 1.", "yours is unknown", retry)
+	console("ufw status | grep 'Status: inactive'")
+	if out, err := sshRun(t, ip, "ubuntu", []string{"-S", "none"}, "true"); err != nil {
+		t.Fatalf("A new SSH login failed after the detached apply. Got %v and %s.", err, out)
+	}
+	if out, err := sshRun(t, ip, "ubuntu", nil, "sudo -n env -u SSH_CONNECTION "+apply); err == nil || !strings.Contains(out, "yours is unknown") {
 		t.Fatalf("--adopt must not accept a lockout for an unknown client. Got %v and %s.", err, out)
 	}
 	must(t, ip, "ubuntu", fix)
@@ -2366,20 +2388,27 @@ ufw disable`)
 	console(`sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw
 grep -qx IPV6=no /etc/default/ufw
 dev=$(ip -4 route show default | awk 'NR == 1 {print $5}')
-ip -6 addr add 2001:db8::5/128 dev "$dev" nodad`)
+ip -6 addr add 2001:db8::5/128 dev "$dev" nodad
+ip -6 addr add 2001:db8::6/128 dev "$dev" nodad`)
 	if out := console(plan); !strings.Contains(out, "* SSH access") || !strings.Contains(out, "IPv6 SSH clients lose access") || !strings.Contains(out, "IPV6=yes in /etc/default/ufw") {
 		t.Fatalf("The console review should explain how to keep IPv6 SSH. Got %s.", out)
 	}
 	if out, err := sshRun(t, ip, "ubuntu", nil, "keelbox apply --local /etc/test.yaml"); err == nil || !strings.Contains(out, "IPv6 SSH clients lose access") || !strings.Contains(out, "--adopt") {
 		t.Fatalf("Applying over IPv4 should still require review. Got %v and %s.", err, out)
 	}
-	// Start an IPv6 SSH session inside the guest, even on an IPv4-only host.
+	// Start IPv6 SSH sessions inside the guest, even on an IPv4-only host.
+	// The second address stands for another computer. A login from the
+	// address it connects to could hide one.
 	console(`ssh-keygen -q -t ed25519 -N '' -f /root/client
 cat /root/client.pub >>/home/ubuntu/.ssh/authorized_keys
-if ssh -6 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/client ubuntu@2001:db8::5 \
+if ssh -6 -b 2001:db8::6 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/client ubuntu@2001:db8::5 \
     'keelbox apply --local /etc/test.yaml --adopt' >/root/result 2>&1; then exit 1; fi
 grep -F IPV6=yes /root/result
 grep -F IPv4 /root/result
+if ssh -6 -b 2001:db8::5 -o BatchMode=yes -i /root/client ubuntu@2001:db8::5 \
+    'keelbox apply --local /etc/test.yaml --adopt' >/root/result 2>&1; then exit 1; fi
+grep -F IPV6=yes /root/result
+grep -F 'yours is unknown' /root/result
 ufw status | grep 'Status: inactive'
 test ! -e /etc/keelbox/admin.account`)
 
@@ -2402,7 +2431,7 @@ ufw status | grep 'Status: inactive'
 test ! -e /etc/keelbox/admin.account
 ufw allow 22/tcp
 grep -F '### tuple ### allow tcp 22 ' /etc/ufw/user6.rules`)
-	if out := tmuxPlan(); strings.Contains(out, "* SSH access") || strings.Contains(out, "yours is unknown") {
+	if out := detachedPlan(tmux); strings.Contains(out, "* SSH access") || strings.Contains(out, "yours is unknown") {
 		t.Fatalf("An open rule for both families should allow setup inside tmux. Got %s.", out)
 	}
 	console(`ufw delete allow 22/tcp

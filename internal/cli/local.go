@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,51 +100,72 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 	return runLocalCommand(ctx, cmd, env, o, stdout, stderr)
 }
 
-// A manually invoked sudo can strip SSH_CONNECTION. Follow our ancestors
-// until a root sshd monitor or a terminal server hides the client. A
-// terminal server also outlives its login, so an address it passed on
-// can be an old one.
+// From loopback or the machine's own address, an SSH session came through
+// another session or a tunnel, which hides where the person is.
+func ownSSHAddress(client, server netip.Addr) bool {
+	client, server = client.Unmap().WithZone(""), server.Unmap().WithZone("")
+	return client.IsLoopback() || client == server
+}
+
+// A detached terminal can retain a previous login's SSH_CONNECTION.
+// Keep the port for UFW even when the address cannot identify the client.
 func setSSHSession(ctx context.Context, e *engine.Env) {
 	e.LocalSSHConnection = os.Getenv("SSH_CONNECTION")
-	inherited := e.LocalSSHConnection != ""
-	e.SSHClientUnknown = !inherited
+	e.SSHClientUnknown = true
 	out, err := system.Output(ctx, e.X, system.C("ps", "-eo", "pid=,ppid=,uid=,comm="))
 	if err != nil {
 		return
 	}
-	parents, terminals := map[int]int{}, map[int]bool{}
+	type process struct {
+		parent, uid int
+		name        string
+	}
+	processes := map[int]process{}
 	for line := range strings.SplitSeq(out, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 4 {
 			continue
 		}
-		pid, _ := strconv.Atoi(f[0])
-		switch strings.Join(f[3:], " ") {
-		case "sshd", "sshd-session":
-			if f[2] == "0" {
-				continue
-			}
-		case "tmux: server", "screen", "SCREEN", "mosh-server",
-			"node", "MainThread", "node-MainThread": // editors' remote terminals
-			terminals[pid] = true
-			continue
-		}
-		if parent, err := strconv.Atoi(f[1]); err == nil && parent >= 0 {
-			parents[pid] = parent
+		pid, err := strconv.Atoi(f[0])
+		parent, parentErr := strconv.Atoi(f[1])
+		uid, uidErr := strconv.Atoi(f[2])
+		if err == nil && parentErr == nil && parent >= 0 && uidErr == nil && uid >= 0 {
+			processes[pid] = process{parent, uid, strings.Join(f[3:], " ")}
 		}
 	}
-	// A process started by the container host can have parent 0.
-	// A missing row still leaves the session unknown.
-	for pid := os.Getpid(); pid > 1; {
-		parent, ok := parents[pid]
+	var local bool
+	pid := os.Getpid()
+	for pid > 1 {
+		p, ok := processes[pid]
 		if !ok {
-			e.SSHClientUnknown = !inherited || terminals[pid]
 			return
 		}
-		delete(parents, pid)
-		pid = parent
+		delete(processes, pid)
+		switch p.name {
+		case "sshd", "sshd-session", "sshd-auth", "tailscaled", "dropbear":
+			if p.uid == 0 {
+				if f := strings.Fields(e.LocalSSHConnection); len(f) == 4 {
+					client, err := netip.ParseAddr(f[0])
+					server, serverErr := netip.ParseAddr(f[2])
+					e.SSHClientUnknown = err != nil || serverErr != nil || ownSSHAddress(client, server)
+				}
+				return
+			}
+		case "tmux: server", "screen", "SCREEN", "mosh-server", "zellij", "dtach", "abduco",
+			"node", "MainThread", "node-MainThread":
+			// A different client can attach even while the original login lives.
+			return
+		case "login", "lxd-agent", "incus-agent", "qemu-ga":
+			// Web terminals and Tailscale SSH can also start login.
+			local = p.uid == 0 && p.parent == 1
+		}
+		pid = p.parent
 	}
-	e.SSHClientUnknown = false
+	// The container host can start a command with parent 0. Orphans
+	// inside the container or on the host can reach PID 1 instead.
+	if e.LocalSSHConnection == "" && (local || pid == 0) {
+		e.SSHClientUnknown = false
+	}
 }
 
 func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options, stdout, stderr io.Writer) int {

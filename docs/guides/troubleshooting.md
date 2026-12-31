@@ -53,10 +53,11 @@ Two boxes may share a name. Check the fingerprints against the box's console. If
 
 ### UFW cannot confirm SSH access
 
-A VPN connection to the LAN address can hide the interface. Run the printed `sudo ufw prepend allow` command and retry.
+A VPN connection to the LAN address can hide the interface. If keelbox names your SSH client, check the address before running the printed `sudo ufw prepend allow` command.
 
-If the client stays unknown because `SSH_CONNECTION` is malformed or your login lacks sudo and needs `su -`, admit SSH in UFW, use the provider's console or set `host.firewall.enabled: false`.
-For automation, run without `become` or use `sudo --preserve-env=SSH_CONNECTION`.
+For an unknown client, run `keelbox apply acme` from another computer. This also works for web terminals, `ssh localhost`, systemd, cron and cloud-init. At a desktop, use a text console (Ctrl+Alt+F3). Over SSH, retry without sudo in a fresh shell outside tmux, screen, zellij and your editor.
+
+`su -` can discard `SSH_CONNECTION`. For Ansible over SSH, omit `become` or use `sudo --preserve-env=SSH_CONNECTION`. Allowing one address cannot clear this stop. An open SSH rule can. To manage UFW yourself, set `host.firewall.enabled: false`.
 
 ### Public SSH stays open
 

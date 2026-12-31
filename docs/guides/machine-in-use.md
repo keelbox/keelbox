@@ -36,7 +36,7 @@ On a new computer, `up` copies the box's saved `host.firewall.allow`. Step 4 ask
 
 Limits include agent containers. One answer covers each [known service](../reference/services.md). UFW keeps your rules, logging and outgoing policy. A restrictive outgoing default stops setup.
 
-Setup stops if UFW might block your SSH client. If keelbox cannot identify it, open a fresh SSH shell outside tmux, screen, mosh and your editor. Run keelbox without sudo. It calls sudo itself. At the console, leave tmux first.
+Desktop and web terminals, tmux, screen, zellij and `ssh localhost` can leave your SSH client [unknown](troubleshooting.md#ufw-cannot-confirm-ssh-access). If a UFW change could then restrict SSH, setup stops even with `--adopt`. Use a text console (Ctrl+Alt+F3) or run `keelbox apply acme` from another computer.
 
 `ufw show added` can omit the IPv4-only restriction. To keep IPv6, set `IPV6=yes` in `/etc/default/ufw`, then re-add your SSH rule. For unrestricted SSH on port 22, run `sudo ufw allow 22/tcp`.
 
