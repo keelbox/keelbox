@@ -28,6 +28,7 @@ Set up:
   park [box]                stop paying for the server while the box is not needed; the disk is kept
   resume [box]              bring a parked box back on a new server, from its snapshot
   destroy [box]             delete the cloud server or the VM keelbox created, with its disk
+  uninstall <box>           remove keelbox from a machine you keep
   forget <box>              stop managing a box from here; the machine is not touched
 
 Use:
@@ -40,6 +41,8 @@ Use:
   import FILE               add a box from another computer
   ssh-config                let ssh, scp and editors reach each box as BOX.keelbox
   sessions [box]            list the agent's tmux sessions
+  bring BOX [DIR]           copy a project and uncommitted work to a new directory on the box
+  settings [box]            bring Claude Code and Codex settings to the box
   skills [box]              copy skills from this computer to the agent on the box
   login [box] [sign-in]     sign in to Tailscale, the agent CLIs and GitHub
   expose <port>             on the box: publish a dev server on the tailnet
@@ -47,6 +50,7 @@ Use:
   install <package>...      on the box: get Ubuntu packages installed, without sudo
 
 Maintain:
+  network [box]             show or change which networks the box can reach
   plan [box]                show what apply would change; changes nothing
   apply [box]               converge the box to its config; repeat any time
   doctor [box]              check the box works; exit 1 on any failure
@@ -82,21 +86,21 @@ Docs: https://keelbox.dev/docs
 ```
 <!-- keelbox help: end -->
 
-For an unsupported flag, keelbox suggests the nearest match and exits 2. Every command accepts `--yes` and `--verbose`.
+Unsupported flags get a suggestion and exit 2. All commands accept `--yes` and `--verbose`.
 
 ## Conventions
 
-- With several boxes and none named, keelbox asks `Which box?`. Enter picks the last used or first created. Without a terminal, keelbox lists them and exits 2. A mistyped name gets a suggestion.
+- When asked `Which box?`, press Enter for the last used or first created. Without a terminal, keelbox lists the choices and exits 2.
 - Quote config paths with spaces, as in `keelbox start 'my box.yaml'`.
-- keelbox checks the config first. Errors list each problem and key path (exit 2).
-- The agent account on a box may run `expose`, `install`, `report`, `status`, `version`, `init` and `completion`. Any other command tells the agent who runs it.
+- Config errors list each problem and key path (exit 2).
+- The agent may run `expose`, `install`, `network`, `report`, `status`, `version`, `init` and `completion`. Others name the required account.
 
 The [config](config.md#target) sets where commands run.
 
 | `target.provider` | Where the command runs |
 |---|---|
 | `local` | Here, with `sudo` when needed. |
-| `ssh` | On `target.ssh.host`. keelbox uploads its binary and config, then runs with `sudo -n`. `keys` skips the config upload. |
+| `ssh` | On `target.ssh.host` with `sudo -n`. `keys` and `bring` upload only the binary. |
 | `vm` | In Ubuntu over SSH. Only [the host](../guides/mac-vm.md) manages the VM. |
 | `hetzner` | Find the server by box name through the Hetzner API, then use SSH. |
 | `aws`, `digitalocean`, `gcp` | Check sign-in and find the server with the AWS CLI, doctl or gcloud, then use SSH. |
@@ -106,13 +110,14 @@ The [config](config.md#target) sets where commands run.
 | Code | Meaning |
 |---|---|
 | 0 | Success. `plan` exits 0 with or without changes. |
-| 1 | The command ran and failed, or you answered no to a question that deletes or stops something. |
-| 2 | A usage or config error, or an answer missing without a terminal. Nothing was changed. |
+| 1 | Command failed or confirmation declined. |
+| 2 | Usage error, invalid config or missing answer. Nothing changed. |
 | 3 | `up` stops at a step only you can do and prints how to continue. On the box, `install` awaits `keelbox approve`. |
 | 4 | Apply continues on the box. `apply`, `up`, `create`, `resize`, `resume` or interactive `status` prints how to follow it again. |
+| 44 | Another `bring` is running. Retry later. |
 | 130 | Ctrl-C. At a question nothing has changed. During `apply` or `up` the current step finishes first. |
 
-A command that runs on the box exits with the box's exit code. When ssh itself fails, keelbox exits 1 and names what to check. `attach` and `ssh` pass on the exit status of the session; 255 becomes 1. `ssh BOX -- CMD` passes on the command's own code, and exits 255 when ssh did not log in.
+Remote commands pass through the box's exit code. SSH failures exit 1. `attach` and `ssh` map 255 to 1. `ssh BOX -- CMD` preserves 255 and also returns it on login failure.
 
 Scripts and CI: [without the wizard](../guides/automation.md#exit-codes).
 
@@ -125,23 +130,24 @@ Scripts and CI: [without the wizard](../guides/automation.md#exit-codes).
 keelbox up [box]: set up a box step by step; run it again to continue.
 Asks where the box runs, sets it up, offers each vendor's sign-in on your terminal
 and prints how to reach it. Answers are kept until the box's config is written, so
-a check that fails asks nothing twice. Without a terminal, pass --provider and --yes; a
-server keelbox has not connected to before also needs --host-key, and the agent's commits
-need --git-name and --git-email.
+a check that fails asks nothing twice. Without a terminal, a new box needs --provider,
+--outbound and --yes. For a first SSH connection, pass --host-key. For commits, pass
+--git-name and --git-email.
 Local setup installs a missing OpenSSH Server with keys only. An existing
 server keeps its login settings until an admin applies over SSH.
 
 Examples:
   keelbox up         ask, then set it up; on this machine, asks for sudo
   keelbox up devbox  continue devbox where it stopped
-  keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key SHA256:... --yes
+  keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key SHA256:... --outbound internet-only --yes
 
 Flags:
   --provider WHERE          ssh (an existing server), local (this machine), vm (an Ubuntu VM on this
                             computer), hetzner, aws, digitalocean or gcp (a new server) or
                             cloud-init (one you create from the printed cloud-config)
   --name NAME               the box name (or give it as the argument)
-  --yes                     go ahead without asking
+  --yes                     Confirm the plan. Choose outbound access and approve existing accounts
+                            separately.
   --host ADDRESS            ssh, cloud-init: the server's address; without --provider, ssh
   --ssh-user NAME           ssh: the account your key logs in as now (default root)
   --host-key FPR            ssh: the server's SHA256 host key fingerprint, pinned at first
@@ -169,12 +175,16 @@ Flags:
   --autostart WHEN          vm: off (default) or login (macOS login or Linux systemd user manager
                             startup)
   --ssh-key PATH            your SSH key (default ~/.ssh/id_ed25519, id_ecdsa or id_rsa)
-  --agents LIST             claude-code, codex, both comma-separated (default) or none
+  --setup MODE              Choose everything (default) or basics. Both include accounts, SSH keys,
+                            firewall, updates, agents, tmux and the hourly check. Choose Tailscale
+                            separately.
+  --agents LIST             comma-separated names (claude-code, codex, antigravity, opencode) or
+                            none. Default: claude-code,codex
   --agent-permissions MODE  what the agent may change: auto (default; it installs Ubuntu packages
                             with keelbox install), manual (it asks first) or full (sudo)
-  --auto-reboot WHEN        when the box restarts for an update: nightly (default; 01:00 to 06:00 in
-                            the box's timezone once idle), weekly (the same on Sunday night) or
-                            never (you run keelbox reboot)
+  --auto-reboot WHEN        Choose nightly (01:00 to 06:00 on the box once idle), weekly (Sunday
+                            night) or never (run keelbox reboot). Everything defaults to nightly and
+                            basics to never.
   --remote-control          run Claude Code Remote Control for the Claude app
   --gh=false                leave out the GitHub CLI and its sign-in
   --git-name NAME           the name on the agent's git commits; with --git-email (asked on a
@@ -183,6 +193,8 @@ Flags:
   --tailscale=false         skip Tailscale (a VM is then reachable only from its host)
   --public-ssh MODE         Choose auto, lan (the default on a LAN), open or closed. Existing UFW
                             restrictions still apply.
+  --outbound MODE           Choose internet-only or open for a new box. To change it later, use
+                            keelbox network.
   --lan-ports LIST          ssh, local: services found listening to keep open to the LAN: all, none,
                             or known services and ports such as unifi,8081
   --limits PCT              ssh, local: cap the agent's CPU and memory at PCT, such as 75%, or none
@@ -197,21 +209,23 @@ Flags:
 
 See [your first box](../getting-started.md).
 
-- For SSH, include any custom port in `--host example.org:2222`. At SSH or local Review, type `plan` for every step before deciding. Afterwards run `keelbox plan acme`.
-- `up` saves answers in `~/.config/keelbox/up-draft.json` until it writes `~/.config/keelbox/boxes/<box>.yaml`. Run `keelbox up` to resume.
-- `keelbox up acme` continues setup or repeats the closing screen.
+- Include custom ports in `--host example.org:2222`. At SSH or local Review, type `plan` to see every step.
+- Answers stay in `~/.config/keelbox/up-draft.json` until `up` writes `~/.config/keelbox/boxes/<box>.yaml`.
+- `keelbox up acme` resumes setup or repeats the closing screen.
+- **Just the basics** (`--setup basics`) leaves swap alone and omits developer tools, session recovery, automatic restarts, Remote Control, previews, the primer and reports. Tailscale stays separate. You can still set `--auto-reboot`. Backups and notifications need configuration with either choice.
+- **The internet only** comes first. `up` saves the choice in `host.firewall.outbound`. Omit `--outbound` on resume or repeat the same value. Change it with `keelbox network acme --open` or `keelbox network acme --internet-only`.
 - Setup flags leave an existing config alone. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
 - Before creation, `--provider` switches clouds and keeps other answers. On Hetzner change `--location` and `--size` too. A price change requires confirmation or `--yes`. If creation is refused, `up` offers alternatives or prints commands without a terminal. Other failures may leave a server, so these flags then do nothing.
 - Concurrent `up` or `create` commands on one box stop with instructions to retry.
 - For Hetzner, `up` uploads your SSH public key to the project as `keelbox-<this computer's hostname>`, or reuses a project key with the same fingerprint.
 - Under `sudo keelbox up`, the config goes to the home of the user who ran sudo.
 
-Without a terminal every answer comes from a flag or a default. A missing one stops `up` before any change, exit 2, with an example command. Besides `--provider`, the box name and `--yes`, it needs:
+Without a terminal, missing answers stop setup before changes with exit 2. Include the box name.
 
 | `--provider` | Also needed without a terminal |
 |---|---|
 | `ssh` | `--host`, and `--host-key` unless keelbox has connected to the server before. |
-| `ssh`, `local` | `--lan-ports` when the firewall would block a service found listening. |
+| `ssh`, `local` | Supply `--lan-ports` for affected services. [Review existing accounts](../guides/machine-in-use.md#existing-accounts) separately. |
 | `local` | sudo that asks for no password, or `up` run with `sudo`. `--ssh-key` when `~/.ssh/authorized_keys` has no key. |
 | all but `local` | `--ssh-key` when `~/.ssh` has no `id_ed25519`, `id_ecdsa` or `id_rsa`. |
 | `hetzner` | A token: `--token-file`, `--hcloud-context`, `HCLOUD_TOKEN` or one in the credential store. |
@@ -276,7 +290,7 @@ Flags:
 | Status | Means | Command |
 |---|---|---|
 | `ready` | Set up. | |
-| `ready, sign-ins left` | Set up, with sign-ins left. Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
+| `ready, sign in to …` | Set up. JSON keeps `ready, sign-ins left`. Run `doctor` or `login` with the registered config to refresh sign-ins. Remote Control stays listed until it runs without restarting. | `keelbox login acme` |
 | `not created` | A cloud box whose server `up` has not created. | `keelbox up acme` |
 | `waiting for the server` | A cloud-config was printed; you create the server. | `keelbox up acme` |
 | `not applied` | Configured, or the server exists; the first apply has not run. | `keelbox up acme` |
@@ -296,6 +310,7 @@ Flags:
 <!-- keelbox plan --help: begin -->
 ```text
 keelbox plan [box]: show what apply would change; changes nothing.
+The summary counts unchanged steps. Use --verbose to see them all.
 --impact lists, for a machine already in use, what the owner may care about: services
 cut off from the network, software replaced, restarts, accounts, and what is kept,
 with the config that keeps each. The first apply stops for the items marked *.
@@ -311,15 +326,17 @@ Flags:
                    keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose        print every step and every command run on the box, instead of the progress view
   --impact         what apply would change that the machine's owner may care about
-  --json           with --impact: the report as JSON
+  --json           print all steps as JSON, or the impact report with --impact
 ```
 <!-- keelbox plan --help: end -->
 
-Each step is one line: `=` unchanged, `+` would change, `!` the check failed. `plan` exits 1 only for a `!`.
+The totals appear above and below the steps. `+` marks changes. Failed checks (exit 1) show a cross or `!`. `--verbose` shows unchanged steps with a tick or `=`.
 
-Before the first apply, connect as the image's account: `keelbox plan acme --ssh-user ubuntu`.
+`plan --json` without `--impact` previously printed text. It now returns JSON with `box`, `release` and all `steps`, including `ok` and any `error`.
 
-`--impact` works out what is reachable from the firewall's state and probes nothing from outside. `--json` prints one object with the keys `impact`, `box`, `release`, `first_apply`, `machine`, `items`, `keep`, `steps`, `errors` and `adopted`. How to read a report: [a machine already in use](../guides/machine-in-use.md).
+For a first apply as `ubuntu`, run `keelbox plan acme --ssh-user ubuntu`.
+
+`--impact` reads firewall rules without outside probes. `--impact --json` returns `impact`, `box`, `release`, `first_apply`, `machine`, `items`, `keep`, `steps`, `errors` and `adopted`. See [a machine already in use](../guides/machine-in-use.md).
 
 ### apply
 
@@ -382,9 +399,11 @@ Flags:
   --ssh-user NAME  connect as NAME instead of target.ssh.user
   --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
                    keelbox-linux-<arch> beside it, the cache, then a verified download)
-  --verbose        print every step and every command run on the box, instead of the progress view
+  --verbose        show full check details and commands run on the box
 ```
 <!-- keelbox doctor --help: end -->
+
+Failures and their commands appear again at the end. Use `--verbose` for the full network and disk checks.
 
 Drift usually warns. In `manual` and `auto`, system Docker socket access, privileged groups held by the account or its processes, listed grants or inconclusive sudo answers give `FAIL`. `agent-sudo` warns if it cannot check processes or if every sudo doctor checked refuses the agent but one reports a diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
@@ -412,6 +431,10 @@ Flags:
 <!-- keelbox status --help: end -->
 
 `status` exits 0 once it reaches the box. On a terminal it first follows an apply still running there. The agent sees live memory use and the ceiling without sudo.
+
+The box's logbook gives the installed version and the release from the last complete or partial apply. If the scheduled report predates the last apply, run `keelbox doctor acme` for current results.
+
+Live status lists up to 20 [agent processes](box-files.md#live-agent-processes) in text and JSON.
 
 `--all` reads the [status snapshot](box-files.md#the-status-snapshot) each box writes every two minutes, over ssh as the admin, with a 12-second limit per box.
 
@@ -442,7 +465,7 @@ Flags:
 ```
 <!-- keelbox create --help: end -->
 
-`create` fails when a server named after the box exists. While it runs, `keelbox up` on the box stops at once, and `create` stops at once while `up` runs; it orders nothing if the box's target changed since it started. If the apply fails after the server is created, the server stays and is billed: run `keelbox apply acme` or `keelbox destroy acme`. What each cloud gets: [the four clouds](clouds.md).
+`create` refuses an existing server name, a changed target or a concurrent `keelbox up` on this box. A server left after a failed apply still costs money. Run `keelbox apply acme` or `keelbox destroy acme`. See [the four clouds](clouds.md).
 
 ### resize
 
@@ -616,6 +639,31 @@ Flags:
 
 [Work check and access to revoke](../guides/removing-a-box.md).
 
+### uninstall
+
+<!-- keelbox uninstall --help: begin -->
+```text
+keelbox uninstall <box>: remove keelbox from a machine you keep.
+Shows the changes and asks first. This works on SSH and local boxes.
+Keep a second sudo login open. Removing the agent or its home always
+requires typing the account name on a terminal.
+
+Examples:
+  keelbox uninstall nas --dry-run  list what would change
+
+Flags:
+  --dry-run        show the plan only
+  --yes            skip the first question
+  --remove-agent   end the agent's sessions and delete its account, keeping its home
+  --remove-home    also delete the account's home and everything in it
+  --ssh-user NAME  connect as NAME instead of target.ssh.user
+  --binary PATH    keelbox binary to upload (releases try this executable, a matching build of
+                   keelbox-linux-<arch> beside it, the cache, then a verified download)
+```
+<!-- keelbox uninstall --help: end -->
+
+It exits 1 while units, hooks or the binary remain. See [Remove a box](../guides/removing-a-box.md) for what stays and how to resume.
+
 ### forget
 
 <!-- keelbox forget --help: begin -->
@@ -657,7 +705,7 @@ Flags:
 ```
 <!-- keelbox notify --help: end -->
 
-The test ignores `notify.mute`, each channel's `level` and quiet hours. It reads the config's secret files, so a channel can be tested before apply. It exits 1 when the config has no channel, and 2 for a `--channel` the config lacks. A failure names the HTTP status or network problem, never a URL, header or token. Channels and events: [notifications](../guides/notifications.md).
+The test ignores `notify.mute`, channel levels and quiet hours. It reads configured secrets even before apply. No channels gives exit 1. An unknown `--channel` gives exit 2. Errors name HTTP or network problems without revealing URLs, headers or tokens. See [notifications](../guides/notifications.md).
 
 ### update
 
@@ -692,7 +740,7 @@ The new keelbox runs the apply. update stops before touching the box if it canno
 keelbox add [box] [what]: add an agent CLI or a tool to a box that is set up.
 Sets it in the box's config, applies the config, and runs the sign-in it needs.
 With nothing named, lists what the box has and what can be added.
-Adds: claude-code, codex, gh, docker, node.
+Adds: claude-code, codex, antigravity, opencode, gh, docker, node.
 
 Examples:
   keelbox add acme              what acme has, and what can be added
@@ -713,11 +761,13 @@ Flags:
 |---|---|---|---|
 | `claude-code` | `claude` | in `agents` | `claude-code` |
 | `codex` | | in `agents` | `codex` |
+| `antigravity` | `agy` | in `agents` | `antigravity` |
+| `opencode` | | in `agents` | `opencode` |
 | `gh` | `github` | `runtime.gh: true` | `gh` |
 | `docker` | | `runtime.docker: true` | none |
 | `node` | | `runtime.node: true` | none |
 
-The config keeps its comments and every other line. A file keelbox cannot edit that way is left alone, and the line to set is printed. Without a terminal the sign-in command is printed. No command takes one of these off a box.
+If editing would lose comments, add prints the required change. Without a terminal it prints the sign-in command. Installed tools stay on the box.
 
 ### rollback
 
@@ -738,7 +788,7 @@ Flags:
 ```
 <!-- keelbox rollback --help: end -->
 
-It applies the last applied config with the previous binary, `/var/lib/keelbox/keelbox.previous`. The binaries swap, so a second rollback returns to the newer release. What a rollback does not undo: [updates](../guides/upgrades.md).
+It applies the last applied config with the previous binary, `/var/lib/keelbox/keelbox.previous`. The binaries swap, so a second rollback returns to the newer release. The [apply progress view](#apply) ends with the restored version and [what stays in place](../guides/upgrades.md#rollback).
 
 ### reboot
 
@@ -767,8 +817,9 @@ Flags:
 ```text
 keelbox login [box] [sign-in]: sign in to Tailscale, the agent CLIs and GitHub.
 Each sign-in is the vendor's own flow on your terminal; keelbox never sees the credentials.
-For each: sign in now, skip it, or check again; Ctrl-C stops.
-Sign-ins: tailscale, claude-code, codex, gh.
+Sign in now or skip. Where the CLI reports status, you can check again. Ctrl-C stops.
+Sign-ins: tailscale, claude-code, codex, antigravity, opencode, gh.
+OpenCode offers its provider picker each time. Check connections on the box with opencode auth list.
 Claude Code and Codex can also sign in for API billing, with no plan.
 
 Examples:
@@ -788,10 +839,13 @@ Flags:
 | `tailscale` | | admin | `sudo tailscale up --hostname=<tailnet name>` |
 | `claude-code` | `claude` | agent | `claude auth login`; with `--api`, `claude auth login --console` |
 | `codex` | | agent | `codex login --device-auth`; with `--api`, `codex login --with-api-key` |
+| `antigravity` | `agy` | agent | `agy login --no-browser` |
+| `opencode` | | agent | `opencode auth login` |
 | `gh` | `github` | agent | `GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web --clipboard=false`, then `gh auth setup-git`. |
 
 - `tailscale` is offered with Tailscale on and no `access.tailscale.auth_key_file`; `gh` with `runtime.gh` on. Naming a sign-in runs it without the question.
-- `--api` needs `claude-code` or `codex` named, and runs even where already signed in. For Codex, a prompt on the box reads the key with echo off and passes it to Codex's input: [with an API key](../guides/signing-in.md#with-an-api-key).
+- `--api` requires `claude-code` or `codex` and repeats login. See [API sign-in](../guides/signing-in.md#with-an-api-key).
+- Antigravity checks `agy login --status`. OpenCode uses the login exit code. Without a terminal, `keelbox up` continues past OpenCode and prints how to check connections.
 - login needs a terminal (exit 2 without one) and an SSH key under `users.agent`.
 - It exits 1 when a sign-in did not finish or could not be checked. One that could not be checked shows as `not checked`, never as signed out.
 - With `sessions.remote_control`, login also ends Claude Code's first run once its two questions are answered: [the Claude app](../guides/remote-control.md).
@@ -829,7 +883,7 @@ Examples:
   keelbox keys --mine                           on the new computer
   keelbox keys acme                             see which key opens what
   keelbox keys add acme laptop.pub              work as the agent and administer acme
-  keelbox keys add acme phone.pub --agent-only  work as the agent
+  keelbox keys add acme spare.pub --agent-only  work as the agent
   keelbox keys remove acme me@laptop            remove one key from both
 
 Flags:
@@ -928,9 +982,10 @@ Flags:
 <!-- keelbox ssh-config --help: begin -->
 ```text
 keelbox ssh-config: let ssh, scp and editors reach each box as BOX.keelbox.
-Writes ~/.config/keelbox/ssh_config: a Host for each box, as its agent, at its tailnet
-address, with keelbox's pinned host keys. Commands that move a box write it again.
-Asks before adding its Include as the first line of ~/.ssh/config.
+Writes ~/.config/keelbox/ssh_config with the agent account and pinned host keys.
+It uses the VM's local port, the tailnet or the last known SSH address.
+Commands that move a box write it again.
+Shows the Include line. Press Enter to add it at the top of ~/.ssh/config.
 
 Examples:
   keelbox ssh-config
@@ -957,6 +1012,60 @@ Flags:
 ```
 <!-- keelbox sessions --help: end -->
 
+### bring
+
+<!-- keelbox bring --help: begin -->
+```text
+keelbox bring BOX [DIR]: copy a project and uncommitted work to a new directory on the box.
+Run from the repository root or a plain folder on your laptop. Review the copy
+before confirming. The destination defaults to ~/projects/NAME and must be new.
+The agent can read and send on every file and the full commit history.
+
+Examples:
+  keelbox bring acme
+  keelbox bring acme ./shop --dry-run --json  list all changes and exclusions
+  keelbox bring acme --name trial --branch review
+
+Flags:
+  --name NAME     name the new directory on the box
+  --branch NAME   name the branch on the box at the current commit
+  --include PATH  send the working file at this exact relative path, repeat for more
+  --dry-run       review locally without contacting the box
+  --yes           copy without asking, required without a terminal
+  --json          include all changes, exclusions and sensitive names in JSON
+```
+<!-- keelbox bring --help: end -->
+
+The [review](../guides/bring-your-project.md) accompanies the prompt on stderr. JSON counts omitted refs and lists `git_excludes` paths.
+
+### settings
+
+<!-- keelbox settings --help: begin -->
+```text
+keelbox settings [box]: bring Claude Code and Codex settings to the box.
+Compare instructions, commands, subagents, preferences, MCP servers and plugins.
+Only agents listed in the box config are included.
+The comparison checks command names and referenced paths on the box.
+Press v to view an item. On a numbered list, type v and its number.
+Review flagged files locally and select them individually. Hooks and permission rules stay here.
+MCP servers and plugins run programs as the agent. Plugins can bring hooks.
+
+Examples:
+  keelbox settings acme
+  keelbox settings acme --all --dry-run --json
+  keelbox settings acme --only codex:instructions --yes
+
+Flags:
+  --all           show both sides and select all available items except flagged files
+  --only ID[,ID]  select listed IDs, including any required marketplace
+  --dry-run       show the comparison and proposed changes without writing
+  --json          print the plan as JSON. Only --yes with a selection makes changes
+  --yes           confirm --only or --all, including any plugin commands shown
+```
+<!-- keelbox settings --help: end -->
+
+[Choosing settings and restoring files](../guides/agents-here.md#your-personal-settings)
+
 ### skills
 
 <!-- keelbox skills --help: begin -->
@@ -964,22 +1073,28 @@ Flags:
 keelbox skills [box]: copy skills from this computer to the agent on the box.
 Lists the skills in ~/.claude/skills, ~/.agents/skills and ~/.codex/skills to tick, none ticked,
 and copies those chosen to the same folders in the agent's home on the box.
-Files that may hold a secret (.env, keys, credentials) and links are left out.
-The agent can read everything copied and run a skill's scripts.
+keelbox compares file names, contents and the owner's execute bit.
+Links stay here. Files that seem to hold a secret do too, unless you choose them.
+A skill that would lack files is copied only after a yes or with --partial.
+Check the files yourself. The agent can read them and run a skill's scripts.
 
 Examples:
   keelbox skills acme
   keelbox skills acme --skill review,deploy  without a terminal
   keelbox skills acme --list                 the skills on this computer
+  keelbox skills acme --skill deploy --include deploy/config.json
+      send a flagged file you have read
 
 Flags:
   --skill NAME[,NAME]  copy these, without asking which
   --list               list the skills on this computer, and copy nothing
+  --include NAME/FILE  send this flagged file too, repeat for more
+  --partial            copy a skill without the files that stay here
   --overwrite          replace a different skill of the same name on the box, without asking
 ```
 <!-- keelbox skills --help: end -->
 
-A skill is a folder with a `SKILL.md`; plugins' skills are not listed. Skills are copied as the agent, and replace a different skill of the same name only after a yes or with `--overwrite`. Links in a skill are not followed.
+A skill folder contains `SKILL.md`. keelbox skips plugin skills and links inside skills. Replacement needs a yes or `--overwrite`. An incomplete skill needs a yes or `--partial`.
 
 ### ssh
 
@@ -1045,8 +1160,8 @@ Examples:
 Flags:
   --detail TEXT  the exact error and what was run, at most 2000 characters; - reads it from stdin
   --area AREA    the part of keelbox: apply, doctor, status, expose, previews, sandbox, codex,
-                 claude-code, remote-control, sessions, tailnet, agents, notifications, backups,
-                 docs, security, other (default other)
+                 claude-code, antigravity, opencode, remote-control, sessions, tailnet, agents,
+                 notifications, backups, docs, security, other (default other)
 ```
 <!-- keelbox report --help: end -->
 
@@ -1082,6 +1197,39 @@ Flags:
 - With `users.agent.permissions: full` it works as with `auto`.
 
 The three levels: [what the agent may change](../guides/work-on-the-box.md#what-the-agent-may-change).
+
+### network
+
+<!-- keelbox network --help: begin -->
+```text
+keelbox network [box]: show or change which networks the box can reach.
+Shows live outbound rules, differences from the config and sampled refusals.
+Edits update the config on this computer and the network rules on the box.
+On the box the agent reads the last status snapshot.
+
+Examples:
+  keelbox network acme
+  keelbox network acme --internet-only
+  keelbox network acme --allow 192.168.1.5:443 --why "Local git server"
+  keelbox network acme --remove 192.168.1.5:443
+  keelbox network acme --open
+
+Flags:
+  --local                  run on this machine (with sudo), whatever target.provider says
+  --ssh-user NAME          connect as NAME instead of target.ssh.user
+  --binary PATH            keelbox binary to upload (releases try this executable, a matching build
+                           of keelbox-linux-<arch> beside it, the cache, then a verified download)
+  --internet-only          refuse private and directly connected destinations except those allowed
+  --open                   allow local connections and keep exceptions for later
+  --allow ADDRESS[:PORT]   allow an IP or CIDR, optionally on one TCP and UDP port. Write
+                           [fd00::5]:443 for IPv6 with a port
+  --why TEXT               record why this exception is needed
+  --remove ADDRESS[:PORT]  remove the matching exception
+  --json                   print the result as JSON
+```
+<!-- keelbox network --help: end -->
+
+Only `keelbox network acme --open` lifts an [outbound limit](../guides/limit-what-a-box-can-reach.md). Repair and opening save the live exceptions for later. Without a live limit, opening keeps the box's saved exceptions.
 
 ### requests
 
@@ -1297,24 +1445,26 @@ What is verified before the binary is replaced: [installing and updating](releas
 
 ## Flags
 
-Every flag except those only `up` takes, which are in [its help](#up).
+See [up](#up) for setup-only flags.
 
 | Flag | Commands | Effect |
 |---|---|---|
 | `--local` | all that take a config | Run on this machine, whatever `target.provider` says. |
-| `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Leave it out once the configured login works. |
-| `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` of the same build beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
-| `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | One line for every step and every command run on the box. |
+| `--ssh-user NAME` | `up`, and over SSH `network`, `uninstall`, `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | Connect as `NAME` for setup. Afterwards omit this flag to use `target.ssh.user`. |
+| `--binary PATH` | remote commands | Choose the Linux binary to upload. See [how keelbox selects one](release.md#the-binary-uploaded-to-the-box). |
+| `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | Print each step and command. |
 | `--allow-downgrade` | `apply`, `update`, `self-update` | Move the box, or this binary, to an older release. |
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |
 | `--accept-impact` | `apply` | Accept `*` changes except package removals and changes to local grants. |
 | `--adopt` | `apply`, `update`, `up`, `create` | Accept `*` changes. Account reuse needs separate approval. This permits removal of agent `sudo` and `docker` membership and replacement of local rules in keelbox's sudoers files. It also lets keelbox remove `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`, which stops their containers. |
 | `--impact` | `plan` | What apply would change on a machine in use. |
-| `--json` | `plan --impact`, `status`, `ls`, `sessions`, `keys` | JSON output. |
+| `--json` | `plan`, `status`, `ls`, `sessions`, `keys`, `bring`, `network`, `settings` | JSON output. |
 | `--mine` | `keys` | Print this computer's public key. |
 | `--agent-only` | `keys` | Add only for the agent. |
-| `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import` | On `destroy`, skip typing the name. Detected work or an incomplete check still stops unattended deletion. Elsewhere, confirm. |
+| `--all` | `status`, `requests`, `approve`, `settings` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. `settings`: everything except flagged files. |
+| `--yes` | `uninstall`, `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import`, `bring`, `settings` | On `uninstall`, account deletion still requires a name. On `destroy`, skip typing the name. Detected work or an incomplete check still stops unattended deletion. On `up`, account reuse and network choices still need answers. |
+| `--remove-agent` | `uninstall` | Delete the agent account after typing its name. |
+| `--remove-home` | `uninstall` | Also delete the agent’s home and projects. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |
@@ -1326,10 +1476,20 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--session NAME` | `attach` | The tmux session. |
 | `--admin` | `ssh` | Log in as the admin. |
 | `--box NAME` | `init` | The box name to write. |
-| `--name NAME` | `up`, `expose` | `up`: the box name. `expose`: the preview's name. |
+| `--branch NAME` | `bring` | Name the destination branch. |
+| `--include PATH` | `bring`, `skills` | `bring`: send one working file. `skills`: send a flagged file, as `NAME/FILE`. Repeat for more. |
+| `--dry-run` | `uninstall`, `bring`, `settings` | `uninstall`: print the plan. `bring`: review locally. Add `--json` for the full lists. `settings`: print the changes without writing. |
+| `--name NAME` | `up`, `expose`, `bring` | For `bring`, the new project directory. `up`: the box name. `expose`: the preview's name. |
 | `--list` | `ssh-config`, `skills`, `expose`, `backup` | `ssh-config`: print the file. `skills`: list the skills on this computer. `expose`: list previews. `backup`: list snapshots. |
+| `--only ID[,ID]` | `settings` | Select these settings and any required marketplace. |
 | `--skill NAME[,NAME]` | `skills` | The skills to copy, without asking. |
-| `--remove NAME` | `expose` | Stop publishing a preview. |
+| `--partial` | `skills` | Omit flagged files. |
+| `--remove NAME` | `expose`, `network` | Stop publishing a preview or remove an outbound exception by address and optional port. |
+| `--internet-only` | `network` | Limit outbound connections. |
+| `--setup MODE` | `up` | Choose `everything` or `basics`. |
+| `--outbound MODE` | `up` | Choose `open` or `internet-only`. |
+| `--open` | `network` | Allow local connections. |
+| `--allow ADDRESS[:PORT]` | `network` | Allow an outbound destination. |
 | `--remove-unreadable ID` | `backup` | Remove a damaged snapshot file an error named. |
 | `--target PATH` | `restore` | The directory to restore into. |
 | `--overwrite` | `skills`, `restore` | `skills`: replace a different skill of the same name. `restore`: restore over the original path. |
@@ -1339,7 +1499,7 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | `--show N` | `reports` | Print report `N`. |
 | `--send N` | `reports` | Review report `N`, then open it as a GitHub issue. |
 | `--delete N` | `reports` | Delete report `N` from the box. |
-| `--why TEXT` | `install` | The reason, shown to the owner. At most 300 characters are kept. |
+| `--why TEXT` | `install`, `network` | Give the reason for a package request or an outbound exception. |
 | `--status` | `install` | List the last requests. |
 
 ## Files on this computer
@@ -1360,9 +1520,11 @@ Under `~/.config/keelbox/`, protect credentials, cloud-config, VM disks and Lima
 | `boxes/<box>.run.json` | Apply with no recorded finish. |
 | `boxes/<box>.json` | Last working tailnet address. |
 | `boxes/<box>.parked.json` | Date, former address and snapshot. Cloud labels take precedence. |
+| `uninstalled/<hash>` | A receipt records completed removal for an SSH target until its next successful apply. |
+| `boxes/<box>.yaml.uninstalled` | Archived config. The suffix `.uninstalling` marks unfinished local cleanup. |
 | `boxes/<box>.destroyed.json` | Deletion date, cleared on recreation. |
 | `boxes/<box>.requests.json` | Last known count of pending package requests. |
-| `boxes/<box>.applied.json` | Last apply version and date. |
+| `boxes/<box>.applied.json` | Last successful apply version, date, SSH host and port. |
 | `last-box` | Last box used. |
 | `ssh_config` | Aliases for `~/.ssh/config`. |
 | `known_hosts`, `known_hosts.lock` | SSH pins and lock. |

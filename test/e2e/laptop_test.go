@@ -127,13 +127,16 @@ func TestLaptopCommands(t *testing.T) {
 		}
 	}
 	env := []string{"HOME=" + home}
-	if out, code := kbIn(t, env, "", "skills", cfg, "--skill", "demo"); code != 0 || !strings.Contains(out, "copied demo") {
+	if out, code := kbIn(t, env, "", "skills", cfg, "--skill", "demo"); code != 2 {
+		t.Fatalf("incomplete skill without asking: %d %s", code, out)
+	}
+	if out, code := kbIn(t, env, "", "skills", cfg, "--skill", "demo", "--partial"); code != 0 || !strings.Contains(out, "copied demo") {
 		t.Fatalf("skills: %d %s", code, out)
 	}
 	if out, code := kbIn(t, nil, "", "ssh", cfg, "--", "sh", "-c", "stat -c %U .claude/skills/demo/SKILL.md; .claude/skills/demo/scripts/run.sh; test ! -e .claude/skills/demo/.env && echo no-env"); code != 0 || out != "agent\nran\nno-env\n" {
 		t.Fatalf("on the box: %d %q", code, out)
 	}
-	if out, _ := kbIn(t, env, "", "skills", cfg, "--skill", "demo"); !strings.Contains(out, "demo is already on") {
+	if out, _ := kbIn(t, env, "", "skills", cfg, "--skill", "demo", "--partial"); !strings.Contains(out, "demo is already on") {
 		t.Fatalf("second copy: %s", out)
 	}
 	logf(t, "PASS skills: copied as the agent, script runs, .env left out, second run sees it")

@@ -40,9 +40,12 @@ type options struct {
 	publicIP                                                             string // a cloud box's public address, from its provider: the box is told it (outsideAddrs)
 	requireCloud                                                         bool   // doctor's sign-in checks also require the provider
 	list, overwrite                                                      bool
-	impact, all, json                                                    bool     // plan --impact, status --all; --json with either
-	api                                                                  bool     // login --api: the sign-in for API billing
+	impact, all, json                                                    bool // plan --impact, status --all and JSON output
+	api                                                                  bool // login --api: the sign-in for API billing
+	only                                                                 string
+	dryRun                                                               bool
 	skill                                                                string   // keelbox skills --skill: the skills to copy, by name
+	partial                                                              bool     // keelbox skills --partial: copy a skill without its flagged files
 	remote                                                               []string // keelbox ssh BOX -- CMD: the command, one word per argument
 	hasRemote                                                            bool     // a -- was given
 	name, remove, target, snapshot, signIn                               string
@@ -50,12 +53,19 @@ type options struct {
 	add                                                                  string // add: what to add to the box
 	sub, channel                                                         string // keelbox notify test --channel NAME
 	detail, area, send, show, del                                        string // keelbox report, keelbox reports
+	outbound, allow                                                      string
+	internetOnly, open                                                   bool
+	networkOpen                                                          bool   // Only the fallback apply for network --open.
 	why                                                                  string // keelbox install: the agent's stated reason
 	status                                                               bool   // keelbox install --status
 	request                                                              string // keelbox approve, keelbox deny: the request ID
 	agentPermissions                                                     string // keelbox up: users.agent.permissions
 	autoReboot                                                           string // keelbox up: host.auto_reboot
+	branch, project                                                      string
+	include                                                              []string // bring: paths to send. skills: flagged files, as NAME/FILE
+	removeAgent, removeHome                                              bool
 	// keelbox up.
+	setup                                                    string // everything or basics
 	size, location, agents, host, hostKey, sshKey, tokenFile string
 	profile                                                  string // aws: the AWS CLI profile
 	doctlContext                                             string // digitalocean: the doctl context
@@ -70,6 +80,7 @@ type options struct {
 	discardWork                                              bool            // keelbox destroy: delete work that exists only on the box
 	set                                                      map[string]bool // flags given on the command line
 	sshHardened                                              *bool           // The first apply reports whether sshd-hardening is complete.
+	sshReopened                                              *bool           // A run on the box reported reopening SSH.
 	hooks                                                    *upHooks        // keelbox up's progress callbacks
 	style                                                    ui.Style        // what stdout can show: colour, a live view
 }
@@ -78,6 +89,10 @@ type options struct {
 func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("keelbox", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.StringVar(&o.branch, "branch", "", "")
+	fs.BoolVar(&o.removeAgent, "remove-agent", false, "")
+	fs.BoolVar(&o.removeHome, "remove-home", false, "")
+	fs.Func("include", "", func(v string) error { o.include = append(o.include, v); return nil })
 	fs.BoolVar(&o.mine, "mine", false, "")
 	fs.BoolVar(&o.agentOnly, "agent-only", false, "")
 	fs.BoolVar(&o.local, "local", false, "")
@@ -110,6 +125,7 @@ func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.IntVar(&o.disk, "disk", 0, "")
 	fs.StringVar(&o.autostart, "autostart", "", "")
 	fs.StringVar(&o.location, "location", "", "")
+	fs.StringVar(&o.setup, "setup", "", "")
 	fs.StringVar(&o.agents, "agents", "", "")
 	fs.StringVar(&o.host, "host", "", "")
 	fs.StringVar(&o.hostKey, "host-key", "", "")
@@ -136,11 +152,18 @@ func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.send, "send", "", "")
 	fs.StringVar(&o.show, "show", "", "")
 	fs.StringVar(&o.del, "delete", "", "")
+	fs.BoolVar(&o.internetOnly, "internet-only", false, "")
+	fs.BoolVar(&o.open, "open", false, "")
+	fs.StringVar(&o.allow, "allow", "", "")
+	fs.StringVar(&o.outbound, "outbound", "", "")
 	fs.StringVar(&o.why, "why", "", "")
 	fs.BoolVar(&o.status, "status", false, "")
 	fs.StringVar(&o.agentPermissions, "agent-permissions", "", "")
 	fs.StringVar(&o.autoReboot, "auto-reboot", "", "")
+	fs.StringVar(&o.only, "only", "", "")
+	fs.BoolVar(&o.dryRun, "dry-run", false, "")
 	fs.StringVar(&o.skill, "skill", "", "")
+	fs.BoolVar(&o.partial, "partial", false, "")
 	return fs
 }
 
@@ -149,6 +172,11 @@ func parse(cmd string, args []string, stderr io.Writer) (options, []string, erro
 	// The flag package's own words ("flag provided but not defined: -x")
 	// are not printed: flagError says the same in keelbox's.
 	fs := flagSet(&o, io.Discard)
+	// Only an internal apply can carry network --open across sudo, SSH
+	// and the detached unit. Keep it out of the public flag set.
+	if cmd == "apply" && (os.Getenv(envChild) == "1" || os.Getenv(envDetach) == "1" || os.Getenv(envRun) != "") {
+		fs.BoolVar(&o.networkOpen, networkOpenFlag, false, "")
+	}
 	fs.Usage = func() {}
 	o.set = map[string]bool{}
 	var pos []string
@@ -158,6 +186,7 @@ func parse(cmd string, args []string, stderr io.Writer) (options, []string, erro
 		}
 		fs.Visit(func(f *flag.Flag) { o.set[f.Name] = true })
 		if fs.NArg() == 0 {
+			delete(o.set, networkOpenFlag)
 			if err := foreignFlag(cmd, o.set); err != nil {
 				return o, nil, err
 			}
@@ -353,6 +382,21 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if cmd == "__vm-poweroff" && runtime.GOOS == "linux" && len(args) == 2 && boxNameRe.MatchString(args[1]) {
 		return stopLoginVM(args[1], stderr)
 	}
+	if cmd == "__bring" && len(args) == 4 && os.Geteuid() == 0 {
+		code := bringAsRoot(&system.Real{}, args[1], args[2], args[3])
+		if code == 0 {
+			fmt.Fprintln(stdout, "received")
+		}
+		return code
+	}
+	if cmd == "__receive" && len(args) == 2 && os.Geteuid() != 0 {
+		ctx, stop := interruptible(stderr, false)
+		defer stop()
+		return receiveProject(ctx, args[1], os.Stdin)
+	}
+	if cmd == "__uninstall" && len(args) == 2 && os.Geteuid() == 0 {
+		return serveUninstall(args[1], os.Stdin, stdout, stderr)
+	}
 	if cmd == "__keys" && len(args) == 2 && os.Geteuid() == 0 {
 		return keysHereAsRoot(context.Background(), args[1], stdout, stderr)
 	}
@@ -361,6 +405,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if cmd == "keys" && privateKey(strings.Join(args[1:], " ")) {
 		fail(stderr, errPrivateKey)
 		return 2
+	}
+	if cmd == "__settings" && len(args) == 2 {
+		return settingsHere(args[1], os.Stdin, stdout)
 	}
 	if cmd == "__boxes" {
 		return cmdBoxes(stdout)
@@ -414,13 +461,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	asked := stdout // where "Which box?" is asked: the terminal itself
-	if style.Live && (cmd == "doctor" || cmd == "status" && !o.all && !o.json) {
-		// The box writes plain text; marks and colours are added here.
-		r := ui.NewReport(stdout, style, cmd == "status")
-		defer r.Close()
-		stdout = r
+	if cmd == "settings" && o.json {
+		asked = stderr
 	}
-	ctx, stop := interruptible(stderr, cmd == "apply" || cmd == "update" || cmd == "up" || cmd == "create" || cmd == "rollback" || cmd == "resize" || cmd == "park" || cmd == "resume" || cmd == "start" || cmd == "stop")
+	ctx, stop := interruptible(stderr, cmd == "apply" || cmd == "update" || cmd == "up" || cmd == "create" || cmd == "rollback" || cmd == "resize" || cmd == "park" || cmd == "resume" || cmd == "start" || cmd == "stop" || cmd == "uninstall")
 	defer stop()
 	commandCtx.Store(&ctx)
 
@@ -500,6 +544,30 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			failf(stderr, "--remove-unreadable takes the ID of a snapshot restic cannot read, as the error that named it gives it, and no --list: keelbox backup %s --remove-unreadable 4f3a9c1e", box)
 			return 2
 		}
+	case "uninstall":
+		if len(pos) != 1 {
+			failf(stderr, "Give one box. Run keelbox uninstall acme --dry-run")
+			return 2
+		}
+		if box := pos[0]; boxNameRe.MatchString(box) && !isRegistered(box) {
+			path := boxConfigPath(box)
+			_, file := os.Stat(box)
+			_, pending := os.Stat(path + ".uninstalling")
+			if os.IsNotExist(file) && os.IsNotExist(pending) {
+				if cfg, err := loadConfig(path + ".uninstalled"); err == nil && cfg.Box == box {
+					return alreadyUninstalled(stdout, box)
+				}
+			}
+		}
+	case "bring":
+		if len(pos) < 1 || len(pos) > 2 {
+			failf(stderr, "Give a box and optionally a directory. Run keelbox bring acme ./shop")
+			return 2
+		}
+		if len(pos) == 2 {
+			o.project = pos[1]
+			pos = pos[:1]
+		}
 	case "login":
 		pos, o.signIn = signInArg(pos)
 	case "add":
@@ -517,7 +585,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		if o.all {
 			return cmdStatusAll(ctx, o, pos, stdout, stderr)
 		}
-	case "plan", "apply", "doctor", "create", "destroy", "resize", "start", "stop", "park", "resume", "rollback", "attach", "sessions", "skills", "ssh", "previews-sync", "reports", "requests":
+	case "plan", "apply", "doctor", "create", "destroy", "resize", "start", "stop", "park", "resume", "rollback", "attach", "sessions", "skills", "settings", "ssh", "previews-sync", "reports", "requests":
 	}
 
 	path, err := resolveConfig(cmd, pos, boxPrompt(ctx, asked, style))
@@ -529,6 +597,14 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	o.configFile = path
+	// Only the outer command sees all the findings, including cloud and
+	// sign-in checks. Leave the staged and sudo processes' output plain.
+	report := cmd == "doctor" || cmd == "status" && style.Live || cmd == "plan" && !o.impact && (style.Live || style.Width > 0)
+	if report && !o.json && !forLaptop(o) && os.Getenv(envChild) == "" {
+		r := ui.NewReport(stdout, style, cmd == "status")
+		defer r.Close()
+		stdout = r
+	}
 	cfg, err := loadConfig(path)
 	if errors.Is(err, os.ErrPermission) && os.Geteuid() != 0 {
 		// The box's own config is root's: run the command as root.
@@ -538,9 +614,18 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		fail(stderr, err)
 		return 2
 	}
+	if cmd == "uninstall" {
+		return cmdUninstall(ctx, cfg, o, terminalPrompt(ctx, stdout, style), stdout, stderr)
+	}
+	if cmd == "bring" {
+		return cmdBring(ctx, cfg, o, terminalPrompt(ctx, stderr, style), stdout, stderr)
+	}
 	loginStart := cmd == "start" && os.Getenv(vm.LoginInstanceEnv) != ""
 	if !loginStart && boxRef(cfg, path) == cfg.Box && isRegistered(cfg.Box) {
 		noteBoxUsed(cfg.Box) // offered first the next time a command names no box
+	}
+	if cmd == "network" && !forLaptop(o) && (os.Getenv(envChild) == "" || path == modules.ConfigPath) {
+		return cmdNetwork(ctx, cfg, o, path, stdout, stderr)
 	}
 	provider := cfg.Target.Provider
 	if o.local {
@@ -577,6 +662,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return cmdAttach(ctx, cfg, o, stdout, stderr)
 	case "sessions":
 		return cmdSessions(ctx, cfg, o, stdout, stderr)
+	case "settings":
+		return cmdSettings(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
 	case "skills":
 		return cmdSkills(ctx, cfg, o, terminalPrompt(ctx, stdout, o.style), stdout, stderr)
 	case "ssh":
@@ -594,7 +681,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case cmd == "destroy" && !isCloud(provider):
 		failf(stderr, "destroy deletes a Hetzner, AWS, DigitalOcean or Google Cloud server keelbox created; %s is a machine you have (provider %s), so keelbox leaves it as it is. "+
-			"Stop managing it from here: keelbox forget %s. Undo keelbox's changes on it: https://keelbox.dev/docs/guides/removing-a-box\n", cfg.Box, provider, cfg.Box)
+			"To remove local records, run keelbox forget %s. To review removal on the machine, run keelbox uninstall %s --dry-run\n", cfg.Box, provider, cfg.Box, cfg.Box)
 		return 2
 	}
 	if cmd == "reports" && o.send != "" {
@@ -609,6 +696,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if notesRequests(cmd, cfg, o, path, provider) {
 		said = &strings.Builder{}
 		stdout = io.MultiWriter(stdout, said)
+	}
+	if provider != config.ProviderLocal && (cmd == "apply" || cmd == "doctor" || cmd == "status") {
+		ctx = withBoxSSHRetry(ctx, cfg.Box, stderr)
 	}
 	code, done := runProvider(ctx, cmd, cfg, o, path, provider, stdout, stderr)
 	if said != nil {
@@ -639,6 +729,13 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 // runProvider runs cmd where the box is: here as root, or over SSH. done
 // is true when it handed the command to sudo here, which says all.
 func runProvider(ctx context.Context, cmd string, cfg *config.Config, o options, path, provider string, stdout, stderr io.Writer) (code int, done bool) {
+	if cmd == "rollback" {
+		var closeView func()
+		// Rollback uses the saved config on the box, which may enable
+		// different modules from the copy on the laptop.
+		stdout, stderr, closeView = applyView(nil, o, stdout, stderr)
+		defer closeView()
+	}
 	switch provider {
 	case config.ProviderLocal:
 		if os.Geteuid() != 0 {

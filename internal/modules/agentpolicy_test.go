@@ -158,12 +158,12 @@ func TestAgentPolicyRefusesBadInput(t *testing.T) {
 		"hook event":           func(p *AgentPolicy) { p.AddHook(PolicyCodex, "stop]]\n[x", "", Hook{Command: "/bin/true"}) },
 	} {
 		s := newSim(t)
-		e := simEnv(t, s, testConfig(t, ""))
+		e := simEnv(t, s, testConfig(t, allAgents))
 		src := func(_ *engine.Env, p *AgentPolicy) { add(p) }
 		// A source that asks for something the CLIs would misread is
 		// keelbox's bug: apply stops before writing any policy file.
 		res, err := engine.Apply(context.Background(), e, []engine.Module{AgentPolicyModule{sources: []policySource{src}}})
-		if (err == nil && len(res.Failed) == 0) || s.has("/etc/claude-code") || s.has("/etc/codex") {
+		if err == nil || s.has("/etc/claude-code") || s.has("/etc/codex") || s.has(pluginPath) || s.has(agyPath) {
 			t.Errorf("%s: accepted (%+v)", name, res)
 		}
 	}

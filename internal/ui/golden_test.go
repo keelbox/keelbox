@@ -254,13 +254,26 @@ func TestNearest256(t *testing.T) {
 	}
 }
 
+func TestReportLongPlanStep(t *testing.T) {
+	st := Style{Live: true, UTF8: true, Colour: true, Width: 32}
+	var b strings.Builder
+	r := NewReport(&b, st, false)
+	_, _ = r.Write([]byte("  +  agent-not-in-docker-group-for-user  remove the account from a group\n"))
+	r.Close()
+	for _, line := range strings.Split(b.String(), "\n") {
+		if Width(line) > st.Cols() {
+			t.Errorf("overlong row: %s", b.String())
+		}
+	}
+}
+
 func TestReportDoctor(t *testing.T) {
 	var b strings.Builder
 	st := Style{Live: true, UTF8: true}
 	r := NewReport(&b, st, false)
 	_, _ = r.Write([]byte("keelbox doctor: acme (release 2026.11.3, Ubuntu 24.04 amd64)\n\nhost\n  ok    packages                 installed\n  warn  disk                     81% used\n  FAIL  backup                   repository locked\nsomething else\n2 ok, 1 warning, 1 failure.\n"))
 	r.Close()
-	want := "Doctor · acme release 2026.11.3, Ubuntu 24.04 amd64\n\nhost\n  ✓  packages                 installed\n  !  disk                     81% used\n  ✗  backup                   repository locked\nsomething else\n✓ 2 ok · ! 1 warning · ✗ 1 failure\n"
+	want := "Doctor · acme release 2026.11.3, Ubuntu 24.04 amd64\n\nhost\n  ✓  packages                 installed\n  !  disk                     81% used\n  ✗  backup                   repository locked\nsomething else\n✓ 2 ok · ! 1 warning · ✗ 1 failure\n\nFailed checks\n  ✗  backup                   repository locked\n"
 	if b.String() != want {
 		t.Errorf("doctor report:\n%s\nwant:\n%s", b.String(), want)
 	}

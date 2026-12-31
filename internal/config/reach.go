@@ -125,15 +125,16 @@ func (c *Config) validateReach(add func(string, ...any)) {
 	if rc.Enabled == nil && (rc.Directory != "" || rc.Spawn != "") {
 		add("sessions.remote_control.enabled: set it to true to use the other remote_control keys")
 	}
+	// The runtime creates the projects directory even without Remote Control.
+	d := c.ProjectsDir()
+	if path.IsAbs(d) || path.Clean(d) != d || d == "." || strings.HasPrefix(d, "../") || d == ".." || !safeRelPath(d) {
+		add("sessions.remote_control.directory: %q must be a clean path inside the agent's home, such as projects (not the home itself: Claude Code never saves trust there)", d)
+	}
 	if !c.RemoteControl() {
 		return
 	}
 	if !c.HasAgent(AgentClaudeCode) {
 		add("sessions.remote_control: needs claude-code in agents")
-	}
-	d := c.RemoteControlDir()
-	if path.IsAbs(d) || path.Clean(d) != d || d == "." || strings.HasPrefix(d, "../") || d == ".." || !safeRelPath(d) {
-		add("sessions.remote_control.directory: %q must be a clean path inside the agent's home, such as projects (not the home itself: Claude Code never saves trust there)", d)
 	}
 	switch c.RemoteControlSpawn() {
 	case "same-dir", "worktree":

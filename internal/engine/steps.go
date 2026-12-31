@@ -19,6 +19,9 @@ type File struct {
 	Mode    fs.FileMode
 	Owner   string // default root
 	Group   string // default Owner
+	// Shared marks a path other software or the owner may have written
+	// first. Apply keeps a copy of their version. Uninstall leaves the file.
+	Shared bool
 	// Validate, when set, runs after writing; on error the previous content
 	// is restored (or the file removed) and the error returned.
 	Validate func(ctx context.Context, e *Env) error
@@ -41,7 +44,7 @@ func (f File) owner() (string, string) {
 func FileStep(name string, f File) Step {
 	o, _ := f.owner()
 	return forOwner(Step{
-		Name: name,
+		Name: name, File: &f,
 		Check: func(ctx context.Context, e *Env) (Status, error) {
 			return checkFile(e, f)
 		},
@@ -98,6 +101,9 @@ func writeFile(ctx context.Context, e *Env, f File) error {
 		if prev, err = x.ReadFile(f.Path); err != nil {
 			return err
 		}
+	}
+	if err := remember(e, f, st, prev); err != nil {
+		return err
 	}
 	if err := x.WriteFile(f.Path, f.Content, f.Mode, o, g); err != nil {
 		return err
@@ -159,7 +165,12 @@ func InstalledPackages(ctx context.Context, e *Env, pkgs []string) (map[string]b
 // Apt runs apt-get with keelbox's non-interactive options. The lock timeout
 // matters on fresh cloud servers, where apt-daily often holds the lock.
 func Apt(ctx context.Context, e *Env, args ...string) error {
-	_, err := e.X.Run(ctx, AptCmd(args...))
+	r, err := e.X.Run(ctx, AptCmd(args...))
+	// apt-get update may exit successfully with cached lists when a
+	// mirror could not be reached. Warn without changing that outcome.
+	if err == nil && len(args) > 0 && args[0] == "update" && connectionProblem(r) {
+		e.printf("  warning  apt could not reach a package source. %s\n", sourceFix(e.Cfg.Box))
+	}
 	return err
 }
 
@@ -394,7 +405,7 @@ func BlockStep(name string, b Block) Step {
 		return string(data), st, err
 	}
 	return forOwner(Step{
-		Name: name,
+		Name: name, Block: &b,
 		Check: func(ctx context.Context, e *Env) (Status, error) {
 			cur, st, err := read(e)
 			if err != nil {

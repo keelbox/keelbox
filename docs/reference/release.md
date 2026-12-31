@@ -175,9 +175,10 @@ A development build (`version` shows a git description or `dev`) never downloads
 |---|---|---|
 | `release` | | Recorded in the logbook at every apply, and compared by the downgrade guard. |
 | `os.ubuntu`, `os.arch` | | The supported platforms: Ubuntu 24.04 and 26.04, amd64 and arm64. apply refuses any other. |
-| `docker.series`, `docker.gpg_fingerprint` | series | Installs the newest Docker Engine in the major series, Engine and CLI at the same version, and pins apt to the series. The apt key must match the fingerprint. |
+| `docker.series`, `docker.gpg_fingerprint` | series | Apt pins Docker Engine and CLI to the series. Both get the same version. The sole primary key must match. |
 | `tailscale.gpg_fingerprint`, `github_cli.gpg_fingerprint`, `github_cli.previous_gpg_fingerprint` | key | Tailscale requires its sole primary. [GitHub CLI](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) requires its current primary and allows only the listed previous one alongside it. |
 | `mise.version`, `mise.sha256` | exact | Installs that mise, checked against the SHA-256 for the box's architecture. |
+| `antigravity.version`, `antigravity.sha512`, `opencode.version`, `opencode.sha256` | first install | Checks the Linux archives. |
 | `node`, `pnpm` | exact | Installed through mise for the agent. |
 | `caddy.version`, `caddy.sha512` | exact | Installs that Caddy for previews from the release tarball, checked against the SHA-512. |
 | `restic.version`, `restic.sha256` | exact | Installs that restic for backups, checked against the SHA-256. |
@@ -186,9 +187,9 @@ A development build (`version` shows a git description or `dev`) never downloads
 
 Only the [release check](../maintaining.md#release) reads `# pin-waiver:` comments. Each gives the `pin`, current or proposed `version` and `reason`. The `expires` date is inclusive in UTC and at most 30 days ahead. The optional `advisories` list holds the waived IDs or `[node]`.
 
-Apply upgrades or downgrades to each exact pin. Claude Code and Codex install the current release in the agent's home and [update themselves](../guides/upgrades.md#the-agent-clis).
+Apply upgrades or downgrades to each exact pin. Claude Code and Codex use vendor installers. Each CLI [handles updates](../guides/upgrades.md#the-agent-clis).
 
-Vendors publish the key fingerprints and [signed checksums](../security-model.md#tampered-downloads) for these downloads.
+See [how downloads are checked](../security-model.md#tampered-downloads).
 
 ## Updates between applies
 

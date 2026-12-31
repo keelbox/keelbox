@@ -270,6 +270,7 @@ func TestBox(t *testing.T) {
 	keysChecks(t, host, cfg)
 	permissionsChecks(t, host, cfg)
 	manualPermissionsChecks(t, host, box, cfg)
+	bringChecks(t, host, cfg)
 	sessionChecks(t, host, box, cfg)
 	remoteControlChecks(t, host, box, cfg)
 	previewChecks(t, host, box, cfg)
@@ -301,6 +302,9 @@ func TestBox(t *testing.T) {
 	// address: public SSH closes only after proof over a (stand-in) tailnet.
 	if _, ok := tg.(*lxdTarget); ok {
 		publicSSHChecks(t, host, box, cfg)
+		if os.Getenv("KEELBOX_E2E_KEEP") != "1" {
+			uninstallChecks(t, host, box, cfg)
+		}
 	}
 }
 
@@ -419,7 +423,7 @@ chmod +x ~/kb-e2e-fake/claude && echo 'alias claude=~/kb-e2e-fake/claude # kb-e2
 			}
 			time.Sleep(5 * time.Second)
 		}
-		must(t, host, "admin", "sudo journalctl -b -1 --no-pager -o cat -u keelbox-conversations.service", "1 conversation(s) noted", "tmux sessions saved")
+		must(t, host, "admin", "sudo journalctl -b -1 --no-pager -o cat -u keelbox-conversations.service", "1 conversation noted", "tmux sessions saved")
 		must(t, host, "agent", "tmux kill-session -t kb-resume; sed -i '/# kb-e2e$/d' ~/.bashrc; rm -rf ~/kb-e2e-fake ~/kb-e2e-claude-args; echo cleaned", "cleaned")
 		logf(t, "PASS a reboot keelbox did not start: the conversation in tmux opened again, with a window whose program outlived SIGTERM")
 	}

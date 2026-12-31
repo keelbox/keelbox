@@ -9,7 +9,7 @@ Start with an issue for anything bigger than a fix, so we can agree on the shape
 Tools are pinned in `mise.toml`; nothing is installed globally.
 
 ```sh
-mise install         # Go, golangci-lint, goreleaser, cosign, syft, shellcheck, actionlint
+mise install         # Go, Node.js, golangci-lint, goreleaser, cosign, syft, shellcheck, actionlint
 make check           # gofmt, vet (all platforms), golangci-lint, shellcheck, actionlint, go test -race
 make build           # dist/keelbox-linux-{amd64,arm64}
 make test-install    # snapshot release, then the installer smoke test on 127.0.0.1

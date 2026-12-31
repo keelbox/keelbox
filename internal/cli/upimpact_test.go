@@ -35,7 +35,7 @@ func TestUpInUseNeedsAdoptWithoutATerminal(t *testing.T) {
 	key := laptopKey(t, home)
 	r := &fakeRunner{report: inUseReport(), probe: listeningProbe}
 	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--lan-ports", "none", "--ssh-key", key, "--yes")
-	if code != 2 || !strings.Contains(out, "what the first apply would cut off or replace there (sam, docker)") || !strings.Contains(out, "keelbox up lab --provider ssh --adopt --yes") {
+	if code != 2 || !strings.Contains(out, "what the first apply would cut off or replace there (sam, docker)") || !strings.Contains(out, "keelbox up lab --provider ssh --host 10.0.0.5 --ssh-user ubuntu --adopt --agents none --lan-ports none --outbound open --ssh-key "+key+" --tailscale=false --yes") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	if len(r.calls) != 0 {
@@ -329,13 +329,18 @@ func TestUpResumesAccountReview(t *testing.T) {
 }
 
 func TestUpPackageReplacementNeedsAdopt(t *testing.T) {
-	home := isolate(t)
+	key := laptopKey(t, isolate(t))
 	report := inUseReport()
 	report.Items = []engine.ImpactItem{{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, NeedsAdopt: true, Detail: "docker.io would be removed"}}
 	r := &fakeRunner{report: report}
-	code, out := upWith(t, r, script("y"), "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", laptopKey(t, home), "--yes")
+	code, out := upWith(t, r, script("y"), "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", key, "--yes")
 	if code != 2 || !strings.Contains(out, "keelbox up lab --provider ssh --adopt") || strings.Contains(out, "no terminal") || len(r.calls) > 0 {
 		t.Fatalf("exit %d: %v\n%s", code, r.calls, out)
+	}
+	r = &fakeRunner{report: report}
+	code, out = upWithChoices(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5:2222", "--ssh-user", "ubuntu", "--agents", "none", "--tailscale=false", "--ssh-key", key, "--outbound", "internet-only", "--yes")
+	if code != 2 || !strings.Contains(out, "keelbox up lab --provider ssh --host 10.0.0.5:2222 --ssh-user ubuntu --adopt --agents none --outbound internet-only") || len(r.calls) > 0 {
+		t.Fatalf("unattended replacement: exit %d: %v\n%s", code, r.calls, out)
 	}
 }
 

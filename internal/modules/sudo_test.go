@@ -130,7 +130,7 @@ func TestDoctorSudoAnswers(t *testing.T) {
 				t.Fatal("sudo was not called")
 			}
 			c := s.Calls[0]
-			if c.String() != "/usr/bin/sudo -n -l -U builder" || c.User != "" || c.Timeout != 15*time.Second || !slices.Contains(c.Env, "LC_ALL=C") {
+			if c.String() != "/usr/bin/sudo -n -l -U builder" || c.User != "" || c.Timeout != 15*time.Second || !slices.Contains(c.Env, "LC_ALL=C.UTF-8") {
 				t.Fatalf("sudo command: %+v", c)
 			}
 			if f.Level != tc.level || f.Flaky || !strings.Contains(f.Detail, tc.want) || strings.Contains(f.Detail, "private-argument") || strings.Contains(f.Detail, "env_reset") {

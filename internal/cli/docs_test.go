@@ -157,3 +157,15 @@ func TestEveryCommandHasHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanJSONReference(t *testing.T) {
+	data, err := os.ReadFile(cliDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, plan, _ := strings.Cut(string(data), "<!-- keelbox plan --help: end -->")
+	plan, _, _ = strings.Cut(plan, "### apply")
+	if !strings.Contains(plan, "`plan --json`") || !strings.Contains(plan, "without `--impact`") || !strings.Contains(plan, "text") || !strings.Contains(plan, "JSON") {
+		t.Error("document the change from text to JSON for plan --json without --impact")
+	}
+}

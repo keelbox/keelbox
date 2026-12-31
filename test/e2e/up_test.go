@@ -133,6 +133,8 @@ func TestUp(t *testing.T) {
 		ensureKey(t)
 		build(t)
 		defer sweepUpVMs(t)
+		t.Run("basics-internet-only", func(t *testing.T) { upChoices(t, "basics", "internet-only") })
+		t.Run("everything-open", func(t *testing.T) { upChoices(t, "everything", "open") })
 		t.Run("existing-server", upExistingServer)
 		t.Run("existing-server-new-key", upNewKey)
 		t.Run("existing-server-password-sudo", upPasswordSudo)
@@ -212,7 +214,7 @@ func upExistingServer(t *testing.T) {
 		time.Sleep(5 * time.Second)
 	}
 	fpr := strings.Fields(lxc(t, "exec", box, "--", "ssh-keygen", "-l", "-E", "sha256", "-f", "/etc/ssh/ssh_host_ed25519_key.pub"))[1]
-	out, code := h.kb(t, "up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath, "--yes")
+	out, code := h.kb(t, "up", box, "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath, "--yes")
 	stopsAtSignIn(t, h, box, out, code, ip, "ubuntu")
 	cfg, err := os.ReadFile(filepath.Join(h.dir, ".config/keelbox/boxes", box+".yaml"))
 	if err != nil || !strings.Contains(string(cfg), "host_key: \""+fpr+"\"") || !strings.Contains(string(cfg), "# keelbox box config") {
@@ -227,7 +229,7 @@ var snippetRe = regexp.MustCompile(`(?s)#cloud-config\n.*?\n\n`)
 func upCloudInit(t *testing.T) {
 	h := newUpHome(t)
 	box := upBoxName()
-	out, code := h.kb(t, "up", box, "--provider", "cloud-init", "--ssh-key", keyPath, "--yes")
+	out, code := h.kb(t, "up", box, "--outbound", "open", "--provider", "cloud-init", "--ssh-key", keyPath, "--yes")
 	if code != 3 || !strings.Contains(out, "keelbox up "+box+" --host") {
 		t.Fatalf("up did not stop for the server (exit %d):\n%s", code, out)
 	}
@@ -353,7 +355,7 @@ func upHetzner(t *testing.T) {
 	// server applies the runtime module: up exits 4 and names itself to
 	// continue, the server finishes, and the next up reports the run once
 	// and carries on to the sign-ins.
-	first := h.start(t, "up", box, "--provider", "hetzner", "--size", st.Name, "--location", loc, "--ssh-key", keyPath, "--yes")
+	first := h.start(t, "up", box, "--outbound", "open", "--provider", "hetzner", "--size", st.Name, "--location", loc, "--ssh-key", keyPath, "--yes")
 	first.waitOut(t, "\nruntime\n", 20*time.Minute)
 	_ = first.cmd.Process.Signal(syscall.SIGTERM)
 	out, code := first.wait(t, 2*time.Minute)
@@ -441,7 +443,7 @@ func upThisMachine(t *testing.T) {
 	// --auto-reboot answers the restart question, which up asks on a terminal
 	// even with --yes (TestUpReboots covers the question).
 	sshInput(t, ip, "ubuntu", ptyDriver, "cat > /home/ubuntu/rel/kb_pty_driver.py")
-	up := "~/.local/bin/keelbox up " + box + " --provider local --lan-ports 8095 --agents none --gh --tailscale=false --git-name kb-e2e --git-email kb-e2e@example.com --agent-permissions auto --auto-reboot nightly --yes"
+	up := "~/.local/bin/keelbox up " + box + " --provider local --setup everything --outbound open --lan-ports 8095 --agents none --gh --tailscale=false --git-name kb-e2e --git-email kb-e2e@example.com --agent-permissions auto --auto-reboot nightly --yes"
 	out, err := sshLong(t, ip, "ubuntu", "TERM=xterm-256color LANG=C.UTF-8 python3 /home/ubuntu/rel/kb_pty_driver.py runtime "+up, 30*time.Minute)
 	fmt.Fprintf(&transcript, "--- keelbox up on a terminal, Ctrl-C during runtime ---\n%s\n", out)
 	// What shows, as one line: styles, card borders and wrapping removed.
@@ -496,8 +498,8 @@ func upThisMachine(t *testing.T) {
 	if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(again, "continuing "+box) || strings.Contains(again, "keelbox apply:") {
 		t.Errorf("third up did not resume at sign-in (%v):\n%s", err, again)
 	}
-	must(t, ip, "ubuntu", "sudo ~/.local/bin/keelbox plan", "No changes.")
-	logf(t, "PASS up resumes at sign-in; plan on the box: no changes")
+	must(t, ip, "ubuntu", "sudo ~/.local/bin/keelbox plan", "Plan: 1 to change", "sshd-hardening")
+	logf(t, "PASS up resumes at sign-in; only SSH hardening awaits an admin connection")
 	// As the user who ran up, without sudo: keelbox runs it with sudo.
 	must(t, ip, "ubuntu", "~/.local/bin/keelbox status 2>&1", "box        "+box+" (Ubuntu")
 	if out, _ := sshRun(t, ip, "ubuntu", nil, "~/.local/bin/keelbox doctor 2>&1"); strings.Contains(out, "permission denied") || !strings.Contains(out, "keelbox up has not finished "+box) {

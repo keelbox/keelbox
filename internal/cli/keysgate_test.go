@@ -303,7 +303,7 @@ func TestRollbackConfig(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	x := setup()
-	path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr)
+	path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr)
 	if !ok || path != RollbackConfig {
 		t.Fatalf("path %q ok %v\n%s", path, ok, stderr.String())
 	}
@@ -338,7 +338,7 @@ func TestRollbackConfig(t *testing.T) {
 
 	// --remove-keys: the config applied before, as it is.
 	x = setup()
-	if path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, true, &stderr); !ok || path != modules.ConfigPath {
+	if path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, true, &stderr); !ok || path != modules.ConfigPath {
 		t.Errorf("--remove-keys: path %q ok %v", path, ok)
 	}
 	if last, _, _ := lastKeys(x); len(last.Agent) != 1 {
@@ -351,7 +351,7 @@ func TestRollbackConfig(t *testing.T) {
 	lastApplied(t, x, laptopA, laptopB)
 	recorded(t, x, laptopA)
 	stderr.Reset()
-	if path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != RollbackConfig || !strings.Contains(stderr.String(), "leaves off users.admin:") {
+	if path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != RollbackConfig || !strings.Contains(stderr.String(), "leaves off users.admin:") {
 		t.Errorf("path %q ok %v\n%s", path, ok, stderr.String())
 	}
 	if data, _ := x.ReadFile(RollbackConfig); strings.Contains(string(data), "laptop-b") {
@@ -364,7 +364,7 @@ func TestRollbackConfig(t *testing.T) {
 	x.AddFile(modules.ConfigPath, "users: 5\n", 0o600)
 	recorded(t, x, laptopA, laptopB)
 	stderr.Reset()
-	if _, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr); ok || !strings.HasSuffix(stderr.String(), "keelbox rollback acme --remove-keys\n") {
+	if _, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr); ok || !strings.HasSuffix(stderr.String(), "keelbox rollback acme --remove-keys\n") {
 		t.Errorf("rollback went ahead on an unreadable copy:\n%s", stderr.String())
 	}
 	if _, err := x.ReadFile(KeysRecord); err != nil {
@@ -381,7 +381,7 @@ func TestRollbackConfig(t *testing.T) {
 	x = system.NewFake()
 	lastApplied(t, x, laptopA)
 	stderr.Reset()
-	if path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != modules.ConfigPath || stderr.Len() != 0 {
+	if path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != modules.ConfigPath || stderr.Len() != 0 {
 		t.Errorf("no record: path %q ok %v\n%s", path, ok, stderr.String())
 	}
 
@@ -390,7 +390,7 @@ func TestRollbackConfig(t *testing.T) {
 		x = setup()
 		x.AddFile(KeysRecord, bad, 0o600)
 		stderr.Reset()
-		if _, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr); ok || !strings.HasSuffix(stderr.String(), "keelbox rollback acme --remove-keys\n") {
+		if _, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr); ok || !strings.HasSuffix(stderr.String(), "keelbox rollback acme --remove-keys\n") {
 			t.Errorf("record %q: rollback went ahead:\n%s", bad, stderr.String())
 		}
 	}
@@ -415,7 +415,7 @@ func TestKeysGateReadsANewerCopy(t *testing.T) {
 	}
 	// A second rollback leaves B off quietly.
 	stderr.Reset()
-	if path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != modules.ConfigPath || stderr.Len() != 0 {
+	if path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, false, &stderr); !ok || path != modules.ConfigPath || stderr.Len() != 0 {
 		t.Errorf("second rollback: path %q ok %v\n%s", path, ok, stderr.String())
 	}
 	// The message names the file that cannot be read.

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/services"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -46,28 +47,25 @@ type UFW struct {
 	Active    bool   `json:"active"`
 	DefaultIn string `json:"default_in,omitempty"` // deny, reject or allow
 	Rules     int    `json:"rules"`                // rules UFW enforces now
-	// Admits is the ports the user's own rules allow in ("8081/tcp",
+	// Admits lists ports allowed without endpoint restrictions ("8081/tcp",
 	// "8000:8010/tcp" for a range), from
 	// ufw show added, which lists them whether UFW is on or not. Application
 	// profiles are expanded with ufw app info.
 	Admits []string `json:"admits,omitempty"`
 	// Added keeps the original comments and sources for the on-box
 	// comparison with keelbox's managed rules.
-	Added string `json:"-"`
+	Added   string    `json:"-"`
+	Inbound []Inbound `json:"-"` // expanded in order for Review
 }
 
-// Admit reports whether one of the user's rules allows port/proto in.
+// Admit reports general access to the port, ignoring single-client refusals.
 func (u UFW) Admit(port int, proto string) bool {
 	for _, k := range u.Admits {
 		ports, pr, _ := strings.Cut(k, "/")
 		if pr != proto {
 			continue
 		}
-		first, last, isRange := strings.Cut(ports, ":")
-		if !isRange {
-			last = first
-		}
-		if lo, hi := atoi(first), atoi(last); port >= lo && port <= hi {
+		if lo, hi := portRange(ports); port >= lo && port <= hi {
 			return true
 		}
 	}
@@ -187,7 +185,7 @@ func CountKeys(data string) int {
 // Running is a program keelbox cares about, running as a user now.
 type Running struct {
 	User    string `json:"user"`
-	Program string `json:"program"` // tmux, claude or codex
+	Program string `json:"program"` // tmux or an agent command
 	Count   int    `json:"count"`
 }
 
@@ -220,7 +218,8 @@ func Collect(ctx context.Context, x system.Executor, connection ...string) *Inve
 	}
 	inv.UFW = ParseUFW(out("ufw", "status", "verbose"))
 	inv.UFW.Added = out("ufw", "show", "added")
-	inv.UFW.Admits = admitted(InboundRules(ctx, x, inv.UFW.Added))
+	inv.UFW.Inbound = InboundRules(ctx, x, inv.UFW.Added)
+	inv.UFW.Admits = admitted(inv.UFW.Inbound)
 	for _, cmd := range []string{"iptables", "ip6tables"} {
 		rules, err := system.Output(ctx, x, system.C(cmd, "-w", "10", "-t", "nat", "-S"))
 		if err != nil {
@@ -441,10 +440,10 @@ func ParseRunning(s string) []Running {
 			continue
 		}
 		prog := ""
-		switch comm := strings.Join(f[1:], " "); comm {
-		case "tmux: server":
+		switch comm := strings.Join(f[1:], " "); {
+		case comm == "tmux: server":
 			prog = "tmux"
-		case "claude", "codex":
+		case agentcli.IsBin(comm):
 			prog = comm
 		}
 		if prog != "" {

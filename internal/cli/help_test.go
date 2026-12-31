@@ -76,7 +76,7 @@ func TestHelpRowsHang(t *testing.T) {
 		t.Errorf("a summary does not hang under itself at 60 columns:\n%s", over)
 	}
 	// The long example is never wrapped, and its note goes under it.
-	long := "keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key " + hostKeyPlaceholder + " --yes"
+	long := "keelbox up nas --provider ssh --host 192.168.1.20 --ssh-user ubuntu --host-key " + hostKeyPlaceholder + " --outbound internet-only --yes"
 	if !strings.Contains(commandHelpIn(ui.Style{Width: 61}, up), "  "+long+"\n") {
 		t.Error("the long example was wrapped at 60 columns")
 	}

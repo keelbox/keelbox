@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// WithSSHRetry remembers which SSH ports have answered during one up.
+// WithSSHRetry remembers which SSH ports have answered during this command.
 // A different login on the same port counts towards the same UFW limit.
 func WithSSHRetry(ctx context.Context, quiet time.Duration, notices io.Writer) context.Context {
 	return context.WithValue(ctx, retryKey{}, &sshRetry{quiet: quiet, notices: notices, stop: ctx.Done()})
@@ -41,18 +41,22 @@ func (s *SSH) Connected(ctx context.Context) {
 // ErrSSHRefused is a refusal reported by the local SSH client before login.
 var ErrSSHRefused = errors.New("connection refused")
 
+// sshCommand is system.ParsedCommand for output keelbox reads, or
+// exec.CommandContext for output the caller sees in their own locale.
+type sshCommand func(ctx context.Context, name string, args ...string) *exec.Cmd
+
 // Only ssh's own connect error can justify another try. A remote command
 // can print the same line on stderr and exit 255, so keep the client's
 // diagnostics separate with -E. Terminal streams go straight to ssh.
-func (s *SSH) runSSH(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) error {
+func (s *SSH) runSSH(ctx context.Context, command sshCommand, args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	run := func(args []string) error {
-		cmd := exec.CommandContext(ctx, "ssh", args...)
+		cmd := command(ctx, "ssh", args...)
 		if stdin != nil {
 			cmd.Stdin = stdin
 		}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		if s.Shielded {
-			cmd.SysProcAttr = followAttr()
+			cmd.SysProcAttr = ownGroup()
 		}
 		return cmd.Run()
 	}
@@ -81,7 +85,8 @@ func (s *SSH) runSSH(ctx context.Context, args []string, stdin *os.File, stdout,
 			}
 			return err
 		}
-		if _, seen := r.seen.Load(a); !seen || attempt > 0 || ctx.Err() != nil {
+		// Further probes of a port still refusing us get no second wait.
+		if _, seen := r.seen.LoadAndDelete(a); !seen || attempt > 0 || ctx.Err() != nil {
 			if stdin != nil {
 				_, _ = stderr.Write(b)
 			}

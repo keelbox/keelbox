@@ -215,8 +215,29 @@ func Snapshot(x system.Executor) *snapshot.Doctor {
 	return d
 }
 
+// CheckName labels a check in text. Snapshots and alerts keep its original ID.
+func CheckName(id string) string {
+	switch id {
+	case "watch/boot-marker":
+		return "shutdown tracking"
+	case "watch/event-queue":
+		return "pending alerts"
+	}
+	return id
+}
+
+// OlderReport explains why saved findings may no longer apply.
+func OlderReport(box string) string {
+	return "the scheduled report is older than the last apply. Check now with keelbox doctor " + box
+}
+
+// Counts is the short result of a scheduled check.
+func Counts(failures, warnings int) string {
+	return plain.Count(failures, "failure") + ", " + plain.Count(warnings, "warning")
+}
+
 // Summary is keelbox status's doctor row.
-func Summary(x system.Executor, schedule string, now time.Time) string {
+func Summary(x system.Executor, schedule, box string, lastApply, now time.Time) string {
 	l, found := ReadLast(x)
 	switch {
 	case schedule == "" && !found:
@@ -224,11 +245,14 @@ func Summary(x system.Executor, schedule string, now time.Time) string {
 	case !found:
 		return "no scheduled run yet (" + schedule + ")"
 	}
-	s := fmt.Sprintf("%s (%s ago): %d failures, %d warnings", l.Time.Local().Format("2006-01-02 15:04"), now.Sub(l.Time).Round(time.Minute), l.Failures, l.Warnings)
+	if l.Time.Before(lastApply) {
+		return OlderReport(box)
+	}
+	s := fmt.Sprintf("%s (%s ago): %s", l.Time.Local().Format("2006-01-02 15:04"), now.Sub(l.Time).Round(time.Minute), Counts(l.Failures, l.Warnings))
 	var failing []string
 	for _, f := range l.Findings {
 		if f.Level == engine.LevelFail.String() {
-			failing = append(failing, f.Check)
+			failing = append(failing, CheckName(f.Check))
 		}
 	}
 	if len(failing) > 0 {

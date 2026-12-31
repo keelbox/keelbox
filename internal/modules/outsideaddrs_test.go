@@ -127,7 +127,7 @@ func TestAgentNetRulesRefuseOutsideAddresses(t *testing.T) {
 		"\t\tip daddr 203.0.113.7 tcp dport 22 meta skuid != 0 counter reject with tcp reset comment \"",
 		"\t\tip6 daddr 2001:db8::7 tcp dport 22 meta skuid != 0 counter reject with tcp reset comment \"",
 		"\t\tip daddr 198.51.100.4 tcp dport 2222 meta skuid != 0 counter reject with tcp reset comment \"",
-		"ip daddr 169.254.0.0/16 jump linklocal",
+		"ip daddr 169.254.0.0/16 counter jump linklocal",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("rules missing %q:\n%s", want, rules)

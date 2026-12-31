@@ -702,6 +702,12 @@ func (w *wizard) moveCloud(ctx context.Context, name string, cfg *config.Config)
 			d.Answers[k] = v
 		}
 	}
+	// A move reuses the saved policy, including open on older boxes
+	// that predate either question.
+	d.Answers["outbound"] = cfg.Host.Firewall.Outbound
+	if d.Answers["setup"] == "" {
+		d.Answers["setup"] = "everything"
+	}
 	w.useDraft(d) // the command line's flags win
 	to := w.o.provider
 	// What carries the move on is this command with the flags it was

@@ -19,7 +19,7 @@ func TestPlainOutputWrapsOnATerminal(t *testing.T) {
 		w.hint(hint)
 		w.logf("your SSH key is already in the Hetzner project as %s, which the project keeps for the next server keelbox creates there", "keelbox-laptop")
 		w.ok("203.0.113.7 answers as root, with sudo; Ubuntu 24.04, 4 GB of memory, 2 CPUs and 38 GB free on its disk, which is enough")
-		say(&b, st, "", "public SSH stays open: the box is not on the tailnet yet. keelbox up closes it after the Tailscale sign-in.")
+		say(&b, st, "", "public SSH stays open. The box is not on the tailnet yet. Sign in to Tailscale on both computers to let keelbox up close public SSH.")
 		notef(&b, "no answer over the tailnet at %s (%v); trying the public address %s", "devbox.example.ts.net", "dial tcp: i/o timeout", "203.0.113.7")
 		return b.String()
 	}

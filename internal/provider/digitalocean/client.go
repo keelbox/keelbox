@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // InstallURL is where doctl's install instructions are.
@@ -53,7 +54,7 @@ func (e Exec) Run(ctx context.Context, args []string) ([]byte, []byte, int, erro
 		}
 		path = p
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := system.ParsedCommand(ctx, path, args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()

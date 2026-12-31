@@ -59,7 +59,7 @@ func CheckApplyAccess(ctx context.Context, e *engine.Env) error {
 	if err != nil {
 		return err
 	}
-	return plan.consent(e)
+	return plan.consent(ctx, e)
 }
 
 func checkAccess(ctx context.Context, e *engine.Env) (ufwPlan, error) {
@@ -98,6 +98,7 @@ func checkAccess(ctx context.Context, e *engine.Env) (ufwPlan, error) {
 		}
 		plan, err := firewallPlan(ctx, e, ports)
 		if err != nil {
+			plan.reported = true
 			return plan, err
 		}
 		return plan, loginErr
@@ -146,7 +147,10 @@ func accessCheckStep() engine.Step {
 		Name: "access-check",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			p, err := checkAccess(ctx, e)
-			return engine.Status{OK: p.consent(e) == nil, Detail: p.cut}, err
+			// Doctor names the firewall fault once. A login fault has no
+			// other report.
+			reported := p.reported || err == nil && p.cut != ""
+			return engine.Status{OK: p.cut == "" || e.Adopt || e.AcceptImpact, Detail: p.cut, ReportedByVerify: reported}, err
 		},
 		Apply: CheckApplyAccess,
 	}

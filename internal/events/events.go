@@ -17,6 +17,8 @@ import (
 	"sort"
 	"time"
 	"unicode"
+
+	"github.com/keelbox/keelbox/internal/agentcli"
 )
 
 // Level grades an event: how loudly a channel delivers it.
@@ -107,7 +109,6 @@ type Kind struct {
 }
 
 var (
-	cliRe     = regexp.MustCompile(`^(claude-code|codex)$`)
 	sessionRe = regexp.MustCompile(`^[0-9a-f]{8}$`)
 	projectRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
 	reasonRe  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
@@ -140,7 +141,7 @@ func plainText(max int) func(string) bool {
 
 // agentFields are the only fields an agent event can carry.
 var agentFields = map[string]func(string) bool{
-	"cli":     matches(cliRe),
+	"cli":     func(id string) bool { a, ok := agentcli.Lookup(id); return ok && a.ID == id },
 	"session": matches(sessionRe),
 	"project": matches(projectRe),
 	"reason":  matches(reasonRe),

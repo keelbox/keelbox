@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/modules"
+	"github.com/keelbox/keelbox/internal/system"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -412,12 +414,7 @@ const RollbackConfig = "/var/lib/keelbox/stage/rollback.yaml"
 // too leaves the record standing, and one that gets through, writing its
 // own copy, is read from that copy. A record or copy keelbox cannot read
 // stops rollback unless --remove-keys.
-func rollbackConfig(x interface {
-	ReadFile(string) ([]byte, error)
-	WriteFile(string, []byte, fs.FileMode, string, string) error
-	MkdirAll(string, fs.FileMode, string, string) error
-	Remove(string) error
-}, cfg *config.Config, removeKeys bool, stderr io.Writer) (string, bool) {
+func rollbackConfig(ctx context.Context, x system.Executor, cfg *config.Config, removeKeys bool, stderr io.Writer) (string, bool) {
 	box := cfg.Box
 	// Check the incoming config too, under the same lock as the copy.
 	incoming, err := configKeys(cfg)
@@ -446,9 +443,13 @@ func rollbackConfig(x interface {
 		failf(stderr, "%s is unreadable, so keelbox cannot tell which SSH keys applies put on %s. Nothing has changed. See what it holds: sudo cat %s. To roll back to the config applied before as it is: keelbox rollback %s --remove-keys\n", modules.ConfigPath, box, modules.ConfigPath, box)
 		return "", false
 	}
+	if err := checkRollbackNetwork(ctx, x, data, cfg); err != nil {
+		fail(stderr, err)
+		return "", false
+	}
 	if !ok { // --remove-keys, so the config as it is
 		if marks, err := removedKeys(x); err != nil || len(marks) != 0 {
-			failf(stderr, "cannot check %s for removed SSH keys. Repair the copy with keelbox apply %s", modules.ConfigPath, box)
+			failf(stderr, "cannot check %s for removed SSH keys. %s", modules.ConfigPath, modules.RepairAppliedConfig(box))
 			return "", false
 		}
 		if rmErr := x.Remove(KeysRecord); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
@@ -497,19 +498,7 @@ func setKeys(data []byte, k keysOnBox) ([]byte, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("not a YAML mapping")
 	}
-	mapping := func(m *yaml.Node, key string) (*yaml.Node, error) {
-		_, v := yamlPair(m, key)
-		if v == nil {
-			v = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
-		} else if v.Tag == "!!null" { // "admin:" with nothing after it
-			v.Kind, v.Tag, v.Value = yaml.MappingNode, "!!map", ""
-		} else if v.Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("%s is not a mapping", key)
-		}
-		return v, nil
-	}
-	users, err := mapping(doc.Content[0], "users")
+	users, err := yamlMapping(doc.Content[0], "users")
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +506,7 @@ func setKeys(data []byte, k keysOnBox) ([]byte, error) {
 		name string
 		keys []string
 	}{{"admin", k.Admin}, {"agent", k.Agent}} {
-		acct, err := mapping(users, a.name)
+		acct, err := yamlMapping(users, a.name)
 		if err != nil {
 			return nil, err
 		}
@@ -548,4 +537,17 @@ func setKeys(data []byte, k keysOnBox) ([]byte, error) {
 		}
 	}
 	return yaml.Marshal(&doc)
+}
+
+func yamlMapping(m *yaml.Node, key string) (*yaml.Node, error) {
+	_, v := yamlPair(m, key)
+	if v == nil {
+		v = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
+	} else if v.Tag == "!!null" { // "admin:" with nothing after it
+		v.Kind, v.Tag, v.Value = yaml.MappingNode, "!!map", ""
+	} else if v.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s is not a mapping", key)
+	}
+	return v, nil
 }

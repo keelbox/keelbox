@@ -137,6 +137,15 @@ func checkEnv(c Cmd) error {
 	return nil
 }
 
+// ParsedCommand builds a non-interactive command on the caller's computer.
+// Keep the caller's tools and sign-ins, but use the same language and UTF-8
+// text as box probes. Interactive sessions inherit the caller's locale.
+func ParsedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C.UTF-8", "LANGUAGE=")
+	return cmd
+}
+
 // rootEnv is root's environment for a command: keelbox's own, with
 // SystemPath for PATH and a fixed locale for machine-readable output.
 func rootEnv(extra []string) []string {
@@ -359,6 +368,21 @@ func (r *Real) replace(path string, mode fs.FileMode, owner, group string, fill 
 	})
 }
 
+func (r *Real) WithFileLock(path string, fn func() error) error {
+	if err := r.guard(path); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	return fn()
+}
+
 func (r *Real) AppendFile(path string, data []byte, mode fs.FileMode, owner, group string) error {
 	if err := r.guard(path); err != nil {
 		return err
@@ -433,12 +457,18 @@ func (r *Real) MkdirAll(path string, mode fs.FileMode, owner, group string) erro
 	return os.Lchown(path, uid, gid)
 }
 
-// Symlink replaces path with a symlink. The parent must exist.
+// Symlink may replace a link in a directory only root can change.
+// For every other path let symlink itself require a free name.
 func (r *Real) Symlink(target, path string) error {
-	if err := r.guard(path); err != nil {
+	st, err := r.Stat(path)
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(path)
+	if st.IsSymlink {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
 	return os.Symlink(target, path)
 }
 

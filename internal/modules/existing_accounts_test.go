@@ -159,6 +159,49 @@ func TestLegacyAccountNamesAndBootstrap(t *testing.T) {
 	}
 }
 
+func TestLegacyAccountsWithDisabledRemoteControl(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	for _, role := range []string{"admin", "agent"} {
+		delete(s.Files, accountPath(role))
+	}
+	// 0.7.0 did not check the directory when Remote Control was off.
+	old := *e.Cfg
+	old.Sessions.RemoteControl = config.RemoteControl{Enabled: new(false), Directory: "../work"}
+	save := func() {
+		t.Helper()
+		data, err := old.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.AddFile(ConfigPath, appliedHeader+string(data), 0600)
+	}
+	save()
+	if _, err := config.Parse(s.Files[ConfigPath].Data, ConfigPath); err == nil || !strings.Contains(err.Error(), "sessions.remote_control.directory") {
+		t.Fatalf("expected the new directory check, got %v", err)
+	}
+	if err := CheckOutbound(t.Context(), e); err != nil {
+		t.Error(err)
+	}
+	if err := CheckAccounts(t.Context(), e); err != nil {
+		t.Error(err)
+	}
+	old.Host.Firewall.Outbound = config.InternetOnly
+	save()
+	if err := CheckOutbound(t.Context(), e); err == nil || !strings.Contains(err.Error(), "keelbox network testbox --open") {
+		t.Errorf("lost the applied limit: %v", err)
+	}
+	s.Files[ConfigPath].Owner = "agent"
+	if err := CheckAccounts(t.Context(), e); err == nil {
+		t.Error("accepted a user-written config")
+	}
+	save()
+	s.Files[ConfigPath].Data = append(s.Files[ConfigPath].Data, "broken: [\n"...)
+	if err := CheckAccounts(t.Context(), e); err == nil {
+		t.Error("accepted malformed YAML")
+	}
+}
+
 func TestGrantOnFirstApplyStopsBeforeAgentLogin(t *testing.T) {
 	s := newSim(t)
 	s.AddFile("/etc/sudoers.d/ci", "agent ALL=(root) NOPASSWD: ALL\n", 0440)

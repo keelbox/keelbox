@@ -4,8 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/keelbox/keelbox/internal/events"
@@ -40,20 +42,25 @@ func cmdEvent(args []string, stdin io.Reader, stderr io.Writer) int {
 	from := fs.String("from", "", "")
 	text := fs.Bool("text", false, "")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stderr, "keelbox event: usage: keelbox event --from claude-code|codex [--text] < hook.json")
+		fmt.Fprintln(stderr, "keelbox event: usage: keelbox event --from "+strings.Join(notify.HookCLIs, "|")+" [--text] < hook.json")
 		return 0
 	}
 	raw := readHook(stdin)
-	l, ok := notify.HookLine(*from, raw, time.Now(), *text)
+	home := eventHome()
+	l, ok := notify.HookLine(*from, raw, time.Now(), *text, home)
 	if !ok {
 		return 0
 	}
-	home := eventHome()
+	l.Link(os.Getppid(), os.ReadFile)
 	if home == "" {
 		fmt.Fprintln(stderr, "keelbox event: no home directory for this account")
 		return 0
 	}
-	if err := events.AppendAgent(filepath.Join(home, events.AgentFile), l); err != nil {
+	file := filepath.Join(home, events.AgentFile)
+	if l.Reason == notify.ToolsDone && !events.Waiting(file, l, time.Now()) {
+		return 0 // Nothing to correct, so a busy turn adds no lines.
+	}
+	if err := events.AppendAgent(file, l); err != nil {
 		fmt.Fprintln(stderr, "keelbox event:", err)
 	}
 	return 0

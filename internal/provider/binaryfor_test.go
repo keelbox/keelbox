@@ -229,7 +229,7 @@ func (r indexReply) RoundTrip(*http.Request) (*http.Response, error) { return r.
 func TestBinaryForDownloadErrors(t *testing.T) {
 	sibling := setupBinaryFor(t)
 	version.Version = "1.2.3"
-	want := "Check your connection and any proxy settings, then run the command again. Alternatively, download " +
+	want := "A company proxy may block downloads. Check HTTPS_PROXY on this computer, then run the command again. Alternatively, download " +
 		release.AssetName(otherArch()) + " from https://github.com/keelbox/keelbox/releases/tag/v1.2.3, " +
 		"check it (https://github.com/keelbox/keelbox/blob/v1.2.3/docs/reference/release.md#verifying-a-download-by-hand) and save it as " + sibling
 	for name, reply := range map[string]indexReply{

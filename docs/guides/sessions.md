@@ -7,13 +7,13 @@ keelbox sessions acme                   # list the sessions
 keelbox ssh acme                        # a shell as the agent, outside tmux
 ```
 
-In tmux you work as the agent, normally without sudo. Run `claude` or `codex`.
+In tmux you work as the agent, normally without sudo. Run `claude`, `codex`, `agy` or `opencode`.
 
 ## Leave
 
 Press `Ctrl-b`, release it, then press `d`. Sessions survive disconnects. After a drop, `keelbox attach` reconnects.
 
-`exit` or `Ctrl-d` ends the shell, and the session with it if that was its last window.
+`exit` or `Ctrl-d` closes the shell. Closing the last window ends the session.
 
 Run `keelbox attach acme` to return, even [from a second computer](#from-a-second-computer).
 
@@ -32,23 +32,19 @@ To have agents ring the bell: `"preferredNotifChannel": "terminal_bell"` in `~/.
 
 ## The welcome
 
-New sessions explain how to start an agent and reconnect. Restored sessions skip this welcome. Turn it off with `sessions.welcome: false` and `keelbox apply acme`.
+New sessions show how to start and reconnect. Disable this with `sessions.welcome: false` and `keelbox apply acme`.
 
 The agent can change the welcome and status line. Check the box with `keelbox doctor acme`.
 
-## From a phone
+## Phone alerts and the Claude app
 
-1. Put the phone on the box's tailnet, the private Tailscale network between your devices.
-2. Generate a key in the SSH app. Save the public line as `phone.pub` on your computer and run `keelbox keys add acme phone.pub --agent-only`.
-3. Connect to `agent@acme` and run `tmux new -A -s main`.
-
-To start Claude Code sessions without SSH, use [the Claude app](remote-control.md).
+[Add phone alerts](notifications.md) for completions and questions. [The Claude app](remote-control.md) starts separate sessions.
 
 ## After a reboot
 
 Only the default tmux server [saves sessions](../reference/config.md#sessions) every 15 minutes. It restores windows, panes and directories at startup, trying an older save if the latest is empty or unreadable. The watchdog checks for a stopped server every two minutes.
 
-After an [orderly reboot](../reference/config.md#auto_reboot), Claude Code and Codex can reopen conversations for 20 minutes after startup. After that or a crash, run `claude --continue` or `codex resume`.
+After an [orderly reboot](../reference/config.md#auto_reboot), keelbox tries to reopen local chats for 20 minutes. After that or a crash, run `claude --continue`, `codex resume`, `agy --continue` or `opencode --continue`. The last two select the latest chat. Panes in the same directory can open the same one.
 
 If a restore fails or exceeds 15 seconds, keelbox keeps a copy before saving again. The five newest copies stay beside Resurrect's `last`. Press `Ctrl-b Ctrl-r` to retry the newest or run `~/.config/tmux/keelbox-restore drop` as the agent to discard all copies. A retry leaves busy panes alone and restores other sessions. A copy kept for a busy pane stays until a retry succeeds or you discard it. If saves pause, run `keelbox doctor acme`.
 

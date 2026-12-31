@@ -156,8 +156,8 @@ func TestBoxSecurityNote(t *testing.T) {
 	for _, b := range []string{"acme", "bay"} {
 		register(t, config.Starter{Box: b, Provider: config.ProviderSSH, SSHHost: "192.0.2.10", Keys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}})
 	}
-	saveAppliedNote("acme", "v0.2.1", time.Now())
-	saveAppliedNote("bay", "v0.2.3", time.Now())
+	appliedNote{Keelbox: "v0.2.1", At: time.Now()}.save("acme")
+	appliedNote{Keelbox: "v0.2.3", At: time.Now()}.save("bay")
 	checkVersion = func() string { return "v0.2.3" }
 	runCheck("ls") // reads the index
 
@@ -177,14 +177,21 @@ func TestBoxSecurityNote(t *testing.T) {
 // The first check on a computer says what it sends and how to turn it off,
 // once.
 func TestUpdateCheckSaysWhatItSends(t *testing.T) {
-	_, now := fakeCheck(t, &release.Index{Version: "v0.2.0"}, nil)
+	reads, _ := fakeCheck(t, &release.Index{Version: "v0.2.0"}, nil)
 	saveUpdateState(updateState{})
 	if got := runCheck("ls"); !strings.Contains(got, "sending its version and platform and nothing else. KEELBOX_NO_UPDATE_CHECK=1 turns that off") {
 		t.Errorf("first check: %q", got)
 	}
-	*now = now.Add(48 * time.Hour)
-	if got := runCheck("ls"); got != "" {
-		t.Errorf("later check: %q", got)
+	if reads.Load() != 0 {
+		t.Fatal("read the index before giving the notice")
+	}
+	t.Setenv("KEELBOX_NO_UPDATE_CHECK", "1")
+	if got := runCheck("ls"); got != "" || reads.Load() != 0 {
+		t.Errorf("opted out after notice: %q, %d reads", got, reads.Load())
+	}
+	t.Setenv("KEELBOX_NO_UPDATE_CHECK", "")
+	if got := runCheck("ls"); got != "" || reads.Load() != 1 {
+		t.Errorf("later check: %q, %d reads", got, reads.Load())
 	}
 }
 

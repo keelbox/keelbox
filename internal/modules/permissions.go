@@ -47,9 +47,11 @@ func (Permissions) Steps(e *engine.Env) []engine.Step {
 	steps := []engine.Step{
 		engine.DirStep("installs-dir", installs.Dir, 0o755, "root", "root"),
 		engine.FileStep("permissions-mode", engine.File{Path: installs.ModePath, Content: installs.ModeFile(e.Cfg), Mode: 0o644}),
-		engine.DirStep("agent-requests-dir", agent.Home+"/"+installs.AgentDir, 0o700, agent.Name, agent.Name),
-		serviceStep("install-service-unit", installService),
 	}
+	if !agentEvents(e.Cfg) { // otherwise agent-events-dir creates the shared directory
+		steps = append(steps, engine.DirStep("agent-requests-dir", agent.Home+"/"+installs.AgentDir, 0o700, agent.Name, agent.Name))
+	}
+	steps = append(steps, serviceStep("install-service-unit", installService))
 	return append(steps, pathSteps("install-path", installPathUnit(agent.Home))...)
 }
 

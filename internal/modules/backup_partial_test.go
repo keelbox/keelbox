@@ -41,6 +41,10 @@ subprocess /usr/sbin/runuser: tar: "./mount": file is on a different filesystem;
 		if !strings.Contains(out.String(), "private") || !strings.Contains(out.String(), "mount") || strings.ContainsRune(out.String(), '\x1b') {
 			t.Errorf("missing or unescaped names: %q", out.String())
 		}
+		if !strings.Contains(out.String(), "backup.exclude replaces the defaults") || !strings.Contains(out.String(), "backup.paths") ||
+			!strings.HasSuffix(out.String(), "Run keelbox apply testbox, then keelbox backup testbox.\n") {
+			t.Errorf("missing partial backup fix: %s", out.String())
+		}
 		st, _ := backup.ReadStatus(e)
 		if !st.LastSuccess.Equal(good.LastSuccess) || !st.LastRetention.Equal(good.LastRetention) || st.Error == "" || len(st.Snapshots) != 2 || st.Skipped != 2 || len(st.LastComplete) != 2 {
 			t.Errorf("last complete backup lost or partial not recorded: %+v", st)

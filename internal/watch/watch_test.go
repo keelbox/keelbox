@@ -116,3 +116,23 @@ func TestFollowSizeDeadline(t *testing.T) {
 		t.Fatal("confirmed resize skipped")
 	}
 }
+
+func TestSnapshotExplainsMissingPreviews(t *testing.T) {
+	for _, tc := range []struct {
+		cfg                       string
+		tailscaleOff, previewsOff bool
+	}{
+		{"", false, false},
+		{"access: {tailscale: {enabled: false}}", true, false},
+		{"previews: {enabled: false}", false, true},
+	} {
+		e, x := env(t, tc.cfg)
+		if err := snapshot.Write(x, Collect(t.Context(), e, time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		data := string(x.Files[snapshot.Path].Data)
+		if strings.Contains(data, `"tailscale_off": true`) != tc.tailscaleOff || strings.Contains(data, `"previews_off": true`) != tc.previewsOff {
+			t.Errorf("%s: %s", tc.cfg, data)
+		}
+	}
+}

@@ -67,7 +67,8 @@ grep -q "is not on your PATH" "${work}/out" || fail "no PATH hint"
 grep -q "Release key signature verified" "${work}/out" || fail "release key signature not reported"
 if grep -qi "cosign\|sigstore" "${work}/out"; then fail "an install without cosign mentions it"; fi
 grep -q "Checksum matches SHA256SUMS and" "${work}/out" || fail "index cross-check not reported"
-if grep -q "once a day" "${work}/out"; then fail "the update-check notice printed during the install"; fi
+grep -q "checks for updates.*KEELBOX_NO_UPDATE_CHECK=1" "${work}/out" || fail "no update check advice"
+if grep -q "once a day" "${work}/out"; then fail "the binary ran its own update check during the install"; fi
 
 # refused DIR WANT [ENV...]: the installer must fail with WANT and install nothing.
 refused() {
@@ -113,6 +114,8 @@ if script --version >/dev/null 2>&1; then
   printf 'y\n' | HOME="${home}" SHELL=/bin/bash script -qec "/bin/sh get/install.sh --test" /dev/null >"${work}/out"
     grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "${home}/.bashrc" || fail "line not added to ~/.bashrc: $(cat "${work}/out")"
   grep -q "Added to ~/.bashrc" "${work}/out" || fail "adding not reported"
+  # The command is coloured on a terminal, so do not match its indent.
+  grep -qF "/.local/bin/keelbox up" "${work}/out" || fail "setup needs the path in this terminal"
 fi
 
 step "--prefix: binary in PREFIX/bin, completion under PREFIX/share"

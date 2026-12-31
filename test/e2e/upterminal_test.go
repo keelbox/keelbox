@@ -105,7 +105,7 @@ func (h *upHome) onTerminal(t *testing.T, steps, optional [][2]string, env []str
 	}
 	out := ansiRe.ReplaceAllString(string(raw), "")
 	// Text is wrapped to the terminal: the checks read it as one line.
-	out = strings.Join(strings.Fields(out), " ")
+	out = strings.Join(strings.Fields(strings.ReplaceAll(out, "│", " ")), " ")
 	logf(t, "keelbox %s on a terminal: exit %d in %s", strings.Join(args, " "), code, time.Since(start).Round(time.Second))
 	fmt.Fprintf(&transcript, "--- keelbox %s on a terminal ---\n%s\n", strings.Join(args, " "), out)
 	return out, code
@@ -164,15 +164,16 @@ func upNewKey(t *testing.T) {
 		{`How should the key get there\?` + menu, "1\r"},
 		{`password: `, password + "\n"},
 		{`Box name` + line, "\r"}, // Enter keeps the server's hostname
+		{`What should keelbox set up` + menu, "1\r"},
 		{`Which agents\?` + menu, "4\r"},
 		{`Install the GitHub CLI.*\[Y/n\]`, "\r"},
 		{`Name on the agent's commits` + line, "E2E Agent\r"},
 		{`Email on the agent's commits` + line, "agent@example.com\r"},
 		{`How much may the agent change this box\?` + menu, "\r"},
 		{`Use Tailscale to reach the box\?.*\[Y/n\]`, "\r"},
+		{`What may agents reach` + menu, "2\r"},
 		{`Keep SSH open to your LAN as well\?.*\[Y/n\]`, "\r"},
 		{`Go ahead\?.*\[Y/n\]`, "\r"},
-		// By the choice's key: its number differs between the two menus.
 		{`Tailscale sign-in` + menu, "skip\r"},
 		{`GitHub sign-in` + menu, "skip\r"},
 	}
@@ -191,9 +192,8 @@ func upNewKey(t *testing.T) {
 	for _, want := range []string{
 		"does not take your key ~/.ssh/id_ed25519.pub for ubuntu yet",
 		"✓ " + box + ", Ubuntu",
-		"After an admin login over Tailscale, sshd can still accept LAN logins. A yes sets host.firewall.public_ssh: lan. Your UFW restrictions still apply.",
-		// The box around the review breaks this row after its first sentence.
-		"access After an admin apply over Tailscale, sshd refuses internet logins.",
+		"With a no, SSH works only over Tailscale once an admin has logged in over it.",
+		"Your UFW rules still govern LAN access.",
 		"Left to do",
 		"keelbox login " + box + " tailscale",
 		"keelbox login " + box + " gh",
@@ -214,7 +214,7 @@ func upNewKey(t *testing.T) {
 	if got := strings.TrimSpace(lxc(t, "exec", box, "--", "hostname")); got != box {
 		t.Errorf("hostname changed to %s", got)
 	}
-	if ls, _ := h.kb(t, "ls"); !strings.Contains(ls, "ready, sign-ins left (tailscale, gh): keelbox login "+box) {
+	if ls, _ := h.kb(t, "ls"); !strings.Contains(ls, "ready, sign in to tailscale, gh: keelbox login "+box) {
 		t.Errorf("ls:\n%s", ls)
 	} else {
 		logf(t, "PASS ls: %s", firstLine(ls[strings.Index(ls, box):]))

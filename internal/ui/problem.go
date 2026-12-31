@@ -184,6 +184,13 @@ func troubleItems(text string, names []string) (items []troubleItem, next string
 		if p == "" {
 			continue
 		}
+		// Some fixes are a sequence of commands, each on its own line.
+		// Treating them as prose would wrap them and add a full stop.
+		// A quoted --why can contain any number of ordinary words.
+		if n > 0 && strings.HasPrefix(p, "keelbox ") && (strings.Contains(p, " --why ") || commandLen(p) == len(p)) {
+			items = append(items, troubleItem{itemCommand, p})
+			continue
+		}
 		if rest, ok := strings.CutPrefix(p, "- "); ok {
 			items = append(items, troubleItem{itemList, markInline(rest)})
 			continue
@@ -329,9 +336,9 @@ func markInline(p string) string {
 // Commands are keelbox's own commands, as a message names them after
 // "keelbox": the package that defines them keeps this list in step.
 var Commands = []string{
-	"up", "ls", "boxes", "init", "create", "resize", "pool", "start", "stop", "park", "resume", "destroy", "forget", "attach", "ssh", "keys", "invite", "join", "export", "import", "ssh-config", "agent-skill", "sessions", "skills",
+	"up", "ls", "boxes", "init", "create", "resize", "pool", "start", "stop", "park", "resume", "destroy", "uninstall", "forget", "attach", "ssh", "keys", "invite", "join", "export", "import", "ssh-config", "agent-skill", "sessions", "bring", "skills", "settings",
 	"login", "expose", "report", "plan", "apply", "doctor", "status", "reports", "notify", "agents", "rollback", "reboot", "backup",
-	"restore", "install", "add", "update", "requests", "approve", "deny", "forget-token", "completion", "self-update", "version", "help",
+	"restore", "install", "network", "add", "update", "requests", "approve", "deny", "forget-token", "completion", "self-update", "version", "help",
 }
 
 // commandArg says, for the programs keelbox's messages tell the user to

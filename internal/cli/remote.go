@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -55,15 +56,16 @@ func sshTargetFor(ctx context.Context, cfg *config.Config, a addr, o options, st
 	s.AskSudo = o.askSudo
 	s.Outside = outsideAddrs(cfg, o)
 	if prompt.IsTerminal(os.Stdin) {
+		questions := o.promptOutput(stdout, stderr)
 		s.ConfirmKeys = func(host string, offered []provider.HostKey) bool {
-			return confirmHostKeys(terminalPrompt(ctx, stdout, o.style), stdout, host, offered)
+			return confirmHostKeys(terminalPrompt(ctx, questions, o.style), questions, host, offered)
 		}
 		s.Vouched = func(host string, keys []provider.HostKey, why string) {
 			var fps []string
 			for _, k := range keys {
 				fps = append(fps, k.Fingerprint())
 			}
-			sayAsIs(stdout, o.style, o.style.Tick(), fmt.Sprintf("Pinned %s's host key %s: %s.", host, strings.Join(fps, ", "), why))
+			sayAsIs(questions, o.style, o.style.Tick(), fmt.Sprintf("Pinned %s's host key %s: %s.", host, strings.Join(fps, ", "), why))
 		}
 	}
 	return s
@@ -87,6 +89,21 @@ func outsideAddrs(cfg *config.Config, o options) []provider.Addr {
 
 func remoteExtra(o options) []string {
 	var extra []string
+	if o.set["allow"] {
+		extra = append(extra, "--allow", o.allow)
+	}
+	if o.set["remove"] {
+		extra = append(extra, "--remove", o.remove)
+	}
+	if o.internetOnly {
+		extra = append(extra, "--internet-only")
+	}
+	if o.open {
+		extra = append(extra, "--open")
+	}
+	if o.networkOpen {
+		extra = append(extra, "--"+networkOpenFlag)
+	}
 	if o.verbose {
 		extra = append(extra, "--verbose")
 	}
@@ -182,7 +199,7 @@ func confirmAdmin(ctx context.Context, cfg *config.Config, a addr, o options, st
 
 // adminConfirmed sums up the admin's apply from its log.
 func adminConfirmed(log, admin string, st ui.Style) string {
-	n, locked, removed := 0, "", ""
+	n, locked, notes := 0, "", ""
 	for _, l := range strings.Split(log, "\n") {
 		if strings.HasPrefix(l, "  change ") {
 			n++
@@ -190,11 +207,11 @@ func adminConfirmed(log, admin string, st ui.Style) string {
 				locked = "; " + strings.TrimSuffix(names, " (SSH and sudo)") + " locked"
 			}
 		}
-		if strings.HasPrefix(l, "Removed /etc/sudoers.d/") {
-			removed = "\n  " + l
+		if strings.HasPrefix(l, "Removed /etc/sudoers.d/") || strings.HasPrefix(l, modules.SSHOpenAgain) {
+			notes += "\n  " + l
 		}
 	}
-	return fmt.Sprintf("  %s %s logs in with your key and uses sudo%s (%s)%s", st.Tick(), admin, locked, plural(n, "change", "changes"), removed)
+	return fmt.Sprintf("  %s %s logs in with your key and uses sudo%s (%s)%s", st.Tick(), admin, locked, plural(n, "change", "changes"), notes)
 }
 
 // applyBox applies over the tailnet when this machine knows and reaches the
@@ -204,9 +221,11 @@ func adminConfirmed(log, admin string, st ui.Style) string {
 // and the address the last apply used.
 func applyBox(ctx context.Context, cfg *config.Config, public addr, o options, stdout, stderr io.Writer) (int, addr) {
 	a := reach(ctx, cfg, public, stderr)
-	var hardened bool
+	var hardened, reopened bool
 	o.sshHardened = &hardened
+	o.sshReopened = &reopened
 	code := runSSH(ctx, "apply", cfg, a, o, stdout, stderr)
+	o.networkOpen = false // Any admin or tailnet follow-up is a new apply.
 	o.sshHardened = nil
 	var deferred bool
 	if code == 0 && firstNonEmpty(o.sshUser, cfg.Target.SSH.User) != cfg.Users.Admin.Name {
@@ -216,7 +235,10 @@ func applyBox(ctx context.Context, cfg *config.Config, public addr, o options, s
 		fmt.Fprintf(stdout, "keelbox: Later commands use %s. To retire that login, set target.ssh.user: %s and run keelbox apply %s.\n", cfg.Target.SSH.User, cfg.Users.Admin.Name, cfg.Box)
 	}
 	if code == 0 {
-		saveAppliedNote(cfg.Box, version.Version, time.Now())
+		if cfg.Target.Provider == config.ProviderSSH && uninstalled(cfg) {
+			_ = os.Remove(uninstallReceipt(cfg))
+		}
+		appliedNote{Keelbox: version.Version, At: time.Now().UTC(), SSHHost: a.host, SSHPort: firstPort(a.port)}.save(cfg.Box)
 	}
 	if code != 0 || deferred && !hardened || a != public {
 		return code, a
@@ -353,8 +375,18 @@ func sshFailure(ctx context.Context, err error, cfg *config.Config, s *provider.
 	if !sshFailed(err, s) {
 		return err
 	}
+	// Uninstall leaves the UFW rules but forgets the route and pins.
+	// A tailnet_host alone still needs a trusted key for the public host.
+	connection := func(problem error) error {
+		var offline *noAnswer
+		if cmd == "apply" && cfg.Target.Provider == config.ProviderSSH && s.Host == cfg.Target.SSH.Host &&
+			cfg.Tailscale() && errors.As(problem, &offline) && uninstalled(cfg) {
+			return &noAnswer{fmt.Sprintf("%s does not answer on port %d. Uninstall left UFW rules in place. SSH may still be tailnet-only. Run tailscale status, set target.ssh.host to %s's Tailscale address and target.ssh.port to its SSH listener port, then run keelbox apply %s", s.Host, firstPort(s.Port), cfg.Box, boxRef(cfg, o.configFile))}
+		}
+		return problem
+	}
 	if keyscanFailed(err) {
-		return keyscanFailure(ctx, err, s)
+		return connection(keyscanFailure(ctx, err, s))
 	}
 	if s.HostKeyAlias != "" && hostKeyChanged(err.Error()) {
 		ref := boxRef(cfg, o.configFile)
@@ -363,7 +395,7 @@ func sshFailure(ctx context.Context, err error, cfg *config.Config, s *provider.
 	p := sshProblem(err, s.User, s.Host, s.Port)
 	var refused *keyRefused
 	if !errors.As(p, &refused) && !errors.Is(p, err) {
-		return p // the host key, the name, a port that refuses or does not answer: it says what to check
+		return connection(p) // the host key, the name, a port that refuses or does not answer: it says what to check
 	}
 	dest := sshDest(s)
 	try := "ssh " + dest + " true"
@@ -374,7 +406,7 @@ func sshFailure(ctx context.Context, err error, cfg *config.Config, s *provider.
 	bare := errors.As(err, &ee) && err.Error() == ee.Error() || strings.HasSuffix(err.Error(), "exit status 255")
 	if refused == nil && bare {
 		if derr := sshAnswers(ctx, addr{s.Host, s.Port}); derr != nil {
-			return sshProblem(derr, s.User, s.Host, s.Port)
+			return connection(sshProblem(derr, s.User, s.Host, s.Port))
 		}
 	}
 	box := boxRef(cfg, o.configFile)

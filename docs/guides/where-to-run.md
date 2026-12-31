@@ -41,7 +41,7 @@ On Linux with KVM or a Mac with Apple silicon, keelbox can create, stop, start, 
 | What you need | SSH as root, or as an account with sudo | to paste a snippet keelbox prints into the provider's form | sudo |
 | Guide | [a server you already have](adopting-a-box.md) | [a server you already have](adopting-a-box.md) | [a machine already in use](machine-in-use.md) |
 
-`keelbox up` offers this machine only on Linux. A Mac cannot be a box, but a [VM on it](#a-local-vm) can. A VM you made yourself is set up as a server you reach over SSH.
+`keelbox up` offers **This machine** only on Ubuntu 24.04 or 26.04 outside Windows Subsystem for Linux (WSL). On other systems, use an [Ubuntu VM](#a-local-vm) or another Ubuntu machine. A VM you made yourself is set up as a server you reach over SSH.
 
 None of these needs a token or a cloud sign-in. The firewall is UFW on the box, with no cloud firewall in front unless you add one.
 

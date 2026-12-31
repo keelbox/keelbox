@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -97,5 +98,32 @@ func TestPickTailnetIP(t *testing.T) {
 	}
 	if pickTailnetIP(nil) != "" {
 		t.Error("address from nothing")
+	}
+}
+
+func TestPublicSSHRemoteResult(t *testing.T) {
+	cfg := setUpBox(t)
+	stub := stubSSH(t)
+	// Both runs finish with exactly the same state on the box.
+	stub.write("session", `#!/bin/sh
+case "$1" in
+ *"is-active"*) echo '1762696862 20261230-010101-abcd active' ;;
+ *"MainPID"*) if [ -n "$KB_RESULT" ]; then printf '{"kind":"out","text":"%s"}\n' "$KB_RESULT"; fi
+              echo '{"kind":"end","result":"ok","code":0}' ;;
+ *"public-ssh.json"*) echo '{"state":"open","ports":[22]}' ;;
+ *"tailscale status"*) echo '{"BackendState":"Stopped"}' ;;
+ *) exit 97 ;;
+esac
+`, 0700)
+	const reopened = "SSH is open again to the internet. To close it again, run keelbox login lab tailscale, then run keelbox apply lab from a computer on your tailnet."
+	for _, result := range []string{reopened, ""} {
+		t.Setenv("KB_RESULT", result)
+		var out strings.Builder
+		code, _ := applyBox(t.Context(), cfg, publicAddr(cfg, ""), options{}, &out, &out)
+		got := out.String()
+		if code != 0 || !strings.Contains(got, "The box is not on the tailnet yet.") || !strings.Contains(got, result) ||
+			strings.Contains(got, "public SSH stays open") != (result == "") {
+			t.Errorf("Result %q, exit %d. Got %s", result, code, got)
+		}
 	}
 }

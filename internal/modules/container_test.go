@@ -47,7 +47,7 @@ func TestContainerChecksOnlyInLXC(t *testing.T) {
 	if f := containerFindings(e); len(f) != 0 {
 		t.Errorf("not a container, doctor: %+v", f)
 	}
-	if s.Ran("unshare") || s.Ran("sh -c") {
+	if s.Ran("unshare --user") || s.Ran("sh -c") {
 		t.Error("probed outside a container")
 	}
 }
@@ -193,7 +193,7 @@ func TestContainerChecksWithoutAGuestSocket(t *testing.T) {
 	if err := CheckContainer(context.Background(), bare); err != nil {
 		t.Errorf("nothing needs nesting: %v", err)
 	}
-	if s.Ran("unshare") || len(containerFindings(bare)) != 0 {
+	if s.Ran("unshare --user") || len(containerFindings(bare)) != 0 {
 		t.Error("probed nesting with nothing that needs it")
 	}
 }

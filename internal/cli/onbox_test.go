@@ -42,7 +42,7 @@ func onBoxAs(t *testing.T, me string) {
 "host":{"cpus":1,"memory":976000000,"memory_available":400000000},"disk":[{"mount":"/","percent":41}],
 "agent_usage":{"memory":268435456,"memory_max":805306368},
 "updates":{"security":3,"reboot_required_since":"` + now + `"},
-"doctor":{"time":"` + now + `","ok":40,"warnings":2,"failures":1,"failing":["codex-sandbox"]},
+"doctor":{"time":"` + now + `","ok":40,"warnings":2,"failures":1,"failing":["watch/boot-marker"]},
 "agents":[{"cli":"codex","active":"0.166.0"}],
 "backup":{"last_failed":true,"skipped":2},
 "projects":{"checked":true,"dir":"~/projects","total":3,"list":[{"name":"shop","repo":false},{"name":"api\u001b[2J","repo":true,"uncommitted":3,"unpushed":2},{"name":"site","repo":true}]}}`
@@ -94,7 +94,7 @@ func TestAgentStatusFromSnapshot(t *testing.T) {
 	if code := Main([]string{"status"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
-	for _, want := range []string{"devbox", "1 CPU", "256 MB of 768 MB memory limit at last watch run", "/ 41% used", "3 security, reboot", "1 failures, 2 warnings", "codex-sandbox",
+	for _, want := range []string{"devbox", "1 CPU", "256 MB of 768 MB memory limit at the last check", "/ 41% used", "3 security, reboot", "1 failure, 2 warnings", "shutdown tracking",
 		"connected as devbox.tail1.ts.net, certificate in place", "demo https://devbox.tail1.ts.net:8401/ -> 127.0.0.1:5173", "agents     codex-cli 0.166.0\n", "needs root",
 		"backup     partial backup, 2 skipped. See keelbox backup devbox --list",
 		"projects   3 in ~/projects, 2 with work that is only on this box\n",

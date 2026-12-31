@@ -16,9 +16,11 @@ sign-in
   !  gh                       not signed in: keelbox login acme gh
 ```
 
-`✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). Warnings and failures give the cause and the next command. If the box differs from the config, run `keelbox apply acme`. Doctor also runs on the box hourly by default, and `keelbox status` shows that result.
+`✓` passed, `!` is a warning, `✗` a failure (`ok`, `warn`, `FAIL` without a terminal). Warnings and failures give the cause and the next command. If the box differs from the config, run `keelbox apply acme`. Failures and their commands appear again at the end. Use `keelbox doctor acme --verbose` for full details.
 
-After a long stop, `watch/last-run` can warn for two minutes while the first watch run is due. It writes a new heartbeat and status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. After a computer's sleep the check can fail until the next watch run, within about two minutes. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
+Doctor also runs hourly by default. If its report predates the last apply, `keelbox status` says so. Run `keelbox doctor acme` to check the fix now.
+
+After a long stop, `watch/last-run` can warn for two minutes until keelbox checks the box and updates the status snapshot. If the heartbeat is still over ten minutes old after that, the check fails. Run `sudo journalctl -u keelbox-watch.service` as the admin. After a computer's sleep the check can fail until the next automatic check, within about two minutes. Scheduled doctor has its own timer. It allows up to 12 minutes after boot before warning about a result over 25 hours old.
 
 The box records every apply in its logbook. To read the last five, as the admin:
 
@@ -53,15 +55,15 @@ Two boxes may share a name. Check the fingerprints against the box's console. If
 
 ### UFW cannot confirm SSH access
 
-A VPN connection to the LAN address can hide the interface. If keelbox names your SSH client, check the address before running the printed `sudo ufw prepend allow` command.
+If keelbox names your client, check the address before running the printed `sudo ufw prepend allow` command.
 
-For an unknown client, run `keelbox apply acme` from another computer. This also works for web terminals, `ssh localhost`, systemd, cron and cloud-init. At a desktop, use a text console (Ctrl+Alt+F3). Over SSH, retry without sudo in a fresh shell outside tmux, screen, zellij and your editor.
+For an unknown client, run `keelbox apply acme` from another computer that has the box's config. [A new one](adopting-a-box.md) runs `keelbox up` first. This covers desktop and web terminals, `ssh localhost` (loopback), `su -`, malformed `SSH_CONNECTION`, systemd, cron and cloud-init. Alternatively, use a text console (`Ctrl+Alt+F3`) or retry without sudo in a fresh OpenSSH shell outside tmux, screen, mosh, zellij and your editor.
 
-`su -` can discard `SSH_CONNECTION`. For Ansible over SSH, omit `become` or use `sudo --preserve-env=SSH_CONNECTION`. Allowing one address cannot clear this stop. An open SSH rule can. To manage UFW yourself, set `host.firewall.enabled: false`.
+For Ansible over SSH, omit `become` or use `sudo --preserve-env=SSH_CONNECTION`. An open rule for each SSH port clears this check. Allowing one address does not. If you manage UFW yourself, set `host.firewall.enabled: false`.
 
 ### Public SSH stays open
 
-`public SSH stays open: ...` after an apply, or a `public-ssh` warning in doctor. keelbox closes SSH from the internet only once it has reached the box over the tailnet. If the box is not on the tailnet:
+Apply says `public SSH stays open` or `SSH is open again`, or doctor reports a `public-ssh` warning. In `auto`, keelbox closes SSH from the internet only after an admin apply over the tailnet. If the box is not on the tailnet:
 
 ```sh
 keelbox login acme tailscale
@@ -148,9 +150,9 @@ lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 
 ### The box cannot reach GitHub
 
-`acme reaches the internet over IPv6 only`, or `acme cannot reach github.com`. Caddy, mise, restic and the tmux plugins come from GitHub, which has no IPv6 address. Until a box is set up, apply checks it reaches github.com and stops before any change when it does not.
+Before the first successful setup, apply uses curl if available to check access to github.com. A failed connection stops setup before changes. Give the server IPv4 internet access or route it through NAT64 with DNS64. Check the clock, DNS and access to port 443.
 
-Give the server IPv4 internet access (in your provider's console, or on its network), or route an IPv6-only server through NAT64 with DNS64. A private IPv4 address needs NAT. With IPv4, the reason in brackets says what failed: allow github.com on port 443, check the clock and DNS, or wait out a GitHub outage. Then apply again:
+A company proxy can block GitHub or package sources. The apply service needs direct access or a transparent proxy. It does not inherit your shell's `https_proxy`. Ask the network administrator to allow the source named in the error, then try again.
 
 ```sh
 keelbox apply acme

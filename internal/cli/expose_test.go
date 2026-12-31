@@ -61,3 +61,85 @@ func TestPublishWaitsForTheService(t *testing.T) {
 		t.Errorf("first certificate wait %s, later %s", exposeFirstCertWait, exposeWait)
 	}
 }
+
+func TestExposeWithoutPreviews(t *testing.T) {
+	const tunnel = "ssh -N -L 5173:127.0.0.1:5173 devbox.keelbox"
+	const enable = "previews.enabled: true"
+	for _, tc := range []struct {
+		name, settings string
+		age            time.Duration
+		tunnel, enable bool
+	}{
+		{"no Tailscale", `,"tailscale_off":true`, 0, true, false},
+		{"previews disabled", `,"previews_off":true`, 0, false, true},
+		{"unknown", "", 0, true, true},
+		{"stale", `,"previews_off":true`, time.Hour, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onBoxAs(t, "agent")
+			if err := os.Remove(previewsStatusPath); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().Add(-tc.age).UTC().Format(time.RFC3339)
+			snap := `{"status":1,"box":"devbox","agent":"agent","written":"` + now + `"` + tc.settings + `}`
+			if err := os.WriteFile(snapshotPath, []byte(snap), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			code := cmdExpose(t.Context(), options{}, []string{"5173"}, &out, &out)
+			msg := out.String()
+			if code != 1 || strings.Contains(msg, tunnel) != tc.tunnel || strings.Contains(msg, enable) != tc.enable ||
+				tc.tunnel && (!strings.Contains(msg, "Tailscale") || !strings.Contains(msg, "keelbox ssh-config")) ||
+				tc.enable && (!strings.Contains(msg, "previews.enabled: false") || !strings.Contains(msg, "keelbox apply devbox")) {
+				t.Errorf("exit %d: %s", code, msg)
+			}
+		})
+	}
+}
+
+func TestTunnelHintBeforeFirstSnapshot(t *testing.T) {
+	oldBox, oldMode := onBox, installModePath
+	t.Cleanup(func() { onBox, installModePath = oldBox, oldMode })
+	onBox = func() (string, string, bool) { return "", "", false }
+	installModePath = filepath.Join(t.TempDir(), "mode.json")
+	if err := os.WriteFile(installModePath, []byte(`{"box":"work","agent":"coder","mode":"auto"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := tunnelHint(8080); !strings.HasSuffix(got, "ssh -N -L 8080:127.0.0.1:8080 work.keelbox") {
+		t.Error(got)
+	}
+	oldSnap, oldPrev := snapshotPath, previewsStatusPath
+	t.Cleanup(func() { snapshotPath, previewsStatusPath = oldSnap, oldPrev })
+	snapshotPath, previewsStatusPath = installModePath+".snapshot", installModePath+".previews"
+	var out bytes.Buffer
+	if code := cmdExpose(t.Context(), options{}, []string{"8080"}, &out, &out); code != 1 ||
+		!strings.Contains(out.String(), "keelbox apply work") || !strings.Contains(out.String(), "8080 work.keelbox") {
+		t.Errorf("exit %d: %s", code, out.String())
+	}
+}
+
+func TestExposeAfterDisablingPreviews(t *testing.T) {
+	onBoxAs(t, "agent")
+	// Disabling the module leaves the old previews status on disk.
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	data := `{"status":1,"box":"devbox","agent":"agent","written":"` + now + `","previews_off":true}`
+	if err := os.WriteFile(snapshotPath, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := cmdExpose(t.Context(), options{}, []string{"8080"}, &out, &out); code != 1 ||
+		!strings.Contains(out.String(), "previews.enabled: true") || !strings.Contains(out.String(), "keelbox apply devbox") {
+		t.Errorf("exit %d: %s", code, out.String())
+	}
+}
+
+func TestExposeOnLaptop(t *testing.T) {
+	oldSnap, oldPrev, oldMode := snapshotPath, previewsStatusPath, installModePath
+	t.Cleanup(func() { snapshotPath, previewsStatusPath, installModePath = oldSnap, oldPrev, oldMode })
+	dir := t.TempDir()
+	snapshotPath, previewsStatusPath, installModePath = dir+"/status", dir+"/previews", dir+"/mode"
+	var out bytes.Buffer
+	if code := cmdExpose(t.Context(), options{}, []string{"3000"}, &out, &out); code != 1 || !strings.Contains(out.String(), "runs on the box") || !strings.Contains(out.String(), "keelbox ssh") || strings.Contains(out.String(), "previews.enabled") {
+		t.Fatal(code, out.String())
+	}
+}

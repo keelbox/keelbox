@@ -5,10 +5,11 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // EnvSSHAddrs carries, to keelbox on the box, the addresses and ports at
@@ -91,7 +92,7 @@ func (s *SSH) sshHostname(ctx context.Context, host string, port int) string {
 	defer cancel()
 	args := append(s.baseOpts(), "-G", "-p", strconv.Itoa(port), s.User+"@"+host)
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd := system.ParsedCommand(ctx, "ssh", args...)
 	cmd.Stdout = &out
 	if cmd.Run() != nil {
 		return ""

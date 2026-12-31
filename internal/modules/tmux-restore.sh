@@ -162,7 +162,7 @@ idle() {
         '#{b:default-shell} #{pane_tty} #{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{pane_start_command}') || return 1
     [[ -n $shell && $state == "$initial:$shell:" ]] || return 1
     # A shell blocked in a plain read can look like a prompt to ps.
-    [[ $(LC_ALL=C stty -a < "$tty") =~ [[:space:]]-icanon[[:space:]] ]] || return 1
+    [[ $(LC_ALL=C.UTF-8 LANGUAGE='' stty -a < "$tty") =~ [[:space:]]-icanon[[:space:]] ]] || return 1
     state=$(ps -ww -s "$pid" -o stat=,args=) || return 1
     [[ $state =~ ^Ss[+][[:space:]]+"-$shell"$ ]] || return 1
     children=$(cat "/proc/$pid/task/$pid/children") && [[ -z $children ]]

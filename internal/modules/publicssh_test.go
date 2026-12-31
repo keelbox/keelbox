@@ -9,6 +9,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/inventory"
 )
 
 const (
@@ -167,6 +168,111 @@ func TestPublicSSHStateAfterTightening(t *testing.T) {
 	st, err := publicSSHStateStep().Check(t.Context(), e)
 	if err != nil || !strings.Contains(st.Detail, "record public SSH restricted") {
 		t.Fatalf("The plan should record the restriction after apply. Got %+v and %v.", st, err)
+	}
+}
+
+func TestPublicSSHReopening(t *testing.T) {
+	const (
+		lan      = "192.168.1.1 49999 192.168.1.2 22"
+		internet = " to the internet. To close it again, "
+		ufw      = " subject to your UFW rules. To close it again, "
+		apply    = "run keelbox apply testbox from a computer on your tailnet."
+		auto     = "set host.firewall.public_ssh: auto, then "
+		enable   = "set access.tailscale.enabled: true, then "
+		login    = "run keelbox login testbox tailscale, then "
+	)
+	for _, tc := range []struct {
+		name, from, to, conn, change, want string
+	}{
+		{"LAN to auto", "lan", "auto", lan, "", internet + apply},
+		{"closed to auto", "closed", "auto", overPublic, "console", internet + apply},
+		{"LAN to open", "lan", "open", overTailnet, "", internet + auto + apply},
+		{"closed to open", "closed", "open", overTailnet, "", internet + auto + apply},
+		{"public client forwarded to LAN", "lan", "lan", "203.0.113.5 49999 192.168.1.2 22", "console", internet + apply},
+		{"LAN to public address", "lan", "lan", "192.168.1.1 49999 203.0.113.5 22", "", internet + apply},
+		{"tailnet address changed", "auto", "auto", "", "moved", internet + apply},
+		{"tailnet stopped", "lan", "lan", "", "stopped", internet + login + apply},
+		{"proof lapsed in closed mode", "closed", "closed", "", "moved", internet + apply},
+		{"Tailscale disabled", "lan", "lan", lan, "disabled", internet + enable + apply},
+		{"owner restricts SSH", "lan", "auto", lan, "restricted", ufw + apply},
+		{"owner manages UFW", "closed", "open", overTailnet, "unmanaged", " to every network your own firewall admits. To close it again, " + auto + apply},
+		{"UFW blocks the LAN", "lan", "lan", lan, "blocked", internet + apply},
+		{"private addresses keep proof", "lan", "lan", lan, "", ""},
+		{"tailnet apply", "lan", "auto", overTailnet, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSim(t)
+			s.tailscale = "Running"
+			e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: "+tc.from+"}}\n"))
+			applyVia(t, e, overTailnet, "admin")
+			wasClosed := PublicSSHClosed(e)
+			if !wasClosed {
+				t.Fatal("The first apply did not close public SSH.")
+			}
+			e.Cfg.Host.Firewall.PublicSSH = config.PublicSSHMode(tc.to)
+			e.SSHConnection = tc.conn
+			switch tc.change {
+			case "console":
+				// The owner has let the public client in from the console.
+				delete(s.Files, sshdTailnetOnly)
+				s.ufw["ssh"] = true
+			case "moved":
+				s.tsIface = []string{"100.99.0.1"}
+			case "stopped":
+				s.tailscale = "Stopped"
+			case "disabled":
+				e.Cfg.Access.Tailscale.Enabled = new(false)
+			case "restricted":
+				s.ufwAdded = append(s.ufwAdded, "ufw allow from 192.168.1.0/24 to any port 22 proto tcp")
+			case "unmanaged":
+				e.Cfg.Host.Firewall.Enabled = new(false)
+			case "blocked":
+				s.ufwAdded = slices.DeleteFunc(s.ufwAdded, func(r string) bool { return strings.Contains(r, "ssh-lan") })
+			}
+			ctx := t.Context()
+			plan, items := engine.Impact(ctx, e, All(), inventory.Collect(ctx, s, tc.conn))
+			detail, _ := (engine.Inspection{Plan: plan}).Pending("host", "public-ssh-state")
+			if tc.want == "" {
+				if strings.Contains(detail, "reopens") || slices.ContainsFunc(items, func(it engine.ImpactItem) bool { return it.Group == engine.ImpactOpens }) {
+					t.Errorf("Spurious warning for %q: %+v", detail, items)
+				}
+				return
+			}
+			want := "This apply reopens SSH" + tc.want
+			if tc.change == "blocked" {
+				want += " UFW may block 192.168.1.1 to 192.168.1.2 on 22/tcp after closure. Check sudo ufw show added."
+			}
+			if detail != want || len(items) == 0 || items[0].Detail != want || items[0].Group != engine.ImpactOpens || items[0].Gate {
+				t.Fatalf("Expected %q first, without consent. Plan %q, impact %+v.", want, detail, items)
+			}
+			if !PublicSSHClosed(e) {
+				t.Fatal("The review changed the recorded state.")
+			}
+			res := applyVia(t, e, tc.conn, "admin")
+			if got := PublicSSHResult(ctx, e, wasClosed); got != "SSH is open again"+tc.want {
+				t.Errorf("Unexpected result %q. Changes %+v.", got, res.Changes)
+			}
+			st, _ := ReadPublicSSHStatus(s)
+			if strings.Contains(st.Reason, "stays open") || (st.State == "restricted") != (tc.change == "restricted") {
+				t.Errorf("Unexpected public SSH record %+v.", st)
+			}
+		})
+	}
+}
+
+func TestPublicSSHStaysOpen(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	s.AddFile(PublicSSHStatusPath, `{"state":"open"}`, 0644) // Legacy record without ports.
+	e := simEnv(t, s, testConfig(t, ""))
+	const reason = "public SSH stays open because this run reached sshd from 203.0.113.5 at 192.0.2.10 outside the proven path. To close it, run keelbox apply testbox from a computer on your tailnet."
+	wasClosed := PublicSSHClosed(e)
+	if st, err := publicSSHStateStep().Check(t.Context(), e); err != nil || st.Detail != "record public SSH open: "+reason {
+		t.Fatalf("Plan: %+v, %v", st, err)
+	}
+	applyVia(t, e, overPublic, "admin")
+	if st, _ := ReadPublicSSHStatus(s); st.Reason != reason || PublicSSHResult(t.Context(), e, wasClosed) != "" {
+		t.Errorf("An open box should stay open. Got %+v.", st)
 	}
 }
 
@@ -456,6 +562,7 @@ func TestPublicSSHClosedFromTheLAN(t *testing.T) {
 	before := s.content(sshdTailnetOnly)
 
 	closed := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: closed}}\n"))
+	closed.Adopt = true // Accept that the LAN loses SSH.
 	for _, user := range []string{"admin", "ubuntu"} {
 		closed.SSHConnection, closed.Facts.InvokingUser = lan, user
 		_, err := engine.Apply(t.Context(), closed, All())

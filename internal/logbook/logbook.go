@@ -5,6 +5,7 @@
 package logbook
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 
 // Dir and Path locate the logbook on the box.
 const (
-	Dir  = "/var/lib/keelbox"
-	Path = Dir + "/logbook.jsonl"
+	Dir      = "/var/lib/keelbox"
+	Path     = Dir + "/logbook.jsonl"
+	maxBytes = 1 << 20
+	lockPath = "/run/keelbox-logbook.lock"
 )
 
 // Kinds of record. An apply record has no kind field, so a reader that
@@ -36,10 +39,11 @@ const (
 	// KindInstall is a package request of the agent's and what became of
 	// it (docs/adr/0074-agent-permissions.md).
 	KindInstall = "install"
+	KindNetwork = "network" // an owner's outbound policy edit
 )
 
 // Kinds lists every kind a record may carry.
-var Kinds = []string{KindApply, KindWatch, KindAgents, KindDoctor, KindPower, KindInstall}
+var Kinds = []string{KindApply, KindWatch, KindAgents, KindDoctor, KindPower, KindInstall, KindNetwork}
 
 // Results of a day-two record. Apply records also use partial and
 // interrupted.
@@ -76,10 +80,13 @@ type Record struct {
 // IsApply reports whether r records an apply.
 func (r Record) IsApply() bool { return r.Kind == "" || r.Kind == KindApply }
 
-// Append adds a record as one line written with O_APPEND, so it never
-// rewrites what is there and day-two runs can record actions while an
-// apply runs.
+// Append normally writes one line with O_APPEND. Serialise all writers
+// across rotation, including the install service and unattended runs.
 func Append(x system.Executor, r Record) error {
+	return x.WithFileLock(lockPath, func() error { return appendLocked(x, r) })
+}
+
+func appendLocked(x system.Executor, r Record) error {
 	if r.Kind == KindApply {
 		r.Kind = ""
 	}
@@ -96,7 +103,92 @@ func Append(x system.Executor, r Record) error {
 	if err := x.MkdirAll(Dir, 0o755, "root", "root"); err != nil {
 		return err
 	}
-	return x.AppendFile(Path, append(line, '\n'), 0o644, "root", "root")
+	line = append(line, '\n')
+	if len(line) > maxBytes {
+		return fmt.Errorf("logbook entry exceeds %d bytes. Reduce the number of changes and retry keelbox apply %s", maxBytes, r.Box)
+	}
+	st, err := x.Stat(Path)
+	if err != nil {
+		return err
+	}
+	if st.Exists && !st.IsRegular {
+		return fmt.Errorf("logbook is not a regular file. Restore %s from a backup", Path)
+	}
+	if st.Size+int64(len(line)) <= maxBytes {
+		return x.AppendFile(Path, line, 0o644, "root", "root")
+	}
+	data, err := x.ReadFile(Path)
+	if err != nil {
+		return err
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = append(data, '\n') // A torn write must not swallow the new record.
+	}
+	kept, err := rotate(append(data, line...))
+	if err != nil {
+		return err
+	}
+	return x.WriteFile(Path, kept, 0o644, "root", "root")
+}
+
+// rotate keeps the most recent half of the file and, even if older, the
+// latest apply attempt (doctor) and latest converged apply (rollback).
+// Keep whole lines, including fields only a newer keelbox understands.
+// A single atomic replacement leaves older readers one chronological file.
+func rotate(data []byte) ([]byte, error) {
+	lines := bytes.SplitAfter(data, []byte{'\n'})
+	lines = lines[:len(lines)-1] // The new record always ends in a newline.
+	attempt, converged := -1, -1
+	malformed := make(map[int]bool)
+	for i, line := range lines {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var r Record
+		if err := json.Unmarshal(line, &r); err != nil {
+			// Preserve unrecognised lines verbatim, even outside the tail.
+			malformed[i] = true
+			continue
+		}
+		if r.IsApply() {
+			attempt = i
+		}
+		if r.converged() {
+			converged = i
+		}
+	}
+	// Reserve space for required records before taking the recent tail.
+	required := func(i int) bool { return i == attempt || i == converged || i == len(lines)-1 || malformed[i] }
+	size := 0
+	for i, line := range lines {
+		if required(i) {
+			size += len(line)
+		}
+	}
+	if size > maxBytes {
+		return nil, fmt.Errorf("logbook records exceed %d bytes. Archive %s and shorten the error details in the last apply records", maxBytes, Path)
+	}
+	first := len(lines) - 1
+	for first > 0 {
+		if !required(first - 1) {
+			if size+len(lines[first-1]) > maxBytes/2 {
+				break
+			}
+			size += len(lines[first-1])
+		}
+		first--
+	}
+	kept := make([]byte, 0, size)
+	for i, line := range lines {
+		if i >= first || required(i) {
+			kept = append(kept, line...)
+		}
+	}
+	return kept, nil
+}
+
+func (r Record) converged() bool {
+	return r.IsApply() && r.Result != "failed" && r.Result != "interrupted"
 }
 
 // check keeps day-two records readable by a reader that knows no kinds:
@@ -126,42 +218,67 @@ func Action(x system.Executor, r Record) error {
 	if r.IsApply() {
 		return fmt.Errorf("logbook: Action records day-two runs; apply records use Append")
 	}
-	last, err := LastApplied(x)
-	if err != nil {
-		return err
-	}
-	if last == nil {
-		return fmt.Errorf("logbook: no apply recorded, so no release to record the %s action against", r.Kind)
-	}
-	if r.Time.IsZero() {
-		r.Time = time.Now().UTC()
-	}
-	if r.Box == "" {
-		r.Box = last.Box
-	}
-	r.Release = last.Release
-	if r.Result == "" {
-		r.Result = ResultOK
-	}
-	return Append(x, r)
+	return x.WithFileLock(lockPath, func() error {
+		last, err := LastApplied(x)
+		if err != nil {
+			return err
+		}
+		if last == nil {
+			return fmt.Errorf("logbook: no apply recorded, so no release to record the %s action against", r.Kind)
+		}
+		if r.Time.IsZero() {
+			r.Time = time.Now().UTC()
+		}
+		if r.Box == "" {
+			r.Box = last.Box
+		}
+		r.Release = last.Release
+		if r.Result == "" {
+			r.Result = ResultOK
+		}
+		return appendLocked(x, r)
+	})
 }
 
-// LastApplied returns the newest apply record that converged the box
-// (result ok or partial), or nil if there is none.
+// LastApplied returns the newest readable converged apply. An unrelated
+// damaged line must not stop writers from recording the box's release.
 func LastApplied(x system.Executor) (*Record, error) {
 	recs, err := Read(x)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
-		if r := recs[i]; r.IsApply() && r.Result != "failed" && r.Result != "interrupted" {
+		if recs[i].converged() {
 			return &recs[i], nil
 		}
 	}
-	return nil, nil
+	return nil, err
+}
+
+// BinaryStep records when apply replaces the installed CLI.
+const BinaryStep = "keelbox-binary"
+
+// BoxVersion returns the installed CLI and last applied release. A failed
+// or interrupted apply may have swapped the binary before it stopped.
+func BoxVersion(recs []Record) (version, release string) {
+	for i := len(recs) - 1; i >= 0; i-- {
+		r := &recs[i]
+		if r.converged() {
+			if version == "" {
+				version = r.Keelbox
+			}
+			return version, r.Release
+		}
+		if version == "" && r.IsApply() {
+			for _, c := range r.Changes {
+				if c.Module == "logbook" && c.Step == BinaryStep {
+					version = r.Keelbox
+					break
+				}
+			}
+		}
+	}
+	return version, ""
 }
 
 // Last returns the newest record of kind in recs, or nil.
@@ -174,7 +291,8 @@ func Last(recs []Record, kind string) *Record {
 	return nil
 }
 
-// Read returns every record, oldest first.
+// Read returns all readable records, oldest first, and reports the first
+// malformed line so doctor can still flag it.
 func Read(x system.Executor) ([]Record, error) {
 	data, err := x.ReadFile(Path)
 	if err != nil {
@@ -186,12 +304,15 @@ func Read(x system.Executor) ([]Record, error) {
 			continue
 		}
 		var r Record
-		if err := json.Unmarshal([]byte(l), &r); err != nil {
-			return out, fmt.Errorf("%s line %d: %w", Path, i+1, err)
+		if decodeErr := json.Unmarshal([]byte(l), &r); decodeErr != nil {
+			if err == nil {
+				err = fmt.Errorf("%s line %d: %w", Path, i+1, decodeErr)
+			}
+			continue
 		}
 		out = append(out, r)
 	}
-	return out, nil
+	return out, err
 }
 
 func contains(list []string, s string) bool {

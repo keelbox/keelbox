@@ -74,7 +74,7 @@ func notifySecretsPrune(want map[string]bool) engine.Step {
 			case err != nil:
 				return engine.Status{}, err
 			case len(old) > 0:
-				return engine.Pending("remove %d secret file(s) no channel uses from %s", len(old), notify.SecretDir), nil
+				return engine.Pending("remove %s no channel uses from %s", plural(len(old), "secret file", "secret files"), notify.SecretDir), nil
 			case want == nil && exists:
 				return engine.Pending("remove %s (no notify.channels)", notify.SecretDir), nil
 			}
@@ -113,10 +113,10 @@ func notifyHooks(e *engine.Env, p *AgentPolicy) {
 		}
 		return Hook{Command: cmd, Timeout: 10, Async: true}
 	}
-	for _, ev := range []string{"Stop", "StopFailure", "Notification"} {
+	for _, ev := range []string{"Stop", "StopFailure", "Notification", "SessionStart", "UserPromptSubmit", "PostToolBatch"} {
 		p.AddHook(PolicyClaude, ev, "", hook(PolicyClaude))
 	}
-	for _, ev := range []string{"Stop", "PermissionRequest"} {
+	for _, ev := range []string{"Stop", "PermissionRequest", "SessionStart", "UserPromptSubmit"} {
 		p.AddHook(PolicyCodex, ev, "", hook(PolicyCodex))
 	}
 }
@@ -168,8 +168,8 @@ func (Notify) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 			}
 		}
 		if age := time.Since(oldest); waiting > 0 && age > queueWarnAfter {
-			out = append(out, warn(mod, "queue", fmt.Sprintf("%d event(s) waiting to be sent, the oldest for %s: a channel keeps failing; keelbox notify test %s",
-				waiting, age.Round(time.Minute), e.Cfg.Box)))
+			out = append(out, warn(mod, "queue", fmt.Sprintf("%s waiting to be sent, the oldest for %s. A channel keeps failing. Run keelbox notify test %s",
+				plural(waiting, "event", "events"), age.Round(time.Minute), e.Cfg.Box)))
 		}
 	}
 	return out

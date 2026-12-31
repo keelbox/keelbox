@@ -32,7 +32,7 @@ func onTailnet(t *testing.T, status string, names map[string][]string) {
 }
 
 func TestParseRoute(t *testing.T) {
-	r := parseRoute("user ubuntu\nhostname 10.123.45.83\nport 22\nproxyjump foundry\nuserknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nglobalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2\nhostkeyalias none\n")
+	r := parseRoute("user ubuntu\nhostname 10.123.45.83\nport 22\nproxyjump bastion\nuserknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2\nglobalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2\nhostkeyalias none\n")
 	if r.Host != "10.123.45.83" || r.Port != 22 || !r.Proxied || r.Alias != "" || len(r.KnownHosts) != 4 || strings.HasPrefix(r.KnownHosts[0], "~") {
 		t.Errorf("%+v", r)
 	}
@@ -79,14 +79,14 @@ func TestChooseVouchedKeys(t *testing.T) {
 	}
 
 	// A tailnet peer the caller found vouches, and is named.
-	keys, err = box("anvil").choose(ctx, Route{Host: "anvil", Port: 22}, "anvil.tail1.ts.net", offered)
-	if err != nil || len(keys) != 1 || keys[0] != ed || asked != nil || !strings.Contains(why, "anvil.tail1.ts.net is a machine of yours on your tailnet") {
+	keys, err = box("homebox").choose(ctx, Route{Host: "homebox", Port: 22}, "homebox.tail1.ts.net", offered)
+	if err != nil || len(keys) != 1 || keys[0] != ed || asked != nil || !strings.Contains(why, "homebox.tail1.ts.net is a machine of yours on your tailnet") {
 		t.Errorf("tailnet peer: %v %v asked %v why %q", keys, err, asked, why)
 	}
 	// No terminal: nothing vouches, as before.
-	s := box("anvil")
+	s := box("homebox")
 	s.ConfirmKeys = nil
-	if _, err := s.choose(ctx, Route{Host: "anvil", Port: 22}, "anvil.tail1.ts.net", offered); err == nil || why != "" {
+	if _, err := s.choose(ctx, Route{Host: "homebox", Port: 22}, "homebox.tail1.ts.net", offered); err == nil || why != "" {
 		t.Errorf("no terminal: %v, why %q", err, why)
 	}
 }
@@ -98,33 +98,33 @@ func TestTailnetPeer(t *testing.T) {
 	ctx := context.Background()
 	status := func(tun bool) string {
 		return `{"BackendState": "Running", "TUN": ` + map[bool]string{true: "true", false: "false"}[tun] + `, "Self": {"UserID": 7, "TailscaleIPs": ["100.64.0.1"]}, "Peer": {
-		"a": {"HostName": "anvil", "DNSName": "anvil.tail1.ts.net.", "TailscaleIPs": ["100.91.103.49", "fd7a:115c:a1e0::1"], "UserID": 7},
+		"a": {"HostName": "homebox", "DNSName": "homebox.tail1.ts.net.", "TailscaleIPs": ["100.91.1.2", "fd7a:115c:a1e0::1"], "UserID": 7},
 		"b": {"HostName": "guest", "DNSName": "guest.other.ts.net.", "TailscaleIPs": ["100.64.0.9"], "UserID": 99},
 		"c": {"HostName": "ci", "DNSName": "ci.tail1.ts.net.", "TailscaleIPs": ["100.64.0.10"], "UserID": 12},
 		"d": {"HostName": "runner", "DNSName": "runner.tail1.ts.net.", "TailscaleIPs": ["100.64.0.11"], "UserID": 7, "Tags": ["tag:ci"]}}}`
 	}
-	names := map[string][]string{"anvil": {"100.91.103.49", "fd7a:115c:a1e0::1"}, "split": {"100.91.103.49", "192.0.2.4"}, "guest": {"100.64.0.9"}}
+	names := map[string][]string{"homebox": {"100.91.1.2", "fd7a:115c:a1e0::1"}, "split": {"100.91.1.2", "192.0.2.4"}, "guest": {"100.64.0.9"}}
 	onTailnet(t, status(true), names)
-	for host, want := range map[string]string{"anvil": "100.91.103.49", "100.91.103.49": "100.91.103.49", "split": "", "guest": "", "100.64.0.10": "", "100.64.0.11": "", "192.0.2.4": "", "unknown": ""} {
+	for host, want := range map[string]string{"homebox": "100.91.1.2", "100.91.1.2": "100.91.1.2", "split": "", "guest": "", "100.64.0.10": "", "100.64.0.11": "", "192.0.2.4": "", "unknown": ""} {
 		name, addr, ok := tailnetPeer(ctx, Route{Host: host, Port: 22})
-		if ok != (want != "") || addr != want || (ok && name != "anvil.tail1.ts.net") {
+		if ok != (want != "") || addr != want || (ok && name != "homebox.tail1.ts.net") {
 			t.Errorf("%s: %q %q %v, want %q", host, name, addr, ok, want)
 		}
 	}
-	if _, _, ok := tailnetPeer(ctx, Route{Host: "anvil", Port: 22, Proxied: true}); ok {
+	if _, _, ok := tailnetPeer(ctx, Route{Host: "homebox", Port: 22, Proxied: true}); ok {
 		t.Error("through a jump host, the tailnet vouched for a connection it does not carry")
 	}
 	// On a tagged machine every tagged peer has the same user: none counts.
-	onTailnet(t, `{"BackendState": "Running", "TUN": true, "Self": {"UserID": 2147455555, "Tags": ["tag:ci"]}, "Peer": {"a": {"DNSName": "x.tail1.ts.net.", "TailscaleIPs": ["100.91.103.49"], "UserID": 2147455555, "Tags": ["tag:srv"]}}}`, nil)
-	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.103.49", Port: 22}); ok {
+	onTailnet(t, `{"BackendState": "Running", "TUN": true, "Self": {"UserID": 2147455555, "Tags": ["tag:ci"]}, "Peer": {"a": {"DNSName": "x.tail1.ts.net.", "TailscaleIPs": ["100.91.1.2"], "UserID": 2147455555, "Tags": ["tag:srv"]}}}`, nil)
+	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.1.2", Port: 22}); ok {
 		t.Error("a tagged peer vouched on a tagged machine")
 	}
 	onTailnet(t, status(false), names)
-	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.103.49", Port: 22}); ok {
+	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.1.2", Port: 22}); ok {
 		t.Error("userspace networking (no TUN) vouched: 100.x leaves by the default route")
 	}
-	onTailnet(t, `{"BackendState": "Stopped", "TUN": true, "Self": {"UserID": 7}, "Peer": {"a": {"TailscaleIPs": ["100.91.103.49"], "UserID": 7}}}`, nil)
-	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.103.49", Port: 22}); ok {
+	onTailnet(t, `{"BackendState": "Stopped", "TUN": true, "Self": {"UserID": 7}, "Peer": {"a": {"TailscaleIPs": ["100.91.1.2"], "UserID": 7}}}`, nil)
+	if _, _, ok := tailnetPeer(ctx, Route{Host: "100.91.1.2", Port: 22}); ok {
 		t.Error("a stopped tailnet vouched")
 	}
 }
@@ -143,7 +143,7 @@ func TestTrustHostRoutes(t *testing.T) {
 	sshKeyFetch = func(_ context.Context, s *SSH) ([]HostKey, error) { fetched = s.Host; return keys, nil }
 	route := map[string]Route{}
 	sshRoute = func(_ context.Context, _, host string, _ int) (Route, error) { return route[host], nil }
-	onTailnet(t, `{"BackendState": "Running", "TUN": true, "Self": {"UserID": 7}, "Peer": {"a": {"DNSName": "anvil.tail1.ts.net.", "TailscaleIPs": ["100.91.103.49"], "UserID": 7}}}`, map[string][]string{"anvil": {"100.91.103.49"}})
+	onTailnet(t, `{"BackendState": "Running", "TUN": true, "Self": {"UserID": 7}, "Peer": {"a": {"DNSName": "homebox.tail1.ts.net.", "TailscaleIPs": ["100.91.1.2"], "UserID": 7}}}`, map[string][]string{"homebox": {"100.91.1.2"}})
 	trust := func(host string) (*SSH, error) {
 		scanned, fetched = "", ""
 		s := &SSH{Host: host, Port: 22, KnownHosts: filepath.Join(t.TempDir(), "kh"), ConfirmKeys: func(string, []HostKey) bool { return true }}
@@ -154,8 +154,8 @@ func TestTrustHostRoutes(t *testing.T) {
 	if s, err := trust("nas"); err != nil || scanned != "nas" || fetched != "" || !s.IsKnown() {
 		t.Errorf("direct: %v scanned %q fetched %q", err, scanned, fetched)
 	}
-	route["anvil"] = Route{Host: "anvil", Port: 22}
-	if _, err := trust("anvil"); err != nil || scanned != "100.91.103.49" {
+	route["homebox"] = Route{Host: "homebox", Port: 22}
+	if _, err := trust("homebox"); err != nil || scanned != "100.91.1.2" {
 		t.Errorf("tailnet peer: %v scanned %q, want the checked address", err, scanned)
 	}
 	route["10.123.45.83"] = Route{Host: "10.123.45.83", Port: 22, Proxied: true}

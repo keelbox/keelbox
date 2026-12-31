@@ -21,7 +21,14 @@ import (
 // probeScript prints what keelbox up needs to know; it changes nothing.
 // sudo -n is tried for the process names of other accounts' sockets and
 // for Docker; without it the script still answers, with less detail.
-const probeScript = `. /etc/os-release 2>/dev/null; echo "os=$ID $VERSION_ID"
+const probeScript = `export LC_ALL=C.UTF-8 LANGUAGE=
+echo "kernel=$(uname -r)"
+[ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ] || echo wsl=yes
+. /etc/os-release 2>/dev/null; echo "os=$ID $VERSION_ID"
+awk '/^MemTotal:/ { print "memory_kib=" $2 }' /proc/meminfo 2>/dev/null
+if systemd-detect-virt --container >/dev/null 2>&1; then
+  echo "memory_max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)"
+fi
 echo "hostname=$(hostname 2>/dev/null)"
 echo "user=${SUDO_USER:-$(id -un)}"
 echo "timezone=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null)"
@@ -41,6 +48,8 @@ true
 // machineFacts is what the probe found.
 type machineFacts struct {
 	OSID, OSVersion          string
+	WSL                      bool
+	Memory                   int64 // bytes, limited by the container
 	Hostname, User           string
 	Timezone, Locale         string
 	Sudo                     bool
@@ -85,6 +94,7 @@ func plural(n int, one, many string) string {
 
 func parseProbe(out string) machineFacts {
 	f := machineFacts{containers: map[string]string{}}
+	var limit int64
 	for _, line := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "=")
 		if !ok {
@@ -94,6 +104,16 @@ func parseProbe(out string) machineFacts {
 		switch k {
 		case "os":
 			f.OSID, f.OSVersion, _ = strings.Cut(v, " ")
+		case "kernel":
+			f.WSL = f.WSL || wslKernel(v)
+		case "wsl":
+			f.WSL = f.WSL || v == "yes"
+		case "memory_kib":
+			if n, err := strconv.ParseUint(v, 10, 53); err == nil {
+				f.Memory = int64(n << 10)
+			}
+		case "memory_max":
+			limit, _ = strconv.ParseInt(v, 10, 64)
 		case "hostname":
 			f.Hostname = v
 		case "user":
@@ -116,6 +136,9 @@ func parseProbe(out string) machineFacts {
 			f.rawContainers = append(f.rawContainers, v)
 		}
 	}
+	if limit > 0 && limit < f.Memory {
+		f.Memory = limit
+	}
 	for _, c := range f.rawContainers {
 		name, ports, _ := strings.Cut(c, " ")
 		for _, m := range dockerPortRe.FindAllStringSubmatch(ports, -1) {
@@ -137,23 +160,38 @@ func parseProbe(out string) machineFacts {
 // dockerPortRe matches a published port in docker ps: 0.0.0.0:8096->8096/tcp.
 var dockerPortRe = regexp.MustCompile(`:(\d+)->\d+/(tcp|udp)`)
 
+const (
+	kernelRelease = "/proc/sys/kernel/osrelease"
+	wslInterop    = "/proc/sys/fs/binfmt_misc/WSLInterop"
+)
+
+// WSL 1 and WSL 2 use different capitalisation in the kernel release.
+// SSH need not pass any of the Windows session's environment variables.
+func wslKernel(release string) bool {
+	r := strings.ToLower(release)
+	return strings.Contains(r, "microsoft") || strings.Contains(r, "wsl")
+}
+
 // supported says whether keelbox can set the machine up, and if not why.
-func (f machineFacts) supported() error {
+func (f machineFacts) supported(box string) error {
 	m, err := manifest.ForChannel("stable")
 	if err != nil {
 		return err
 	}
-	if f.OSID != "ubuntu" {
-		os := strings.TrimSpace(f.OSID + " " + f.OSVersion)
-		if os == "" {
-			os = "not Linux"
-		}
-		return fmt.Errorf("keelbox sets up Ubuntu %s, and this is %s", strings.Join(m.OS.Ubuntu, " or "), os)
+	if !f.WSL && f.OSID == "ubuntu" && contains(m.OS.Ubuntu, f.OSVersion) {
+		return nil
 	}
-	if !contains(m.OS.Ubuntu, f.OSVersion) {
-		return fmt.Errorf("keelbox sets up Ubuntu %s, and this is Ubuntu %s; upgrade it (sudo do-release-upgrade) or install a supported release", strings.Join(m.OS.Ubuntu, " or "), f.OSVersion)
+	os := strings.TrimSpace(f.OSID + " " + f.OSVersion)
+	switch {
+	case f.WSL:
+		os = "Windows Subsystem for Linux (WSL)"
+	case f.OSID == "ubuntu":
+		os = "Ubuntu " + f.OSVersion
+	case os == "":
+		os = "an unidentified system"
 	}
-	return nil
+	return fmt.Errorf("keelbox sets up Ubuntu %s, and this is %s. Use an Ubuntu VM or another Ubuntu machine. To set it up over SSH, run %s --provider ssh",
+		strings.Join(m.OS.Ubuntu, " or "), os, strings.TrimSpace("keelbox up "+box))
 }
 
 func contains(list []string, s string) bool {

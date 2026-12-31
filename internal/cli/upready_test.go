@@ -62,6 +62,10 @@ func agentPermissions(mode string) func(*config.Config) {
 
 func noTmux(cfg *config.Config) { no := false; cfg.Sessions.Tmux = &no }
 
+func withAlerts(cfg *config.Config) {
+	cfg.Notify.Channels = []config.Channel{{Name: "team", Type: config.ChannelWebhook, Format: "json", URLFile: config.OnBox}}
+}
+
 // readyState is one end of keelbox up: the box, what is left, and whether
 // this computer has applied to it over the tailnet.
 type readyState struct {
@@ -88,7 +92,7 @@ func readyStates(t *testing.T) map[string]readyState {
 		"done": {cfg: readyConfig(t, done), reached: true, took: "in 4m48s"},
 		"skipped": {cfg: readyConfig(t, skipped), took: "in 3m12s",
 			st: upState{Address: "203.0.113.7", Left: []string{"tailscale", config.AgentClaudeCode, config.AgentCodex, "gh"}}},
-		"local": {cfg: readyConfig(t, thisMachine("workstation")), took: "in 2m05s"},
+		"local": {cfg: readyConfig(t, thisMachine("workstation"), withAlerts), took: "in 2m05s"},
 	}
 }
 
@@ -137,8 +141,8 @@ func TestReadyGolden(t *testing.T) {
 }
 
 // At every width the screen fits the terminal, the card's border is one
-// straight line, and the words are the plain text's in the same order:
-// nothing is cut, dropped or broken inside a word.
+// straight line, and the words are the plain text's in the same order.
+// Only the guide's scheme may be left off where it would not fit.
 func TestReadyFitsEveryWidth(t *testing.T) {
 	words := func(s string) []string {
 		s = strings.NewReplacer("╭", " ", "╮", " ", "╰", " ", "╯", " ", "│", " ", "─", " ", "✓", " ").Replace(ui.Strip(s))
@@ -146,8 +150,12 @@ func TestReadyFitsEveryWidth(t *testing.T) {
 		return strings.Fields(s)
 	}
 	for name, r := range readyStates(t) {
-		want := strings.Join(words(plainText(r)), " ")
+		plain := strings.Join(words(plainText(r)), " ")
 		for w := 48; w <= 200; w++ {
+			want := plain
+			if w < 52 { // the full guide URL needs 45 columns plus the indent, border and spare column
+				want = strings.Replace(want, "https://keelbox.dev/", "keelbox.dev/", 1)
+			}
 			for _, ss := range []ui.Style{liveStyle(w), colourStyle(w)} {
 				got := r.render(ss)
 				border := 0
@@ -284,24 +292,27 @@ func TestReadyReachSentence(t *testing.T) {
 		"pending, stale proof": {ssh(nil), pending, true,
 			"The box is not on your tailnet yet, so public SSH still depends on your firewall. It closes after keelbox login lab tailscale, then keelbox apply lab."},
 		"no Tailscale": {ssh(noTailscale), upState{}, false,
-			"Without Tailscale you reach the box over SSH, which stays open subject to your firewall rules."},
+			"Without Tailscale you reach the box over SSH, which is open subject to your firewall rules."},
 		"kept open": {ssh(mode(config.PublicSSHOpen)), upState{}, true,
-			"The box is on your tailnet; SSH stays open subject to your firewall rules (host.firewall.public_ssh: open)."},
+			"The box is on your tailnet. SSH is open subject to your firewall rules (host.firewall.public_ssh: open)."},
 		"kept open, pending": {ssh(mode(config.PublicSSHOpen)), pending, false,
-			"The box is not on your tailnet yet; SSH stays open subject to your firewall rules (host.firewall.public_ssh: open)."},
+			"The box is not on your tailnet yet. SSH is open subject to your firewall rules (host.firewall.public_ssh: open)."},
 		"local": {local(nil), upState{}, false,
 			"The box is this machine. It is on your tailnet. SSH from the internet closes once keelbox apply lab reaches it over the tailnet from another computer; keelbox doctor lab says whether it has."},
 		"local, pending": {local(nil), pending, false,
 			"The box is this machine. It is not on your tailnet yet, so public SSH still depends on your firewall. It closes at the next keelbox apply from another machine on the tailnet, after keelbox login lab tailscale."},
 		"local, no Tailscale": {local(noTailscale), upState{}, false,
-			"The box is this machine. Without Tailscale its SSH stays open subject to your firewall rules."},
+			"The box is this machine. Without Tailscale its SSH is open subject to your firewall rules."},
 		"local, kept open": {local(mode(config.PublicSSHOpen)), upState{}, false,
-			"The box is this machine. It is on your tailnet; SSH stays open subject to your firewall rules (host.firewall.public_ssh: open)."},
+			"The box is this machine. It is on your tailnet. SSH is open subject to your firewall rules (host.firewall.public_ssh: open)."},
 	} {
 		if got := reachSentence(ui.Style{}, c.cfg, c.st, c.reached); got != c.want {
 			t.Errorf("%s:\n%q, want\n%q", name, got, c.want)
 		}
 		out := readyScreen(ui.Style{}, c.cfg, c.st, c.reached, "")
+		if c.cfg.PublicSSHMode() == config.PublicSSHOpen && strings.Contains(out, "closes public SSH") {
+			t.Errorf("%s: sign-in advice contradicts public_ssh: open\n%s", name, out)
+		}
 		if !strings.Contains(out, " "+c.want+"\n\nStart working:") {
 			t.Errorf("%s: the screen lacks the sentence:\n%s", name, out)
 		}
@@ -341,7 +352,7 @@ func TestReadyReadsTheTailnetRecord(t *testing.T) {
 }
 
 // The card's rows: this computer always, the Claude app only while Remote
-// Control runs, and the phone over the tailnet or at the box's address.
+// Control runs, and the alerts guide or a test for configured channels.
 func TestReadyStartRows(t *testing.T) {
 	isolate(t)
 	rc := serverBox("lab", "203.0.113.7")
@@ -349,29 +360,32 @@ func TestReadyStartRows(t *testing.T) {
 	noTS := serverBox("lab", "203.0.113.7")
 	noTS.NoTailscale = true
 	const (
-		attach    = "  This computer   keelbox attach lab\n                  opens the agent's terminal on the box. Close it and the work carries on; run it again to come back.\n"
-		app       = "\n  Claude app      Remote Control: the Code tab in the Claude app, or claude.ai/code. Sessions run on lab.\n"
-		phone     = "\n  Phone over SSH  add your phone's key to the box first:\n                  https://keelbox.dev/docs/guides/sessions\n"
-		phoneAddr = "\n  Phone over SSH  ssh agent@203.0.113.7 from an SSH app, once your phone's key is on the box:\n                  https://keelbox.dev/docs/guides/sessions\n"
+		attach = "  This computer   keelbox attach lab\n                  opens the agent's terminal on the box. Close it and the work carries on; run it again to come back.\n"
+		app    = "\n  Claude app      Remote Control: the Code tab in the Claude app, or claude.ai/code. Sessions run on lab.\n"
+		guide  = "\n  Alerts          The box can message your phone when an agent finishes or needs you. https://keelbox.dev/docs/guides/notifications\n"
+		test   = "\n  Alerts          keelbox notify test lab\n"
 	)
 	for name, c := range map[string]struct {
 		cfg  *config.Config
 		st   upState
 		want string // the card, after its title
 	}{
-		"Remote Control off": {readyConfig(t, serverBox("lab", "203.0.113.7")), upState{}, attach + phone},
-		"Remote Control on":  {readyConfig(t, rc), upState{}, attach + app + phone},
+		"Remote Control off": {readyConfig(t, serverBox("lab", "203.0.113.7")), upState{}, attach + guide},
+		"Remote Control on":  {readyConfig(t, rc), upState{}, attach + app + guide},
+		"channel configured": {readyConfig(t, rc, withAlerts), upState{}, attach + app + test},
 		"Remote Control waits on the sign-in": {readyConfig(t, rc), upState{Left: []string{config.AgentClaudeCode}},
-			attach + phone},
+			attach + guide},
 		"Remote Control waits on the first run": {readyConfig(t, rc), upState{Left: []string{"remote-control"}},
-			attach + phone},
+			attach + guide},
 		"tailnet pending": {readyConfig(t, rc), upState{Address: "203.0.113.7", Left: []string{"tailscale"}},
-			attach + app + phoneAddr},
-		"no Tailscale": {readyConfig(t, noTS), upState{}, attach + phoneAddr},
+			attach + app + guide},
+		"VM, tailnet pending": {readyConfig(t, config.StarterFor("lab", config.ProviderVM)), upState{Left: []string{"tailscale"}},
+			attach + guide},
+		"no Tailscale": {readyConfig(t, noTS), upState{}, attach + guide},
 		"no tmux": {readyConfig(t, serverBox("lab", "203.0.113.7"), noTmux), upState{},
-			"  This computer   keelbox ssh lab\n                  opens a shell as the agent on the box. sessions.tmux is off, so there is no session to come back to.\n" + phone},
+			"  This computer   keelbox ssh lab\n                  opens a shell as the agent on the box. sessions.tmux is off, so there is no session to come back to.\n" + guide},
 		"local": {readyConfig(t, thisMachine("lab")), upState{},
-			strings.Replace(attach, "on the box", "on this machine", 1) + phone},
+			strings.Replace(attach, "on the box", "on this machine", 1) + guide},
 	} {
 		out := readyScreen(ui.Style{}, c.cfg, c.st, false, "")
 		if !strings.Contains(out, "\n\nStart working:\n"+c.want+"\n") {
@@ -417,7 +431,7 @@ func TestReadyLeftToDo(t *testing.T) {
 		t.Errorf("the git identity alone:\n%s", only)
 	}
 	if out := readyScreen(ui.Style{}, readyConfig(t, serverBox("lab", "203.0.113.7")), upState{}, false, ""); strings.Contains(out, "Left to do") ||
-		!strings.Contains(out, "https://keelbox.dev/docs/guides/sessions\n\n  Check the box   keelbox doctor lab") {
+		!strings.Contains(out, "https://keelbox.dev/docs/guides/notifications\n\n  Check the box   keelbox doctor lab") {
 		t.Errorf("nothing left:\n%s", out)
 	}
 }
@@ -460,13 +474,12 @@ func TestReadyColours(t *testing.T) {
 	out := r.render(ss)
 	for what, styled := range map[string]string{
 		"the attach command": ss.Cmd("keelbox attach devbox-2"),
-		"the phone command":  ss.Cmd("ssh agent@203.0.113.7"),
 		"a sign-in command":  ss.Cmd("keelbox login devbox-2 codex"),
 		"the doctor command": ss.Cmd("keelbox doctor devbox-2"),
 		"the ls command":     ss.Dim("all boxes: ") + ss.Cmd("keelbox ls"),
 		"the admin shell":    ss.Cmd("keelbox ssh devbox-2 --admin"),
 		"the admin note":     ss.Dim("for anything that needs root; keelbox gives the agent no sudo"),
-		"the guide link":     "\x1b]8;;https://keelbox.dev/docs/guides/sessions\x1b\\" + ss.Info("https://keelbox.dev/docs/guides/sessions") + "\x1b]8;;\x1b\\",
+		"the guide link":     "\x1b]8;;https://keelbox.dev/docs/guides/notifications\x1b\\" + ss.Info("https://keelbox.dev/docs/guides/notifications") + "\x1b]8;;\x1b\\",
 		"a card label":       ss.Dim("This computer"),
 		"a label under it":   ss.Dim("Check the box"),
 		"Left to do":         "  " + ss.BoldAccent("Left to do") + "      join the tailnet",
@@ -475,6 +488,12 @@ func TestReadyColours(t *testing.T) {
 		if !strings.Contains(out, styled) {
 			t.Errorf("%s is not in its colour (%q):\n%s", what, styled, out)
 		}
+	}
+	if got := readyStates(t)["local"].render(ss); !strings.Contains(got, ss.Cmd("keelbox notify test workstation")) {
+		t.Errorf("the alerts test is not in its colour:\n%s", got)
+	}
+	if got := r.render(colourStyle(48)); !strings.Contains(got, ss.Link(ss.Info("keelbox.dev/docs/guides/notifications"), notificationsGuide)) {
+		t.Errorf("the short guide label lost its link:\n%s", got)
 	}
 	on := readyStates(t)["done"].render(ss)
 	if link := "\x1b]8;;https://claude.ai/code\x1b\\" + ss.Info("claude.ai/code") + "\x1b]8;;\x1b\\"; !strings.Contains(on, link) {

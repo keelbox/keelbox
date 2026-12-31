@@ -30,10 +30,12 @@ The test ignores mutes and quiet hours, and exits 1 if a channel fails. `keelbox
 
 ## What is sent
 
-The box sends a message when an agent finishes a turn, waits for your answer or stops on a usage limit or error. It also reports when a scheduled doctor check starts failing or passes again, a disk fills or memory runs out.
+Claude Code and Codex report finishes and requests for approval. keelbox ignores T3 Code helpers running under `~/.t3/caches`. Antigravity and OpenCode report finishes and errors only for the main conversation. Antigravity reports exhausted token budgets. OpenCode forwards permission requests from subagents too. See [event kinds](../reference/config.md#notify).
+
+The box also reports when a scheduled doctor check starts failing or passes again, a disk fills or memory runs out.
 
 You hear when the box changes size or comes back after an unclean shutdown, when updates or a reboot wait, when an apply ends with no computer following it and when a package request waits for `keelbox approve`.
 
 Each kind has a level (info, warn or urgent). A channel's `level` is the lowest it receives. `notify.mute` drops kinds you do not want, and during `notify.quiet_hours` messages below urgent wait for a digest. Every kind is listed under [events](../reference/config.md#events).
 
-An agent's message carries the box name, the CLI, the kind and reason, the project directory's name and the time. Prompts, conversations and file contents stay on the box. Each channel is a third party that sees what a message carries.
+An agent's message carries the box name, the CLI, the kind and reason, the project directory's name and the time. With `notify.agent_text: true`, Claude Code and Codex can also send up to 200 characters of notification text, which can name commands and files. Each channel sees what a message carries.

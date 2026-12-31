@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/bring"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
@@ -231,6 +233,27 @@ git clone -q ../remote.git env && (cd env && echo .env >> .git/info/exclude && t
 	for _, d := range []string{filepath.Join(root, "missing"), filepath.Join(root, "empty")} {
 		if p, ok := Parse(sh(root, script, d, "50", "8", "3")); !ok || p.Total != 0 || len(p.List) != 0 {
 			t.Errorf("%s: %+v", d, p)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		// A copied repository has its history but no evidence that a remote
+		// has the commits. Include subsequent local work in the same scan.
+		_, in, err := bring.Prepare(t.Context(), filepath.Join(dir, "noremote"), "copy", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer in.Close()
+		dest := t.TempDir()
+		if err := bring.Receive(t.Context(), dest, in); err != nil {
+			t.Fatal(err)
+		}
+		sh(dest, "set -e; cd copy; mkdir -p .git/info; echo .env >> .git/info/exclude; touch .env; echo more >> a")
+		p, ok := Parse(sh(root, script, dest, "50", "8", "3"))
+		if !ok || !p.Checked || p.Total != 1 || len(p.OnlyHere()) != 1 {
+			t.Fatalf("incomplete project scan: %+v", p)
+		}
+		if pr := p.List[0]; pr.Name != "copy" || !pr.Repo || !pr.NoRemote || pr.Unpushed != 1 || pr.Uncommitted != 2 || pr.Ignored != 1 {
+			t.Fatalf("copied project: %+v", pr)
 		}
 	}
 }

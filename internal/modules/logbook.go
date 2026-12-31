@@ -34,12 +34,13 @@ func (Logbook) Enabled(*config.Config) bool { return true }
 
 func (Logbook) Steps(e *engine.Env) []engine.Step {
 	data := appliedCopy(e)
-	return []engine.Step{
-		engine.DirStep("logbook-dir", logbook.Dir, 0o755, "root", "root"),
-		engine.DirStep("config-dir", "/etc/keelbox", 0o755, "root", "root"),
-		engine.FileStep("config-copy", engine.File{Path: ConfigPath, Content: data, Mode: 0o600}),
-		binaryStep(),
+	steps := []engine.Step{engine.DirStep("logbook-dir", logbook.Dir, 0o755, "root", "root")}
+	if !e.Cfg.PrimerEnabled() { // otherwise primer-dir already owns this directory
+		steps = append(steps, engine.DirStep("config-dir", "/etc/keelbox", 0o755, "root", "root"))
 	}
+	return append(steps,
+		engine.FileStep("config-copy", engine.File{Path: ConfigPath, Content: data, Mode: 0o600}),
+		binaryStep())
 }
 
 // binaryStep installs the running keelbox as /usr/local/bin/keelbox, so the
@@ -61,7 +62,7 @@ func binaryStep() engine.Step {
 		return !bytes.Equal(self, cur), nil
 	}
 	return engine.Step{
-		Name: "keelbox-binary",
+		Name: logbook.BinaryStep,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			d, err := differs(e)
 			if err != nil || !d {
@@ -79,7 +80,7 @@ func binaryStep() engine.Step {
 					return fmt.Errorf("keep the previous keelbox: %w", err)
 				}
 			}
-			return e.X.WriteFile(BinaryPath, self, 0o755, "root", "root")
+			return engine.FileStep("keelbox-binary", engine.File{Path: BinaryPath, Content: self, Mode: 0o755}).Apply(ctx, e)
 		},
 	}
 }
@@ -105,9 +106,9 @@ func (Logbook) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	if last == nil {
 		return append(run, warn("logbook", "last-apply", "no apply recorded yet"+retry))
 	}
-	detail := fmt.Sprintf("%s, %d change(s), %s ago", last.Result, len(last.Changes), time.Since(last.Time).Round(time.Second))
+	detail := fmt.Sprintf("%s, %s, %s ago", last.Result, plural(len(last.Changes), "change", "changes"), time.Since(last.Time).Round(time.Second))
 	if last.Result == "partial" && len(last.Failed) > 0 {
-		return append(run, fail("logbook", "last-apply", fmt.Sprintf("%s: %d step(s) failed, first %s/%s: %s", detail, len(last.Failed), last.Failed[0].Module, last.Failed[0].Step, last.Failed[0].Detail)+retry))
+		return append(run, fail("logbook", "last-apply", fmt.Sprintf("%s: %s failed, first %s/%s: %s", detail, plural(len(last.Failed), "step", "steps"), last.Failed[0].Module, last.Failed[0].Step, last.Failed[0].Detail)+retry))
 	}
 	if last.Result != "ok" {
 		return append(run, fail("logbook", "last-apply", detail+": "+last.Error+retry))

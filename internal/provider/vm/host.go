@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Host is what a VM needs to know of the computer it would run on.
@@ -57,7 +57,7 @@ func ThisHost(ctx context.Context, dir string) Host {
 		h.Virtualisation = h.Problem == ""
 	case "darwin":
 		read := func(name string, args ...string) string {
-			out, _ := exec.CommandContext(ctx, name, args...).Output()
+			out, _ := system.ParsedCommand(ctx, name, args...).Output()
 			return strings.TrimSpace(string(out))
 		}
 		major, _, _ := strings.Cut(read("/usr/bin/sw_vers", "-productVersion"), ".")

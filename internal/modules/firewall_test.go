@@ -445,6 +445,7 @@ func TestSSHWithLocalUFWRule(t *testing.T) {
 				t.Errorf("The LAN lost SSH. Got %v.", s.ufwAdded)
 			}
 			e.Cfg = testConfig(t, "")
+			e.Adopt = true
 			applyVia(t, e, overTailnet, "admin")
 			if f := publicSSHFinding(e, "public-ssh-firewall"); f.Level != engine.LevelOK {
 				t.Errorf("A local rule should not admit outside traffic. Got %+v.", f)
@@ -543,6 +544,16 @@ func TestLocalSSHFirstStart(t *testing.T) {
 			})
 			e := simEnv(t, s, testConfig(t, ""))
 			e.SSHConnection = ""
+			if state == "iU" {
+				// On 24.04 the removed server's socket can survive the unpack.
+				s.units["ssh.socket"] = true
+				err := CheckAccess(t.Context(), e)
+				if err == nil || !strings.Contains(err.Error(), "sudo systemctl stop ssh.socket at the machine itself") ||
+					strings.Contains(err.Error(), "dpkg --configure") || s.has(sshdDropIn) || s.Ran("apt-get") {
+					t.Fatalf("Expected the console fix before setup. Got %v.", err)
+				}
+				s.units["ssh.socket"] = false
+			}
 			if err := CheckAccess(t.Context(), e); err != nil || s.has(sshdDropIn) {
 				t.Fatalf("Review must plan the first start without changing SSH. Got %v.", err)
 			}
@@ -783,15 +794,16 @@ func TestLocalSSHUnknownClient(t *testing.T) {
 		return it.Group == engine.ImpactCuts && strings.Contains(it.Detail, "apply stops before changes") &&
 			strings.Contains(it.Detail, "yours is unknown") && strings.Contains(it.Detail, "OpenSSH shell outside tmux, screen, zellij and your editor") &&
 			strings.Contains(it.Detail, "without sudo") && strings.Contains(it.Detail, "text console (Ctrl+Alt+F3)") &&
-			strings.Contains(it.Detail, "web terminal, ssh localhost") && strings.Contains(it.Detail, "systemd, cron, Ansible or cloud-init") &&
-			strings.Contains(it.Detail, "keelbox apply testbox from another computer") && !strings.Contains(it.Detail, "prepend allow from")
+			strings.Contains(it.Detail, "web terminal") && strings.Contains(it.Detail, "ssh localhost") &&
+			strings.Contains(it.Detail, "systemd unit, cron, Ansible or cloud-init") && !strings.Contains(it.Detail, "ufw prepend") &&
+			strings.Contains(it.Detail, "another computer") && strings.Contains(it.Detail, "keelbox apply testbox")
 	}) {
 		t.Error("Review should tell the owner how to retry from their login shell.")
 	}
 	// Neither the review nor --adopt can accept a lockout nobody can see.
 	for _, accept := range []func(){func() {}, func() { e.AcceptImpact = true }, func() { e.Adopt = true }} {
 		accept()
-		if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "yours is unknown") || s.Ran("apt-get") {
+		if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "yours is unknown") || strings.Contains(err.Error(), "allow from") || s.Ran("apt-get") {
 			t.Fatalf("Setup should stop before changes. Got %v.", err)
 		}
 	}
@@ -809,6 +821,17 @@ func TestLocalSSHUnknownClientOpen(t *testing.T) {
 	applyVia(t, e, "", "ubuntu")
 	if !s.ufw["enable"] || !s.ufw["ssh"] {
 		t.Fatal("Setup should enable UFW with a public SSH rule.")
+	}
+}
+
+func TestLocalSSHUnknownPort(t *testing.T) {
+	s := newSim(t)
+	s.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
+	s.OK("ip -o addr show", "2: eth0 inet6 2001:db8::1/64 scope global\n")
+	e := simEnv(t, s, testConfig(t, ""))
+	e.SSHConnection, e.LocalSSHConnection = "", "2001:db8::2 50000 2001:db8::1 bad"
+	if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "OpenSSH") || !strings.Contains(err.Error(), "keelbox apply testbox") {
+		t.Errorf("An invalid port must give the unknown client a way to retry: %v", err)
 	}
 }
 
@@ -931,6 +954,13 @@ func TestLocalSSHRuleFamiliesPerPort(t *testing.T) {
 	if err != nil || !strings.Contains(plan.cut, "sudo ufw allow 2222/tcp") || strings.Contains(plan.cut, " 22/tcp") {
 		t.Fatalf("Only port 2222 loses IPv6 when switching to default deny. Got %+v and %v.", plan, err)
 	}
+	// A separate daemon on 2222 gets no new rule in either family.
+	s.listening = `tcp LISTEN 0 128 *:2222 *:* users:(("dropbear",pid=5,fd=3))`
+	e.SSHClientUnknown, e.Adopt = true, true
+	if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "IPv6") ||
+		!strings.Contains(err.Error(), "2222/tcp") || !strings.Contains(err.Error(), "yours is unknown") {
+		t.Fatalf("The IPv4 rule alone cannot admit an unknown client. Got %v.", err)
+	}
 }
 
 func TestLocalSSHOwnerRuleWithIPv6Off(t *testing.T) {
@@ -1010,15 +1040,15 @@ func TestLocalSSHClosingPublicRule(t *testing.T) {
 
 func TestLocalSSHUnknownRemoval(t *testing.T) {
 	for _, tt := range []struct {
-		name, port, proto, session string
-		closed, stop               bool
+		name, port, proto string
+		closed, stop      bool
 	}{
-		{"already restricted", "8080", "tcp", "", false, false},
-		{"already closed", "8080", "tcp", "", true, false},
-		{"UDP", "22", "udp", "", true, false},
-		{"SSH", "22", "tcp", "", true, true},
-		{"SSH in range before deny", "21:23", "tcp", "", false, true},
-		{"inherited SSH port", "2220:2222", "tcp", "203.0.113.5 50000 192.0.2.10 2222", false, true},
+		{"already closed", "8080", "tcp", true, false},
+		{"already restricted", "8080:8090", "tcp", false, false},
+		{"UDP", "22", "udp", true, false},
+		{"SSH", "22", "tcp", true, true},
+		{"second listener", "2220:2222", "tcp", true, true},
+		{"exposes a refusal before a global allow", "21:23", "tcp", false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSim(t)
@@ -1032,40 +1062,144 @@ func TestLocalSSHUnknownRemoval(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else if tt.stop {
-				s.ufwAdded = append(s.ufwAdded, "ufw deny from 192.0.2.0/24", "ufw allow 22/tcp")
+				s.ufwAdded = append(s.ufwAdded, "ufw deny from 192.0.2.0/24", "ufw allow OpenSSH", "ufw allow 2222/tcp")
 			} else {
 				s.ufwAdded = append(s.ufwAdded, "ufw allow in on eth0")
 			}
-			e.SSHConnection, e.LocalSSHConnection, e.SSHClientUnknown = "", tt.session, true
-			e.Adopt = true
-			err := CheckApplyAccess(t.Context(), e)
+			e.SSHConnection, e.SSHClientUnknown, e.Adopt = "", true, true
+			_, err := firewallPlan(t.Context(), e, []int{22, 2222})
 			if (err != nil) != tt.stop || err != nil && !strings.Contains(err.Error(), "yours is unknown") {
-				t.Fatalf("Unexpected decision for an unknown client. Got %v.", err)
+				t.Fatalf("Unexpected decision for an unknown client: %v", err)
+			}
+			if tt.stop {
+				port := "22"
+				if tt.port == "2220:2222" {
+					port = "2222"
+				}
+				want := `This apply would remove the UFW rule "keelbox allow old" from 192.0.2.0/24 covering SSH on ` + port + "/tcp. UFW could block SSH clients and yours is unknown."
+				if !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "run keelbox apply testbox") {
+					t.Errorf("Expected the rule, SSH port and fix. Got %v.", err)
+				}
 			}
 		})
 	}
 }
 
+func TestLocalSSHUnknownRetiredPort(t *testing.T) {
+	s := newSim(t)
+	s.ufw["enable"], s.ufw["ssh"] = true, true
+	s.ufwAdded = []string{"ufw allow 2222/tcp comment 'keelbox ssh'"}
+	e := simEnv(t, s, testConfig(t, ""))
+	e.SSHConnection, e.SSHClientUnknown = "", true
+	const want = `This apply would remove the UFW rule "keelbox ssh" for 2222/tcp. UFW could block SSH clients and yours is unknown.`
+	for _, e.Adopt = range []bool{false, true} {
+		if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("Expected the retired rule and port. Got %v.", err)
+		}
+	}
+}
+
+func TestLocalSSHUnknownSecondDaemon(t *testing.T) {
+	for _, tt := range []struct {
+		process, port, proto string
+		stop, warn           bool
+	}{
+		{"dropbear", "2222", "tcp", true, false},
+		{"sshd", "2220:2223", "tcp", true, false},
+		{"sshd", "2222", "udp", false, false},
+		{"nginx", "2222", "tcp", false, false},
+		{"", "2222", "tcp", false, true},
+	} {
+		t.Run(tt.process+"/"+tt.proto, func(t *testing.T) {
+			s := newSim(t)
+			s.ufw["enable"], s.ufw["ssh"] = true, true
+			s.ufwAdded = []string{"ufw allow from 192.0.2.0/24 to any port " + tt.port + " proto " + tt.proto + " comment 'keelbox allow old'"}
+			s.listening = "tcp LISTEN 0 128 *:2222 *:*"
+			if tt.process != "" {
+				s.listening += ` users:(("` + tt.process + `",pid=5,fd=3))`
+			}
+			e := simEnv(t, s, testConfig(t, ""))
+			e.SSHConnection, e.SSHClientUnknown, e.Adopt = "", true, true
+			if err := CheckApplyAccess(t.Context(), e); (err != nil) != tt.stop {
+				t.Errorf("Unexpected decision without an inventory. Got %v.", err)
+			}
+			inv := inventory.Collect(t.Context(), s)
+			s.Calls = nil
+			_, items := engine.Impact(t.Context(), e, All(), inv)
+			var stop, warn bool
+			for _, it := range items {
+				if it.Subject == "access check" && strings.Contains(it.Detail, "yours is unknown") &&
+					strings.Contains(it.Detail, `"keelbox allow old" from 192.0.2.0/24 covering SSH on 2222/tcp`) {
+					stop = true
+				}
+				if it.RemovesAllow && strings.Contains(it.Detail, "2222/tcp") && strings.Contains(it.Detail, "SSH") {
+					warn = true
+				}
+			}
+			if stop != tt.stop || warn != tt.warn || s.Ran("ss ") {
+				t.Errorf("Review stopped: %t, warned: %t, repeated the listener probe: %t", stop, warn, s.Ran("ss "))
+			}
+			e.SSHClientUnknown, e.LocalSSHConnection = false, overPublic
+			if err := CheckApplyAccess(t.Context(), e); err != nil {
+				t.Errorf("A known client on port 22 can still connect: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalSSHUnknownEnablingUFW(t *testing.T) {
+	for _, rule := range []string{
+		"allow from 192.0.2.0/24", "allow in on eth0", "allow in on eth0 to any app OpenSSH",
+		"allow from 192.0.2.5 to any port 21:23 proto any", "deny in on eth0 to any app Unknown",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			s := newSim(t)
+			s.ufwAdded = []string{"ufw " + rule}
+			s.Fail("ufw app info Unknown")
+			e := simEnv(t, s, testConfig(t, ""))
+			e.SSHConnection, e.SSHClientUnknown, e.Adopt = "", true, true
+			if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "yours is unknown") {
+				t.Errorf("Enabling UFW could block a client: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalSSHListenerCheck(t *testing.T) {
+	s := newSim(t)
+	s.Fail("ss -Hltunp")
+	e := simEnv(t, s, testConfig(t, ""))
+	e.SSHConnection, e.SSHClientUnknown, e.Adopt = "", true, true
+	if _, err := engine.Apply(t.Context(), e, All()); err == nil || !strings.Contains(err.Error(), "sudo ss -Hltunp") ||
+		!strings.Contains(err.Error(), "keelbox apply testbox") || s.Ran("apt-get") || s.ufw["enable"] {
+		t.Fatalf("An unreadable listener list must stop setup before changes. Got %v.", err)
+	}
+	s.Calls = nil
+	e.Listeners = []inventory.Listener{{Process: "dropbear", Proto: "tcp", Port: 2222}, {Process: "sshd", Proto: "tcp", Port: 2022}}
+	s.ufwAdded = []string{"ufw allow 2222/tcp"}
+	if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "2022/tcp") || strings.Contains(err.Error(), "2222/tcp") || s.Ran("ss ") {
+		t.Fatalf("The inventory should identify only the restricted listener. Got %v.", err)
+	}
+	s.ufwAdded = append(s.ufwAdded, "ufw allow 2022/tcp")
+	applyVia(t, e, "", "ubuntu")
+	if !s.ufw["enable"] || !s.ufw["ssh"] || s.Ran("ufw allow 2222") || s.Ran("ufw allow 2022") {
+		t.Fatal("Only the managed SSH port should need a new rule.")
+	}
+}
+
 func TestRemoteSSHLoopback(t *testing.T) {
 	s := newSim(t)
-	s.ufwAdded = []string{"ufw allow from 192.0.2.5 to any port 22 proto tcp"}
+	s.ufwAdded = []string{"ufw deny 22/tcp"}
 	e := simEnv(t, s, testConfig(t, ""))
-	e.Adopt = true
+	e.Adopt = true // Accept the restriction on other clients.
 	for _, conn := range []string{"127.0.0.1 50000 127.0.0.1 22", "::1 50000 ::1 22"} {
 		e.SSHConnection = conn
 		if err := CheckApplyAccess(t.Context(), e); err != nil {
-			t.Errorf("A remote apply through a forward should still work over %s. Got %v.", conn, err)
+			t.Errorf("A remote apply through a loopback forward should still work. Got %v.", err)
 		}
 	}
 	s.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
 	e.SSHConnection = "::1 50000 ::1 22"
-	state, err := readUFW(t.Context(), e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := state.admits(e, 22, false, false, false); !ok {
-		t.Error("UFW accepts loopback with IPV6=no.")
-	}
 	if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "IPV6=yes") {
 		t.Errorf("A remote apply must still check IPv6 support. Got %v.", err)
 	}
@@ -1114,6 +1248,26 @@ func TestUFWSSHOrderedCuts(t *testing.T) {
 	}
 }
 
+func TestSSHRestrictionOmitsRemovedSources(t *testing.T) {
+	s := newSim(t)
+	s.ufwAdded = []string{
+		"ufw allow from 192.168.0.0/16 to any port 22 proto tcp comment 'keelbox allow ssh-lan'",
+		"ufw allow from 198.51.100.0/24 to any port 21:23 proto tcp comment 'keelbox allow old'",
+		"ufw allow from 203.0.113.5 to any port 22 proto tcp",
+	}
+	e := simEnv(t, s, testConfig(t, ""))
+	for _, step := range []engine.Step{accessCheckStep(), firewallStep(), publicSSHStateStep()} {
+		st, err := step.Check(t.Context(), e)
+		if err != nil || !strings.Contains(st.Detail, "from 203.0.113.5") || strings.Contains(st.Detail, "192.168.") || strings.Contains(st.Detail, "198.51.") {
+			t.Errorf("%s should list only the remaining source. Got %q, %v.", step.Name, st.Detail, err)
+		}
+	}
+	s.AddFile(PublicSSHStatusPath, `{"ports":[22],"state":"restricted","reason":"from 192.168.0.0/16"}`, 0644)
+	if st, err := publicSSHStateStep().Check(t.Context(), e); err != nil || st.OK {
+		t.Errorf("A stale restriction must be updated. Got %+v, %v.", st, err)
+	}
+}
+
 func TestUFWSSHAdmissionDoesNotAddListeners(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, ""))
@@ -1148,4 +1302,58 @@ func TestUFWReviewWithSecondFactor(t *testing.T) {
 	if !slices.Contains(subjects, "SSH access") || !slices.Contains(subjects, "SSH sign-in") {
 		t.Fatalf("Review must show both changes. Got %v.", subjects)
 	}
+}
+
+func TestRetiredSSHPortConsent(t *testing.T) {
+	for _, proc := range []string{"sshd", "dropbear", "nginx", ""} {
+		t.Run(proc, func(t *testing.T) {
+			s := newSim(t)
+			e := applied(t, s, "auto")
+			ctx := t.Context()
+			const rule = "ufw allow 2222/tcp comment 'keelbox ssh'"
+			s.ufwAdded = append(s.ufwAdded, rule)
+			if proc != "" {
+				s.listening = `tcp LISTEN 0 128 *:2222 *:* users:(("` + proc + `",pid=5,fd=3))`
+			}
+			want := proc == "sshd" || proc == "dropbear"
+			if err := CheckApplyAccess(ctx, e); (err != nil) != want || err != nil && !strings.Contains(err.Error(), "keelbox apply testbox --adopt") {
+				t.Fatalf("repeat apply without inventory: %v", err)
+			}
+			inv := inventory.Collect(ctx, s, overPublic)
+			s.Calls = nil
+			_, items := engine.Impact(ctx, e, All(), inv)
+			cut := slices.ContainsFunc(items, func(it engine.ImpactItem) bool {
+				return it.Group == engine.ImpactCuts && it.Gate && it.Subject == "SSH access" &&
+					strings.Contains(it.Detail, "2222/tcp") && strings.Contains(it.Detail, proc) && strings.Contains(it.Detail, "sudo ufw prepend allow")
+			})
+			if cut != want || want && s.Ran("ss ") {
+				t.Fatalf("review: %+v", items)
+			}
+			if want {
+				if err := firewallStep().Apply(ctx, e); err == nil || !slices.Contains(s.ufwAdded, rule) {
+					t.Fatal("removed the live SSH rule without consent")
+				}
+				e.AcceptImpact = true
+			}
+			if err := firewallStep().Apply(ctx, e); err != nil || slices.Contains(s.ufwAdded, rule) {
+				t.Fatalf("did not retire the rule: %v", err)
+			}
+		})
+	}
+}
+
+func TestUFWAtBoot(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	delete(s.units, "enabled:ufw.service")
+	s.Calls = nil
+	ctx := t.Context()
+	doctorRow(t, engine.Doctor(ctx, e, All()), "host", "firewall-active", engine.LevelFail, "ufw.service", "keelbox apply testbox")
+	if s.Ran("systemctl enable ufw.service") {
+		t.Fatal("doctor changed boot settings")
+	}
+	if r, err := engine.Apply(ctx, e, All()); err != nil || !s.Ran("systemctl enable ufw.service") || s.Ran("ufw --force enable") {
+		t.Fatalf("repair: %v %v", r.Changes, err)
+	}
+	doctorRow(t, engine.Doctor(ctx, e, All()), "host", "firewall-active", engine.LevelOK, "enabled at boot")
 }

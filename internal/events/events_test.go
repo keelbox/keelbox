@@ -180,7 +180,7 @@ func TestReadAgent(t *testing.T) {
 	if r, err := ReadAgent(x, u, "acme", now); err != nil || len(r.Events) != 0 {
 		t.Fatalf("no file: %+v %v", r, err)
 	}
-	data := agentLine("agent-done", t0) +
+	data := agentLine(IdleKind, t0) + agentLine(WorkingKind, t0) + agentLine("agent-done", t0) +
 		agentLine("doctor-failed", t0.Add(time.Second)) + // a root kind: forged
 		agentLine("agent-needs-input", t0.Add(2*time.Second), `"reason":"permission"`) +
 		agentLine("agent-done", t0.Add(3*time.Second), `"level":"urgent"`) + // unknown field

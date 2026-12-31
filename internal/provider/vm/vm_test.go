@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -643,7 +644,20 @@ func TestLimactlThatHangs(t *testing.T) {
 	}
 }
 
+type proxyRequired struct{}
+
+func (proxyRequired) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 407, Status: "407 Proxy Authentication Required", Body: http.NoBody}, nil
+}
+
 func TestDownloads(t *testing.T) {
+	t.Run("company proxy", func(t *testing.T) {
+		v, _ := vmtest.New(t)
+		v.HTTP.Transport = proxyRequired{}
+		if _, err := v.Create(t.Context(), "devbox", guest); err == nil || !strings.Contains(err.Error(), "company proxy") || !strings.Contains(err.Error(), "HTTPS_PROXY") {
+			t.Fatalf("create: %v", err)
+		}
+	})
 	ctx := context.Background()
 	t.Run("one image at a time", func(t *testing.T) {
 		v, l := vmtest.New(t)

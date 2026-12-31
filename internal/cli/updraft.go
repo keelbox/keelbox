@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/keelbox/keelbox/internal/config"
 )
 
 // upDraft is what keelbox up has been told before it writes anything: the
@@ -21,6 +23,8 @@ type upDraft struct {
 	Box     string            `json:"box,omitempty"`
 	Answers map[string]string `json:"answers"`
 	Updated time.Time         `json:"updated"`
+	// Earlier builds saved the basics' defaults as if the user chose them.
+	ExplicitSetupAnswers bool `json:"explicit_setup_answers,omitempty"`
 }
 
 func draftPath() string { return filepath.Join(configDir(), "up-draft.json") }
@@ -35,12 +39,24 @@ func loadDraft() (upDraft, bool) {
 		return upDraft{}, false
 	}
 	if d.Answers["provider"] == viaLocal && localUnsupported("") != nil {
-		// Kept by a keelbox that offered this machine on a Mac: carrying
+		// Kept when this machine was offered as a box: carrying
 		// on with it would only be refused again, so the question is asked.
 		delete(d.Answers, "provider")
 	}
 	if d.Answers["provider"] == viaVM && vmHost(context.Background()).Unsupported() != "" {
 		delete(d.Answers, "provider")
+	}
+	// Before the setup question the wizard recorded open even when
+	// it had never asked. A new box still needs an explicit answer.
+	if d.Answers["setup"] == "" && d.Answers["outbound"] == config.OutboundOpen {
+		delete(d.Answers, "outbound")
+	}
+	if !d.ExplicitSetupAnswers && d.Answers["setup"] == "basics" {
+		for key, value := range map[string]string{"gh": "false", "remote-control": "false", "auto-reboot": config.AutoRebootNever} {
+			if d.Answers[key] == value {
+				delete(d.Answers, key)
+			}
+		}
 	}
 	if len(d.Answers) == 0 {
 		return upDraft{}, false

@@ -9,6 +9,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
+	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -114,7 +115,7 @@ func updates(ctx context.Context, e *engine.Env, st *State, now time.Time) *snap
 func raiseUpdates(e *engine.Env, u *UpdatesState, reason string, now time.Time) {
 	var parts []string
 	if u.Known && u.Security > 0 {
-		parts = append(parts, fmt.Sprintf("%d security update(s) waiting (unattended-upgrades installs them daily)", u.Security))
+		parts = append(parts, plain.Count(u.Security, "security update")+" waiting for the daily run")
 	}
 	if u.Reboot != nil {
 		parts = append(parts, "an installed update needs a reboot")

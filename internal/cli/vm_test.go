@@ -404,6 +404,8 @@ func TestVMDestroyAccess(t *testing.T) {
 		"  GitHub     if you signed in to GitHub on it, revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications\n"+
 		"  Claude     if you signed in to Claude on it, revoke the box's sign-in in your Claude account settings\n"+
 		"  OpenAI     revoke the box's sign-in in your ChatGPT or OpenAI account settings\n"+
+		"  Google     if you signed in to Antigravity on it, review access in your Google account and revoke the box's sign-in\n"+
+		"  OpenCode   if you signed in to OpenCode on it, revoke access with each provider you connected\n"+
 		"  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent\n",
 		"destroy", "devbox", "--yes", "--discard-work")
 	if strings.Contains(out, "server") ||
@@ -641,7 +643,7 @@ func TestUpVM(t *testing.T) {
 	laptopKey(t, home)
 	onMac(t)
 	r := &fakeRunner{signed: true}
-	code, out := upWith(t, r, script(
+	code, out := upWithChoices(t, r, script(
 		"3",      // where: a VM on this computer
 		"devbox", // name
 		"n",      // not the suggested size
@@ -650,9 +652,11 @@ func TestUpVM(t *testing.T) {
 		"12",     // memory
 		"",       // disk: 64
 		"2",      // start at login
+		"",       // Everything
 		"",       // agents: both
 		"",       // GitHub CLI
 		"",       // Tailscale
+		"",       // The internet only
 		"",       // go ahead
 		"n",      // Remote Control
 	), "up")
@@ -666,7 +670,7 @@ func TestUpVM(t *testing.T) {
 	if cfg.PublicSSHMode() != config.PublicSSHLAN || st.Via != viaVM {
 		t.Errorf("public_ssh %s, via %s", cfg.PublicSSHMode(), st.Via)
 	}
-	for _, want := range []string{"4 to 28 GB of memory", "about 650 MB", "It pauses while the host sleeps", "This computer and your tailnet reach it", "keelbox stop devbox"} {
+	for _, want := range []string{"Root services in the VM", "keelbox network devbox --open", "4 to 28 GB of memory", "about 650 MB", "It pauses while the host sleeps", "This computer and your tailnet reach it", "keelbox stop devbox"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}

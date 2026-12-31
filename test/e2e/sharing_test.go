@@ -234,7 +234,7 @@ agents: []
 
 	// up keeps the two services and proposes limits.
 	h := newUpHome(t)
-	out, code := h.kb(t, "up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
+	out, code := h.kb(t, "up", box, "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
 		"--agents", "claude-code", "--gh=false", "--tailscale=false", "--lan-ports", "unifi,jellyfin", "--skip-sign-in", "--adopt", "--yes")
 	if code != 0 && code != 3 {
 		t.Fatalf("up (exit %d):\n%s", code, out)

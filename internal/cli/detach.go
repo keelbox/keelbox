@@ -14,6 +14,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/events"
 	"github.com/keelbox/keelbox/internal/logbook"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/runlock"
@@ -73,6 +74,10 @@ func startRun(ctx context.Context, env *engine.Env, o options, stdout, stderr io
 		return 1
 	} else {
 		l.Unlock()
+	}
+	if err := modules.WaitForUpgrades(ctx, env); err != nil {
+		fail(stderr, err)
+		return 1
 	}
 	exe, err := os.Executable()
 	if err != nil {

@@ -28,6 +28,12 @@ Drop remaining new DNAT connections. Require [both matches](https://man7.org/lin
 
 Discovered Docker bridges take precedence over these conventions, even a bridge named `lxdbr7`. A bridge with a returned name created after discovery can expose published ports until the guard runs again. [Direct routing](https://docs.docker.com/engine/network/port-publishing/#gateway-modes) skips DNAT on any bridge. Refresh the guard after creating a custom bridge, before publishing or routing to it. The two Docker prefixes can also catch unrelated interfaces.
 
+### Internet-only
+
+Inspect system Docker bridges even with Docker setup off. The outbound hook filters traffic entering on a custom bridge, except traffic staying on that bridge. Sharing a LAN bridge such as `br0` with Docker therefore blocks LAN connections forwarded to private VM addresses on other interfaces. Non-root host accounts need an exception for private container addresses on custom-named bridges.
+
+Allow 20 seconds to list and inspect networks, then retry once on failure. Watch makes one 10 second attempt for both the refresh and the snapshot, leaving its one-minute unit time to undo rules that break DNS. Its next run is the retry. Interface, route and DNS discovery still get five seconds. On a second failure warn and use the same names as when Docker is stopped. Combine the guard cache, boot file and live table because the cache omits some prefixes and an interrupted update can leave different rules on disk and in the kernel. Discard retained names when `docker.service` reports `not-found`. A successful discovery replaces them, including with an empty list.
+
 ### Review
 
 Read both NAT tables, skipping Docker's chains, local OUTPUT and explicitly exempt inputs. Ask `ip route get` once per distinct translated address, including destinations in `KUBE-*` chains. Skip `local` routes because INPUT handles delivery to the host. Use the same Go list as the script and give discovered Docker bridges precedence. Show up to five possible cuts plus a count of the rest, with first-apply consent. Keep unresolved destinations and failed lookups. Warn separately on unreadable NAT tables. This estimate misses native nftables forwards and cannot follow every chain, policy route or source restriction.
@@ -53,6 +59,8 @@ With `runtime.docker: false`, keep updating the guard while its unit is enabled.
 Ubuntu's `ufw-init-functions` with `MANAGE_BUILTINS=no` and `IPV6=yes` keeps other chains across reload, disable and enable. Docker's userland proxy uses INPUT. A published port on `docker0` answered over IPv6 with UFW disabled and briefly during reload. `MANAGE_BUILTINS=yes` flushes built-in chains. `IPV6=no` can replace the IPv6 filter table. Restarting Docker restores its iptables hooks after a flush and stops containers without a restart policy.
 
 On removal delete our jump and chain. A per-family marker under `/run` records creation of `DOCKER-USER` this boot. Only try to delete a marked chain. The kernel refuses deletion while it contains rules or has references.
+
+Uninstall verifies the cache and markers during planning and checks again before removal. Any guard file triggers cleanup with the embedded script, even if all installed files were edited. Keep and name edited scripts and units. Check only `-S KEELBOX-DOCKER` in each family. A successful read means the chain remains. Exit 4 or an incompatible chain also stops removal. An unrelated native rule in FORWARD must not prevent a retry. If the command is missing, warn that rules may remain until reboot and continue.
 
 ## Checks
 

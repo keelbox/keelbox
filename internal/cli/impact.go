@@ -47,15 +47,15 @@ type impactKeep struct {
 func (r impactReport) gated() []engine.ImpactItem {
 	var items []engine.ImpactItem
 	for _, it := range engine.Gated(r.Items) {
-		if it.Account == "" && (r.FirstApply || sshReview(it) || it.RemovesAllow) {
+		if it.Account == "" && (r.FirstApply || accessReview(it) || it.RemovesAllow) {
 			items = append(items, it)
 		}
 	}
 	return items
 }
 
-func sshReview(it engine.ImpactItem) bool {
-	return it.Subject == "SSH sign-in" || it.Subject == "SSH access"
+func accessReview(it engine.ImpactItem) bool {
+	return it.Subject == "SSH sign-in" || it.Subject == "SSH access" || it.Subject == "routing"
 }
 
 func collectImpact(ctx context.Context, e *engine.Env, mods []engine.Module) impactReport {
@@ -105,6 +105,7 @@ func PlanImpact(ctx context.Context, e *engine.Env, mods []engine.Module, asJSON
 }
 
 var groupTitle = map[engine.ImpactGroup]string{
+	engine.ImpactOpens:    "Opens access",
 	engine.ImpactCuts:     "Cuts off",
 	engine.ImpactReplaces: "Replaces",
 	engine.ImpactRestarts: "Restarts",
@@ -163,7 +164,7 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 			mark := "  "
 			if it.Gate && it.Account != "" {
 				mark, accounts = "! ", true
-			} else if it.Gate && (r.FirstApply || sshReview(it)) {
+			} else if it.Gate && (r.FirstApply || accessReview(it)) {
 				mark, marked = "* ", true
 			}
 			d := it.Detail
@@ -184,7 +185,7 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 	}
 	switch {
 	case marked && !r.FirstApply:
-		fmt.Fprintf(out, "\n* These SSH changes need explicit acceptance. Review before running keelbox apply %s --adopt\n", r.Box)
+		fmt.Fprintf(out, "\n* These access changes need explicit acceptance. Review before running keelbox apply %s --adopt\n", r.Box)
 	case marked && r.Adopted:
 		fmt.Fprintln(out, "\n* --adopt accepts these on the first apply.")
 	case marked:
@@ -193,7 +194,7 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 		fmt.Fprintln(out, "\nThe box has been applied before, so apply does not stop for these.")
 	}
 	if !onlyGated {
-		fmt.Fprintf(out, "\nIn all, %s; keelbox plan %s lists every step.\n", plural(r.Steps, "step changes", "steps change"), r.Box)
+		fmt.Fprintf(out, "\nIn all, %s. keelbox plan %s lists every change.\n", plural(r.Steps, "step changes", "steps change"), r.Box)
 	}
 }
 

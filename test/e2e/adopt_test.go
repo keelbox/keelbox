@@ -219,7 +219,7 @@ agents: []
 		{"keeps", "ufw", "UFW is on already: its "},
 		{"keeps", "docker", "the system Docker daemon and its 2 containers stay"},
 		{"keeps", "sam", "tmux runs as sam now: keelbox leaves it running"},
-		{"restarts", "sshd", "Keys only, no password or root logins"},
+		{"restarts", "sshd", "Keys only"},
 	}
 	for _, c := range checks {
 		if d, _, ok := r.find(c.group, c.subject); !ok || !strings.Contains(d, c.want) {
@@ -257,7 +257,7 @@ agents: []
 
 	// keelbox up without --adopt asks for it, and changes nothing.
 	h := newUpHome(t)
-	upArgs := []string{"up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
+	upArgs := []string{"up", box, "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
 		"--agents", "none", "--gh=false", "--tailscale=false", "--lan-ports", "all", "--yes"}
 	out, code := h.kb(t, upArgs...)
 	if code != 2 || !strings.Contains(out, "what the first apply would cut off or replace there (sam, docker)") || !strings.Contains(out, "--adopt") ||

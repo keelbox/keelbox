@@ -2,6 +2,17 @@
 
 The agent publishes a dev server from the box's loopback at an HTTPS URL, such as `https://acme.tail1234.ts.net:8401/`. The URL opens only from devices on your tailnet, the private Tailscale network between your devices.
 
+## Without Tailscale
+
+Previews need Tailscale. For a dev server on the box's port 3000, use an SSH tunnel instead. Run these commands on your laptop. Accept the `Include` line when asked so SSH uses the box's agent account and pinned host keys.
+
+```sh
+keelbox ssh-config
+ssh -N -L 3000:127.0.0.1:3000 acme.keelbox
+```
+
+Open `http://127.0.0.1:3000` on the laptop. Leave the terminal open until you finish, then press Ctrl-C.
+
 ## Before the first preview
 
 - The box is on the tailnet: `keelbox status acme` has a `tailnet` row. If not, run `keelbox login acme tailscale`.
@@ -35,6 +46,4 @@ keelbox ssh acme --admin
 sudo journalctl -u keelbox-previews.service -u keelbox-preview-caddy.service
 ```
 
-Without Tailscale, use an SSH tunnel: `ssh -N -L 3000:127.0.0.1:3000 agent@ADDRESS` serves the box's port 3000 at `http://localhost:3000`.
-
-`previews.enabled: false` stops keelbox managing previews and removes nothing ([files on the box](../reference/box-files.md)).
+`previews.enabled: false` stops keelbox managing previews and removes nothing ([files on the box](../reference/box-files.md)). To enable them on a box with Tailscale, set `previews.enabled: true` and run `keelbox apply acme`. If the status snapshot cannot tell which setting is off, `expose` also gives the SSH tunnel command.

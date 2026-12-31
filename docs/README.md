@@ -1,6 +1,6 @@
 # keelbox documentation
 
-keelbox sets up an Ubuntu machine as a box for AI coding agents. New to it? Follow the first page under Start: it takes you from installing keelbox to an agent at work. Come back to the other sections as you need them. Output shown on these pages is an example: names, prices and times will be yours.
+keelbox sets up an Ubuntu machine as a box for AI coding agents. Start with **Your first box** to go from installation to an agent at work. The examples use sample names, prices and times.
 
 ## Start
 
@@ -12,6 +12,7 @@ keelbox sets up an Ubuntu machine as a box for AI coding agents. New to it? Foll
 ## Other ways to set up
 
 - [A server you already have](guides/adopting-a-box.md): over SSH, or one you create with a cloud-config.
+- [Use a spare laptop](guides/spare-laptop.md) as a box at home.
 - [A box in a VM on Linux or macOS](guides/mac-vm.md): start, stop, sleep.
 - [A machine already in use, at home or this one](guides/machine-in-use.md): what changes on it, `plan --impact`, `--adopt`.
 - [Cloud sign-ins and permissions](guides/credentials.md): what to install, the sign-in command, what it can reach.
@@ -19,25 +20,25 @@ keelbox sets up an Ubuntu machine as a box for AI coding agents. New to it? Foll
 
 ## Use it
 
-Day-to-day work on a box that is set up.
-
-- [Sign in](guides/signing-in.md): `keelbox login` for Tailscale, Claude Code, Codex and GitHub.
-- [Attach, leave and come back](guides/sessions.md): `keelbox attach`, sessions, a phone.
-- [The Claude app](guides/remote-control.md): start sessions on the box with Remote Control.
+- [Sign in](guides/signing-in.md): `keelbox login` for Tailscale, Claude Code, Codex, Antigravity, OpenCode and GitHub.
+- [Attach, leave and come back](guides/sessions.md) from your computer with `keelbox attach`.
+- [The Claude app](guides/remote-control.md) starts separate Claude Code sessions on the box.
+- [Bring your project to a box](guides/bring-your-project.md) from your laptop.
 - [Work on the box: git, packages, root](guides/work-on-the-box.md): what the agent may change, `keelbox install`, `approve`.
 - [Preview a dev server](guides/previews.md): `keelbox expose`.
-- [Your computer's agents and your boxes](guides/agents-here.md): `agent-skill`, `ssh -- CMD`, `ssh-config`, `skills`.
+- [Your computer's agents and your boxes](guides/agents-here.md): `agent-skill`, `ssh -- CMD`, `ssh-config`, `settings`, `skills`.
 
 ## Look after it
 
 - [Check the box and fix problems](guides/troubleshooting.md): `status`, `doctor`, `ls`, and problems by symptom.
 - [Update keelbox and the agent CLIs](guides/upgrades.md): `update`, `self-update`, `apply`, `rollback`.
 - [Back up and restore](guides/backups.md): `keelbox backup`, `keelbox restore`.
-- [Notifications](guides/notifications.md): alerts from the box, `keelbox notify test`.
+- [Notifications](guides/notifications.md) can alert your phone when an agent finishes or needs you.
 - [Reports](guides/reports.md): problems the agent writes up for you to send.
 - [Change size or pause billing: resize, park and resume](guides/resize-park-resume.md)
+- [Limit what a box can reach](guides/limit-what-a-box-can-reach.md) with `keelbox network`.
 - [Closing public SSH, and getting back in when locked out](guides/public-ssh.md)
-- [Remove a box](guides/removing-a-box.md): `destroy`, `forget`, undoing keelbox on a machine you keep.
+- [Remove a box](guides/removing-a-box.md): `uninstall`, `destroy`, `forget`.
 
 ## Understand
 

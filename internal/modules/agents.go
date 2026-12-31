@@ -3,21 +3,20 @@ package modules
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
-// Agents installs the agent CLIs with each vendor's own installer, as the
-// agent, into its home, and runs Remote Control. The CLIs update as they
-// would on any computer: Claude Code by itself, Codex when the user says
-// yes to its prompt or runs codex update (docs/adr/0088-vendor-agent-clis.md).
-// It never signs in: the user runs each CLI's own login on the box, and
-// keelbox never reads, stores or proxies those credentials.
+// Agents installs CLIs in the agent's home and runs Remote Control.
+// Each vendor handles subsequent updates (ADRs 0088 and 0125). Only
+// the user signs in, through the vendor's command on their terminal.
 type Agents struct{}
 
 func (Agents) Name() string { return "agents" }
@@ -26,24 +25,18 @@ func (Agents) Name() string { return "agents" }
 // has it removed, whatever agents it has now.
 func (Agents) Enabled(*config.Config) bool { return true }
 
-// agentSpec describes one CLI's official install.
-type agentSpec struct {
-	id, bin, url, interp string
-	env                  []string
-}
-
-var agentSpecs = map[string]agentSpec{
-	config.AgentClaudeCode: {id: config.AgentClaudeCode, bin: "claude", url: "https://claude.ai/install.sh", interp: "bash"},
-	config.AgentCodex: {
-		id: config.AgentCodex, bin: "codex", url: "https://chatgpt.com/codex/install.sh", interp: "sh",
-		env: []string{"CODEX_NON_INTERACTIVE=1"},
-	},
-}
-
-// AgentBins are the commands of the agent CLIs keelbox installs, as a
-// person types them: claude, codex.
+// AgentBins lists commands as typed in a shell.
 func AgentBins() []string {
-	return []string{agentSpecs[config.AgentClaudeCode].bin, agentSpecs[config.AgentCodex].bin}
+	var bins []string
+	for _, a := range agentcli.All {
+		bins = append(bins, a.Bin)
+	}
+	return bins
+}
+
+func forCLI(id string, step engine.Step) engine.Step {
+	step.AgentCLI = id
+	return step
 }
 
 func (a Agents) Steps(e *engine.Env) []engine.Step {
@@ -56,13 +49,15 @@ func (a Agents) Steps(e *engine.Env) []engine.Step {
 		steps = append(steps, guard)
 	}
 	for _, id := range e.Cfg.Agents {
-		if spec, ok := agentSpecs[id]; ok {
-			steps = append(steps, agentStep(e.Cfg.Users.Agent.Name, spec))
+		if spec, ok := agentcli.Lookup(id); ok {
+			steps = append(steps, agentStep(e, spec))
 		}
 	}
 	steps = append(steps, oldStoreSteps()...)
 	if e.Cfg.RemoteControl() {
-		steps = append(steps, remoteControlSteps(e)...)
+		for _, step := range remoteControlSteps(e) {
+			steps = append(steps, forCLI(config.AgentClaudeCode, step))
+		}
 	}
 	return steps
 }
@@ -124,8 +119,8 @@ func oldStoreSteps() []engine.Step {
 func missingAgentCLIs(ctx context.Context, e *engine.Env) []string {
 	var out []string
 	for _, id := range e.Cfg.Agents {
-		if spec, ok := agentSpecs[id]; ok && !onAgentPath(ctx, e, spec.bin) {
-			out = append(out, spec.bin)
+		if spec, ok := agentcli.Lookup(id); ok && !onAgentPath(ctx, e, spec.Bin) {
+			out = append(out, spec.Bin)
 		}
 	}
 	return out
@@ -139,27 +134,47 @@ func onAgentPath(_ context.Context, e *engine.Env, bin string) bool {
 	return err == nil
 }
 
-// agentStep installs a CLI. Both CLIs update themselves, so the check is
-// that one is on the agent's PATH and runs, whatever its version: apply
-// never fights the vendor's updater by downgrading. One that does not run
-// (a cut-off self-update) is installed again.
-// The step is soft: a changed vendor installer fails this agent, not the box.
-func agentStep(user string, spec agentSpec) engine.Step {
+// A working CLI keeps its vendor updates. OpenCode needs the v2 plugin API.
+func agentStep(e *engine.Env, spec agentcli.Spec) engine.Step {
+	user := e.Cfg.Users.Agent.Name
+	arch := e.Facts.Arch
+	url := spec.Installer
+	var archive agentArchive
+	switch spec.ID {
+	case config.AgentAntigravity:
+		url = e.M.AntigravityURL(arch)
+		archive = agentArchive{agyDir + "/agy", "antigravity", "sha512sum", e.M.Antigravity.SHA512[arch]}
+	case config.AgentOpenCode:
+		url = e.M.OpenCodeURL(arch)
+		archive = agentArchive{"/.opencode/bin/opencode", "opencode", "sha256sum", e.M.OpenCode.SHA256[arch]}
+	}
 	return engine.Step{
-		Name: spec.id,
-		Soft: true,
-		User: user,
+		Name:     spec.ID,
+		AgentCLI: spec.ID,
+		Soft:     true,
+		User:     user,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			if onAgentPath(ctx, e, spec.bin) {
-				if _, err := versionOf(ctx, e, e.AgentTool(spec.bin)); err == nil {
+			if onAgentPath(ctx, e, spec.Bin) {
+				path := e.AgentTool(spec.Bin)
+				if spec.ID == config.AgentAntigravity && path != e.AgentUser().Home+"/.local/bin/agy" {
+					return engine.Status{}, fmt.Errorf("another agy takes precedence over the permission settings. Move %s aside as the agent and run keelbox apply %s", path, e.Cfg.Box)
+				}
+				if v, err := versionOf(ctx, e, path); err == nil {
+					if spec.ID == config.AgentOpenCode && !e.M.SupportsOpenCode(v) {
+						return engine.Status{}, fmt.Errorf("OpenCode needs the version 2 permission plugin. Run keelbox ssh %s -- opencode upgrade %s", e.Cfg.Box, e.M.OpenCode.Version)
+					}
 					return engine.Converged(), nil
 				}
-				return engine.Pending("reinstall %s for %s with %s: %s --version fails", spec.id, e.Cfg.Users.Agent.Name, spec.url, spec.bin), nil
+				return engine.Pending("reinstall %s for %s with %s: %s --version fails", spec.ID, user, url, spec.Bin), nil
 			}
-			return engine.Pending("install %s for %s with %s", spec.id, e.Cfg.Users.Agent.Name, spec.url), nil
+			return engine.Pending("install %s for %s with %s", spec.ID, user, url), nil
 		},
-		Apply: func(ctx context.Context, e *engine.Env) error {
-			user := e.Cfg.Users.Agent.Name
+		Apply: func(ctx context.Context, e *engine.Env) (err error) {
+			defer func() {
+				if err != nil {
+					err = fmt.Errorf("%w. Retry with keelbox apply %s", err, e.Cfg.Box)
+				}
+			}()
 			// The installer is downloaded to a file first, then run, so a
 			// truncated download cannot execute half a script.
 			dir, cleanup, err := tempDir(ctx, e, user)
@@ -167,36 +182,146 @@ func agentStep(user string, spec agentSpec) engine.Step {
 				return err
 			}
 			defer cleanup()
+			if archive.member != "" {
+				return archive.install(ctx, e, dir, url)
+			}
 			script := dir + "/install.sh"
-			dl := curl(spec.url, script)
+			dl := curl(url, script)
 			dl.User = user
 			if _, err := e.X.Run(ctx, dl); err != nil {
 				return err
 			}
-			run := system.As(user, spec.interp, script)
-			run.Env = spec.env
+			run := system.As(user, spec.Interpreter, script)
+			run.Env = spec.Env
 			if _, err := e.X.Run(ctx, run); err != nil {
-				return fmt.Errorf("%s installer: %w", spec.id, err)
+				return fmt.Errorf("%s installer: %w", spec.ID, err)
 			}
 			return nil
 		},
 	}
 }
 
+// Both archives contain a single executable. The launcher or link in
+// ~/.local/bin stays in place when the vendor updates the binary.
+type agentArchive struct {
+	target, member, checksum, digest string
+}
+
+func (a agentArchive) install(ctx context.Context, e *engine.Env, dir, url string) error {
+	u := e.AgentUser()
+	f := e.FS(u.Name)
+	bin := u.Home + a.target
+	link := u.Home + "/.local/bin/opencode"
+	linkNeeded := false
+	if a.member == "opencode" {
+		st, err := f.Stat(link)
+		if err != nil {
+			return err
+		}
+		if st.Exists && st.LinkTarget != bin {
+			return fmt.Errorf("another opencode is in the way. Run keelbox ssh %s and mv -n ~/.local/bin/opencode ~/.local/bin/opencode.previous", e.Cfg.Box)
+		}
+		linkNeeded = !st.Exists
+	}
+	st, err := f.Stat(bin)
+	if err != nil {
+		return err
+	}
+	download := !st.Exists
+	if st.Exists {
+		if !st.IsRegular {
+			return fmt.Errorf("~%s is not a regular file. Run keelbox ssh %s and mv -n ~%s ~%s.previous", a.target, e.Cfg.Box, a.target, a.target)
+		}
+		// The link alone may be missing. Keep a working vendor update.
+		v, err := versionOf(ctx, e, bin)
+		download = err != nil
+		if !download && a.member == "opencode" && !e.M.SupportsOpenCode(v) {
+			return fmt.Errorf("OpenCode needs the version 2 permission plugin. Run keelbox ssh %s and ~%s upgrade %s", e.Cfg.Box, a.target, e.M.OpenCode.Version)
+		}
+	}
+	if download {
+		if err := a.fetch(ctx, e, dir, url); err != nil {
+			return err
+		}
+		if err := ensureBinDir(f, u, path.Dir(bin)); err != nil {
+			return err
+		}
+		// Keep the broken file beside its replacement, with mktemp's suffix.
+		if st.Exists {
+			if err := moveAgentBinary(ctx, e, bin, bin+".broken-"+path.Base(dir)); err != nil {
+				return err
+			}
+		}
+		if err := moveAgentBinary(ctx, e, dir+"/"+a.member, bin); err != nil {
+			return err
+		}
+	}
+	if linkNeeded {
+		if err := ensureBinDir(f, u, path.Dir(link)); err != nil {
+			return err
+		}
+		return f.Symlink(bin, link)
+	}
+	return nil
+}
+
+// Neither move may overwrite a concurrent update. mv -n can exit zero
+// without moving the file, so check that the source has gone.
+func moveAgentBinary(ctx context.Context, e *engine.Env, src, dst string) error {
+	user := e.AgentUser().Name
+	if _, err := e.X.Run(ctx, system.As(user, "mv", "-Tn", "--", src, dst)); err != nil {
+		return err
+	}
+	left, err := e.FS(user).Stat(src)
+	if err != nil {
+		return err
+	}
+	if left.Exists {
+		return fmt.Errorf("%s already exists", dst)
+	}
+	return nil
+}
+
+func ensureBinDir(f system.FS, u system.User, dir string) error {
+	if st, err := f.Stat(dir); err != nil || st.Exists {
+		return err
+	}
+	return f.MkdirAll(dir, 0o755, u.Name, u.Name)
+}
+
+func (a agentArchive) fetch(ctx context.Context, e *engine.Env, dir, url string) error {
+	u := e.AgentUser()
+	archive := dir + "/" + a.member + ".tar.gz"
+	dl := curl(url, archive)
+	dl.User = u.Name
+	if _, err := e.X.Run(ctx, dl); err != nil {
+		return err
+	}
+	sum, err := system.Output(ctx, e.X, system.As(u.Name, a.checksum, archive))
+	if err != nil {
+		return err
+	}
+	if fields := strings.Fields(sum); len(fields) != 2 || fields[0] != a.digest {
+		return fmt.Errorf("%s failed its %s check", url, a.checksum)
+	}
+	_, err = e.X.Run(ctx, system.As(u.Name, "tar", "--no-same-owner", "-xzf", archive, "-C", dir, a.member))
+	return err
+}
+
 func (Agents) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	for _, id := range e.Cfg.Agents {
-		spec, found := agentSpecs[id]
+		spec, found := agentcli.Lookup(id)
 		if !found {
 			continue
 		}
-		if !onAgentPath(ctx, e, spec.bin) {
-			out = append(out, fail("agents", id, spec.bin+" is not on "+e.Cfg.Users.Agent.Name+"'s PATH, so run keelbox apply "+e.Cfg.Box))
+		if !onAgentPath(ctx, e, spec.Bin) {
+			out = append(out, fail("agents", id, spec.Bin+" is not on "+e.Cfg.Users.Agent.Name+"'s PATH, so run keelbox apply "+e.Cfg.Box))
 			continue
 		}
-		v, err := versionOf(ctx, e, e.AgentTool(spec.bin))
+		v, err := versionOf(ctx, e, e.AgentTool(spec.Bin))
 		if err != nil {
-			out = append(out, fail("agents", id, spec.bin+" does not run for "+e.Cfg.Users.Agent.Name+" ("+plain.Line(err.Error())+"). Reinstall it with keelbox apply "+e.Cfg.Box))
+			out = append(out, fail("agents", id, spec.Bin+" does not run for "+e.Cfg.Users.Agent.Name+" ("+plain.Line(err.Error())+"). Reinstall it with keelbox apply "+e.Cfg.Box))
 			continue
 		}
 		out = append(out, ok("agents", id, plain.Line(v))) // the agent's own binary wrote it

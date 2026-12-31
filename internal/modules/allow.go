@@ -118,6 +118,23 @@ func allowDiff(want, have []allowRule) (add, remove []allowRule) {
 	return add, remove
 }
 
+// Restriction text describes the rules left after firewall-allow. Keep
+// the original rules intact for admission checks and the UFW record.
+func (s ufwState) remainingRules(drop []allowRule) []inventory.Inbound {
+	return slices.DeleteFunc(slices.Clone(s.rules), func(r inventory.Inbound) bool {
+		return managedInbound(r) && slices.ContainsFunc(drop, func(a allowRule) bool {
+			return r.Comment == "keelbox allow "+a.label && r.Proto == a.proto &&
+				ufwSource(r.From) == ufwSource(a.src) && r.Port == a.port.Colon()
+		})
+	})
+}
+
+const lanSSHCut = "Computers on your home network lose SSH access. To keep it, set host.firewall.public_ssh: lan."
+
+func (r allowRule) lanSSH(ports []int) bool {
+	return r.label == "ssh-lan" && r.proto == "tcp" && slices.Contains(ports, r.port.First)
+}
+
 // AppliedAllow returns only the firewall entries from root's applied
 // config for this box. An unreadable copy leaves the live rules for review.
 func AppliedAllow(e *engine.Env) []config.Allow {
@@ -139,8 +156,8 @@ func removedAllowImpact(e *engine.Env, inv *inventory.Inventory) []engine.Impact
 	_, removed := allowDiff(want, managedAllows(inv.UFW.Added))
 	var lost []config.Allow
 	for _, r := range removed {
-		if r.label == "ssh-lan" && r.proto == "tcp" && slices.Contains(inv.SSHD.Ports, r.port.First) {
-			continue // SSH is governed by public_ssh.
+		if r.lanSSH(inv.SSHD.Ports) {
+			continue // firewallPlan reviews all LAN ranges as one SSH access change.
 		}
 		a := config.Allow{Port: r.port, Proto: r.proto, From: r.src}
 		if addr, err := netip.ParseAddr(r.src); err == nil {
@@ -175,14 +192,19 @@ func removedAllowImpact(e *engine.Env, inv *inventory.Inventory) []engine.Impact
 				a.From = ""
 			}
 		}
-		out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Gate: true, Subject: a.Key(), RemovesAllow: true, Keep: &a,
-			Detail: "Removing this keelbox rule cuts off access from " + fromWhere(a) + "."})
+		detail := "Removing this keelbox rule cuts off access from " + fromWhere(a) + "."
+		if e.SSHClientUnknown && a.Protocol() == "tcp" && !slices.ContainsFunc(inv.Listeners, func(l inventory.Listener) bool {
+			return l.Proto == "tcp" && a.Port.Contains(l.Port) && l.Process != ""
+		}) {
+			detail += " Your SSH session might use " + a.Key() + "."
+		}
+		out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Gate: true, Subject: a.Key(), RemovesAllow: true, Keep: &a, Detail: detail})
 	}
 	return out
 }
 
 func firewallAllowStep() engine.Step {
-	diff := func(ctx context.Context, e *engine.Env) ([]allowRule, []allowRule, error) {
+	diff := func(ctx context.Context, e *engine.Env, applying bool) ([]allowRule, []allowRule, error) {
 		ports, err := sshPorts(ctx, e)
 		if err != nil {
 			return nil, nil, err
@@ -212,12 +234,15 @@ func firewallAllowStep() engine.Step {
 			}
 			return false
 		})
+		if applying && (len(add) > 0 || len(remove) > 0) {
+			return add, remove, noteUFW(e, s)
+		}
 		return add, remove, nil
 	}
 	return engine.Step{
 		Name: "firewall-allow",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			add, remove, err := diff(ctx, e)
+			add, remove, err := diff(ctx, e, false)
 			if err != nil {
 				return engine.Status{}, err
 			}
@@ -234,7 +259,7 @@ func firewallAllowStep() engine.Step {
 			return engine.Converged(), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			add, remove, err := diff(ctx, e)
+			add, remove, err := diff(ctx, e, true)
 			if err != nil {
 				return err
 			}

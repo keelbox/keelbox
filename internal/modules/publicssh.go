@@ -95,9 +95,10 @@ func ReadPublicSSHStatus(x system.FS) (PublicSSHStatus, bool) {
 type sshPlan struct {
 	closed, restricted bool
 	// deferred is set when the config asks for closed but nothing proves
-	// the tailnet: SSH stays open and the step waits.
+	// the tailnet: the step waits for proof.
 	deferred string
 	reason   string
+	blocked  string // why UFW rules keep a LAN apply from closing SSH
 	proof    *PublicSSHProof
 }
 
@@ -208,6 +209,9 @@ func planPublicSSH(ctx context.Context, e *engine.Env) sshPlan {
 	rec, _ := ReadPublicSSHStatus(e.X)
 	t := readTailnetFacts(ctx, e)
 	p := decidePublicSSH(mode, t, rec.Proof, e.SSHConnection, e.Facts.InvokingUser, e.Cfg.Users.Admin.Name, time.Now().UTC())
+	if !p.closed && p.deferred == "" {
+		p.reason = rec.opening() + " because " + p.reason + ". To close it, " + closeSSH(e, t.running)
+	}
 	client, server, over := parseSSHConnection(e.SSHConnection)
 	if mode != config.PublicSSHLAN || !p.closed || !over || t.isTailnetAddr(server) || !e.Cfg.FirewallEnabled() {
 		return p
@@ -222,7 +226,18 @@ func planPublicSSH(ctx context.Context, e *engine.Env) sshPlan {
 			return p
 		}
 	}
-	return sshPlan{reason: fmt.Sprintf("public SSH stays open because UFW may block %s to %s on %d/tcp after closure. Check sudo ufw show added", client, server, port)}
+	blocked := fmt.Sprintf("UFW may block %s to %s on %d/tcp after closure. Check sudo ufw show added.", client, server, port)
+	return sshPlan{reason: rec.opening() + " because " + blocked, blocked: blocked}
+}
+
+func (st PublicSSHStatus) opening() string {
+	switch st.State {
+	case "closed":
+		return "public SSH reopens"
+	case "open":
+		return "public SSH stays open"
+	}
+	return "public SSH is open"
 }
 
 // decidePublicSSH is planPublicSSH's rule, without the box:
@@ -247,7 +262,7 @@ func decidePublicSSH(mode config.PublicSSHMode, t tailnetFacts, rec *PublicSSHPr
 			proof: &PublicSSHProof{Address: server, Client: client, User: admin, Time: now}}
 	}
 	if mode == config.PublicSSHLAN && sshConn != "" && !over {
-		return sshPlan{reason: "public SSH stays open because the SSH connection addresses are unknown"}
+		return sshPlan{reason: "the SSH connection addresses are unknown"}
 	}
 	if mode != config.PublicSSHClosed && over && t.running && !t.isTailnetAddr(server) {
 		// A forwarded internet connection can arrive at a private
@@ -255,7 +270,7 @@ func decidePublicSSH(mode config.PublicSSHMode, t tailnetFacts, rec *PublicSSHPr
 		if mode == config.PublicSSHLAN && recValid && lanSource(client) && lanSource(server) {
 			return keep("this connection from " + client + " to " + server + " uses the LAN and the tailnet proof still holds")
 		}
-		return sshPlan{reason: "this run reached sshd from " + client + " at " + server + " outside the proven path, so public SSH stays open"}
+		return sshPlan{reason: "this run reached sshd from " + client + " at " + server + " outside the proven path"}
 	}
 	switch {
 	case recValid:
@@ -265,9 +280,18 @@ func decidePublicSSH(mode config.PublicSSHMode, t tailnetFacts, rec *PublicSSHPr
 	case mode == config.PublicSSHClosed:
 		return wait("host.firewall.public_ssh is closed, but keelbox has not reached sshd over the tailnet yet: run keelbox apply from a machine on the tailnet")
 	case !t.running:
-		return sshPlan{reason: "the box is not on the tailnet, so public SSH stays open (keelbox login, then keelbox apply)"}
+		return sshPlan{reason: "the box is not on the tailnet"}
 	}
-	return sshPlan{reason: "keelbox has not reached sshd over the tailnet yet, so public SSH stays open: run keelbox apply from a machine on the tailnet"}
+	return sshPlan{reason: "keelbox has not reached sshd over the tailnet yet"}
+}
+
+// checkSSHD asks sshd whether it accepts its settings. It refuses to run
+// without /run/sshd, which ssh.service makes when it starts: with socket
+// activation that waits for the first connection after a boot.
+func checkSSHD(ctx context.Context, e *engine.Env) error {
+	_ = e.X.MkdirAll("/run/sshd", 0o755, "root", "root")
+	_, err := e.X.Run(ctx, system.C("sshd", "-t"))
+	return err
 }
 
 // reloadSSHD reloads a running sshd. With socket activation and no daemon
@@ -345,7 +369,9 @@ func publicSSHStateStep() engine.Step {
 			kept := slices.DeleteFunc(slices.Clone(ports), func(port int) bool {
 				return !slices.Contains(s.ssh, port) && !s.ownerSSH(port)
 			})
-			if note := s.sshRestriction(kept, false, false); note != "" {
+			_, drop := allowDiff(wantAllow(e, ports...), managedAllows(s.added))
+			s.rules = s.remainingRules(drop)
+			if note := s.sshRestriction(kept, false); note != "" {
 				p.restricted, p.reason = true, note
 			}
 		}
@@ -353,6 +379,9 @@ func publicSSHStateStep() engine.Step {
 	}
 	same := func(cur PublicSSHStatus, ok bool, p sshPlan, ports []int) bool {
 		if !ok || !slices.Equal(cur.Ports, ports) || cur.State != p.state() || (cur.Proof == nil) != (p.proof == nil) {
+			return false
+		}
+		if p.restricted && cur.Reason != p.reason {
 			return false
 		}
 		return cur.Proof == nil || (cur.Proof.Address == p.proof.Address && cur.Proof.User == p.proof.User)
@@ -370,6 +399,8 @@ func publicSSHStateStep() engine.Step {
 			}
 			cur, ok := ReadPublicSSHStatus(e.X)
 			switch {
+			case cur.State == "closed" && !p.closed && !inVM(e.X):
+				return engine.Pending("%s", strings.TrimSpace(reopenMessage(ctx, e, reopenSSH, p.state())+" "+p.blocked)), nil
 			case !same(cur, ok, p, ports):
 				return engine.Pending("record public SSH %s: %s", p.state(), p.reason), nil
 			case p.deferred != "":
@@ -404,6 +435,48 @@ func publicSSHStateStep() engine.Step {
 			return nil
 		},
 	}
+}
+
+const reopenSSH = "This apply reopens SSH"
+
+// SSHOpenAgain starts the result line the laptop follows, including on resume.
+const SSHOpenAgain = "SSH is open again"
+
+// PublicSSHResult compares the recorded outcome with the state before apply.
+func PublicSSHResult(ctx context.Context, e *engine.Env, wasClosed bool) string {
+	if !wasClosed || inVM(e.X) {
+		return ""
+	}
+	st, _ := ReadPublicSSHStatus(e.X)
+	if st.State != "open" && st.State != "restricted" {
+		return ""
+	}
+	return reopenMessage(ctx, e, SSHOpenAgain, st.State)
+}
+
+func reopenMessage(ctx context.Context, e *engine.Env, lead, state string) string {
+	access := " to the internet."
+	if !e.Cfg.FirewallEnabled() {
+		access = " to every network your own firewall admits."
+	} else if state == "restricted" {
+		access = " subject to your UFW rules."
+	}
+	return lead + access + " To close it again, " + closeSSH(e, TailscaleRunning(ctx, e))
+}
+
+func closeSSH(e *engine.Env, running bool) string {
+	var steps []string
+	if !e.Cfg.Tailscale() {
+		steps = append(steps, "set access.tailscale.enabled: true")
+	}
+	if e.Cfg.PublicSSHMode() == config.PublicSSHOpen {
+		steps = append(steps, "set host.firewall.public_ssh: auto")
+	}
+	if !running && e.Cfg.Access.Tailscale.AuthKeyFile == "" {
+		steps = append(steps, "run keelbox login "+e.Cfg.Box+" tailscale")
+	}
+	steps = append(steps, "run keelbox apply "+e.Cfg.Box+" from a computer on your tailnet.")
+	return strings.Join(steps, ", then ")
 }
 
 // PublicSSHClosed reports whether the box has closed public SSH, as recorded.
@@ -470,7 +543,7 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	var restriction string
 	if s.active && s.denyIn {
-		restriction = s.sshRestriction(ports, p.closed && lan, false)
+		restriction = s.sshRestriction(ports, p.closed && lan)
 	}
 	if s.unreadable {
 		restriction = "Cannot read UFW. Check sudo ufw status verbose, then run keelbox apply " + e.Cfg.Box + "."

@@ -3,6 +3,7 @@ package prompt
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,12 @@ import (
 // them all; elsewhere the numbers are typed, such as "1 3 5" or "2-4", or
 // "a" for all.
 func (p *Prompter) MultiChoose(question string, choices []Choice) ([]int, error) {
+	return p.MultiChooseWithDefaults(question, choices, nil)
+}
+
+// MultiChooseWithDefaults starts with the given indexes ticked. On a
+// plain terminal Enter accepts that set and "none" clears it.
+func (p *Prompter) MultiChooseWithDefaults(question string, choices []Choice, defaults []int) ([]int, error) {
 	if !p.tty {
 		return nil, ErrNoTerminal
 	}
@@ -22,19 +29,47 @@ func (p *Prompter) MultiChoose(question string, choices []Choice) ([]int, error)
 		return nil, errors.New("nothing to choose from")
 	}
 	if p.drawn() {
-		return p.drawnMulti(question, choices)
+		return p.drawnMulti(question, choices, defaults)
 	}
 	fmt.Fprintln(p.out, p.plain(question))
 	for _, l := range listLines(choices, p.st.Width) {
 		fmt.Fprintln(p.out, l)
 	}
+	if choices[0].View != "" {
+		fmt.Fprintln(p.out, "Type v and a number to view an item.")
+	}
 	for i := 0; p.again(i); i++ {
-		fmt.Fprintf(p.out, "Numbers, such as 1 3 or 2-4, a for all, Enter for none: ")
+		if len(defaults) > 0 {
+			fmt.Fprint(p.out, "Enter for")
+			for _, j := range defaults {
+				fmt.Fprintf(p.out, " %d", j+1)
+			}
+			fmt.Fprint(p.out, ", or type numbers, a for all or none: ")
+		} else {
+			fmt.Fprintf(p.out, "Numbers, such as 1 3 or 2-4, a for all, Enter for none: ")
+		}
 		a, err := p.line()
 		if err != nil {
 			return nil, err
 		}
+		a = strings.TrimSpace(a)
+		if line, ok := strings.CutPrefix(a, "v "); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && n > 0 && n <= len(choices) && choices[n-1].View != "" {
+				fmt.Fprintln(p.out, choices[n-1].View)
+				i--
+				continue
+			}
+		}
+		if a == "" {
+			return defaults, nil
+		}
+		if a == "none" {
+			return nil, nil
+		}
 		if picked, ok := pickMany(a, len(choices)); ok {
+			if strings.EqualFold(a, "a") || strings.EqualFold(a, "all") {
+				picked = slices.DeleteFunc(picked, func(n int) bool { return choices[n].Individual })
+			}
 			return picked, nil
 		}
 		fmt.Fprintf(p.out, "  type numbers from 1 to %d, a for all, or nothing\n", len(choices))
@@ -140,7 +175,7 @@ func multiHint(st ui.Style) string {
 	return "  " + strings.Join(keys, st.Sep())
 }
 
-func (p *Prompter) drawnMulti(question string, choices []Choice) ([]int, error) {
+func (p *Prompter) drawnMulti(question string, choices []Choice, defaults []int) ([]int, error) {
 	end, err := p.session()
 	if err != nil {
 		return nil, err
@@ -150,12 +185,19 @@ func (p *Prompter) drawnMulti(question string, choices []Choice) ([]int, error) 
 	st := p.st
 	n := len(choices)
 	ticked := make([]bool, n)
+	for _, j := range defaults {
+		ticked[j] = true
+	}
 	sel := 0
 	render := func() []string {
 		cols := p.cols()
 		lines := QuestionLines(st, st.Ask(), question, cols)
 		lines = append(lines, MultiLines(st, choices, ticked, sel, cols)...)
-		return append(lines, multiHint(st))
+		hint := multiHint(st)
+		if choices[sel].View != "" {
+			hint += st.Sep() + st.Bold("v") + st.Dim(" view")
+		}
+		return append(lines, hint)
 	}
 	r.draw(render())
 	for {
@@ -192,15 +234,19 @@ func (p *Prompter) drawnMulti(question string, choices []Choice) ([]int, error) 
 			sel = 0
 		case k.is("end"):
 			sel = n - 1
+		case k.name == "" && k.r == 'v' && choices[sel].View != "":
+			r.done([]string{choices[sel].View})
 		case k.name == "" && k.r == ' ':
 			ticked[sel] = !ticked[sel]
 		case k.name == "" && (k.r == 'a' || k.r == 'A'):
 			all := true
-			for _, t := range ticked {
-				all = all && t
+			for i, t := range ticked {
+				all = all && (choices[i].Individual || t)
 			}
 			for i := range ticked {
-				ticked[i] = !all
+				if !choices[i].Individual {
+					ticked[i] = !all
+				}
 			}
 		case k.is("eof"):
 			r.done(QuestionLines(st, stopMark(st), question, p.cols()))

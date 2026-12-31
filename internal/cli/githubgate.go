@@ -62,7 +62,7 @@ func githubGate(ctx context.Context, e *engine.Env, stderr io.Writer) int {
 		failf(stderr, "%s reaches the internet over IPv6 only, and github.com, where Caddy, mise, restic and the tmux plugins come from, has no IPv6 address. Nothing has changed. Give the server IPv4 internet access (in your provider's console, or on its network), or route it through NAT64 with DNS64, then: keelbox apply %s\n", box, box)
 		return 1
 	}
-	failf(stderr, "%s cannot reach github.com (%s), where Caddy, mise, restic and the tmux plugins come from: its network may block it (a private IPv4 address without NAT, or a firewall), or GitHub may be down. Nothing has changed. Give the server internet access to github.com on port 443, then: keelbox apply %s\n", box, probeCause(err), box)
+	failf(stderr, "%s cannot reach github.com (%s), where Caddy, mise, restic and the tmux plugins come from: its network may block it (a private IPv4 address without NAT, or a firewall), or GitHub may be down. %s Nothing has changed. Give the server internet access to github.com on port 443, then: keelbox apply %s\n", box, probeCause(err), engine.ProxyHint, box)
 	return 1
 }
 

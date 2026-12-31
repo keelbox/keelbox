@@ -112,7 +112,7 @@ func (Doctor) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	case time.Duration(l.Seconds*float64(time.Second)) > doctorrun.SlowAfter:
 		out = append(out, warn(mod, "last-run", fmt.Sprintf("the last scheduled run took %.0f s, over %s. Check the slow steps with %s", l.Seconds, doctorrun.SlowAfter, adminCommand(e, "sudo journalctl -u "+doctorrun.Service))))
 	default:
-		out = append(out, ok(mod, "last-run", fmt.Sprintf("%s ago, %d failures, %d warnings", time.Since(l.Time).Round(time.Minute), l.Failures, l.Warnings)))
+		out = append(out, ok(mod, "last-run", fmt.Sprintf("%s ago, %s", time.Since(l.Time).Round(time.Minute), doctorrun.Counts(l.Failures, l.Warnings))))
 	}
 	return out
 }

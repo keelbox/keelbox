@@ -12,13 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Resuming the agent's conversations after a reboot
 // (docs/adr/0090-reboots-for-updates.md, 0096-resume-after-any-reboot.md).
-// Before a reboot, each tmux pane where Claude Code or Codex runs is noted,
+// Before a reboot, each tmux pane running a recognised local chat is noted,
 // with what to type there to open the same conversation again: by Restart,
 // and at every orderly shutdown by keelbox-conversations.service, so a
 // reboot keelbox did not start (unattended-upgrades at a set time, sudo
@@ -89,13 +92,12 @@ func agentProcs(ctx context.Context, e *engine.Env) []agentProc {
 	return procs
 }
 
-// cli is the agent CLI a process runs: claude, codex or "".
+// cli is the agent command a process runs, or an empty string.
 func (p agentProc) cli() string {
 	if len(p.args) == 0 {
 		return ""
 	}
-	switch b := path.Base(p.args[0]); b {
-	case "claude", "codex":
+	if b := path.Base(p.args[0]); agentcli.IsBin(b) {
 		return b
 	}
 	return ""
@@ -197,6 +199,21 @@ func keptFlags(args []string, keep map[string]bool) (kept []string, first string
 // nil when it runs something else.
 func resumeCommand(e *engine.Env, p agentProc) []string {
 	switch p.cli() {
+	case "agy", "opencode":
+		// Only a bare local TUI or our own continuation. Never turn a
+		// login, server, remote session or one-shot prompt into a chat.
+		spec, _ := agentcli.Lookup(p.cli())
+		if !e.Cfg.HasAgent(spec.ID) {
+			return nil
+		}
+		args := p.args[1:]
+		if spec.ID == agentcli.Antigravity && len(args) >= 2 && args[0] == "--settings" && config.KnownAntigravitySettings(args[1]) {
+			args = args[2:]
+		}
+		if len(args) == 0 || len(args) == 1 && (args[0] == "--continue" || args[0] == "-c") {
+			return []string{spec.Bin, "--continue"}
+		}
+
 	case "claude":
 		kept, first := keptFlags(p.args[1:], claudeFlags)
 		if slices.Contains(claudeCommands, first) {
@@ -342,7 +359,7 @@ func NoteAtShutdown(ctx context.Context, e *engine.Env, now time.Time) string {
 	if err != nil {
 		return "nothing noted, the last note kept: " + err.Error()
 	}
-	msg := strconv.Itoa(n) + " conversation(s) noted to open again after the boot"
+	msg := plain.Count(n, "conversation") + " noted to open again after the boot"
 	switch err := saveSessionsNow(ctx, e, true); {
 	case errors.Is(err, errNoServer):
 		msg += "; no tmux server to save"
@@ -393,7 +410,7 @@ func resumeConversations(ctx context.Context, e *engine.Env, now time.Time) {
 	if now.Sub(since) > resumeFor || now.Sub(r.Saved) > noteKeptFor {
 		_ = e.X.Remove(ResumePath)
 		if e.Log != nil && len(r.Panes) > 0 {
-			fmt.Fprintf(e.Log, "keelbox watch-run: %d conversation(s) not resumed after the reboot: their tmux panes did not come back\n", len(r.Panes))
+			fmt.Fprintf(e.Log, "keelbox watch-run: %s not resumed after the reboot because tmux did not restore the layout\n", plain.Count(len(r.Panes), "conversation"))
 		}
 		return
 	}

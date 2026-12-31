@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -236,10 +237,11 @@ type Host struct {
 	Disk               Disk     `yaml:"disk,omitempty"`
 }
 
-// Firewall configures UFW. Docker-published ports bypass it: bind to
-// 127.0.0.1.
+// Firewall configures inbound UFW rules and the independent nftables table.
 type Firewall struct {
-	Enabled *bool `yaml:"enabled,omitempty"`
+	Outbound      string          `yaml:"outbound,omitempty"`
+	OutboundAllow []OutboundAllow `yaml:"outbound_allow,omitempty"`
+	Enabled       *bool           `yaml:"enabled,omitempty"`
 	// PublicSSH is auto (close public SSH once keelbox has reached sshd
 	// over the tailnet), open or closed; true and false are read as open
 	// and closed.
@@ -280,9 +282,10 @@ type Account struct {
 
 // Runtime is the developer toolchain.
 type Runtime struct {
-	Docker *bool `yaml:"docker,omitempty"`
-	Node   *bool `yaml:"node,omitempty"`
-	GH     *bool `yaml:"gh,omitempty"` // GitHub CLI, for the agent's own GitHub sign-in
+	DevTools *bool `yaml:"dev_tools,omitempty"`
+	Docker   *bool `yaml:"docker,omitempty"`
+	Node     *bool `yaml:"node,omitempty"`
+	GH       *bool `yaml:"gh,omitempty"` // GitHub CLI, for the agent's own GitHub sign-in
 }
 
 // Sessions configures tmux and Claude Code Remote Control.
@@ -317,12 +320,14 @@ type Primer struct {
 
 // Known agent identifiers.
 const (
-	AgentClaudeCode = "claude-code"
-	AgentCodex      = "codex"
+	AgentClaudeCode  = agentcli.ClaudeCode
+	AgentCodex       = agentcli.Codex
+	AgentAntigravity = agentcli.Antigravity
+	AgentOpenCode    = agentcli.OpenCode
 )
 
 // KnownAgents lists the agents this build can install.
-var KnownAgents = []string{AgentClaudeCode, AgentCodex}
+var KnownAgents = agentcli.IDs()
 
 // Providers.
 const (
@@ -406,6 +411,9 @@ func (c *Config) ApplyDefaults() {
 	if c.Host.Swap == "" {
 		c.Host.Swap = "2G"
 	}
+	if c.Host.Firewall.Outbound == "" {
+		c.Host.Firewall.Outbound = OutboundOpen
+	}
 	if c.Host.AutoReboot == "" {
 		c.Host.AutoReboot = AutoRebootNightly
 	}
@@ -413,7 +421,7 @@ func (c *Config) ApplyDefaults() {
 		c.Access.Tailscale.Hostname = c.Host.Hostname
 	}
 	if c.Agents == nil {
-		c.Agents = []string{AgentClaudeCode, AgentCodex}
+		c.Agents = agentcli.Defaults()
 	}
 	c.applyFeatureDefaults()
 }
@@ -445,6 +453,7 @@ func ValidAutoReboot(s string) bool {
 
 func (c *Config) FirewallEnabled() bool { return On(c.Host.Firewall.Enabled, true) }
 func (c *Config) LockCloudUser() bool   { return On(c.Users.LockCloudUser, true) }
+func (c *Config) DevTools() bool        { return On(c.Runtime.DevTools, true) }
 func (c *Config) Docker() bool          { return On(c.Runtime.Docker, true) }
 func (c *Config) Node() bool            { return On(c.Runtime.Node, true) }
 func (c *Config) GH() bool              { return On(c.Runtime.GH, true) }
@@ -512,8 +521,7 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
-// Parse decodes and validates a config document. Unknown fields are errors.
-func Parse(data []byte, file string) (*Config, error) {
+func decode(data []byte, file string) (*Config, error) {
 	var c Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -524,6 +532,15 @@ func Parse(data []byte, file string) (*Config, error) {
 		return nil, &Error{File: file, Problems: yamlProblems(err)}
 	}
 	c.ApplyDefaults()
+	return &c, nil
+}
+
+// Parse decodes and validates a config document. Unknown fields are errors.
+func Parse(data []byte, file string) (*Config, error) {
+	c, err := decode(data, file)
+	if err != nil {
+		return nil, err
+	}
 	if err := c.Validate(); err != nil {
 		var ve *Error
 		if errors.As(err, &ve) {
@@ -531,7 +548,7 @@ func Parse(data []byte, file string) (*Config, error) {
 		}
 		return nil, err
 	}
-	return &c, nil
+	return c, nil
 }
 
 var yamlFieldRe = regexp.MustCompile(`field (\S+) not found in type config\.(\w+)`)
@@ -564,7 +581,14 @@ func Load(path string) (*Config, error) {
 
 // Marshal renders the config back to YAML (used to ship a resolved config
 // to a remote box).
-func (c *Config) Marshal() ([]byte, error) { return yaml.Marshal(c) }
+func (c *Config) Marshal() ([]byte, error) {
+	// Keep an unchanged box's config readable by the previous binary on rollback.
+	copy := *c
+	if copy.Host.Firewall.Outbound == OutboundOpen {
+		copy.Host.Firewall.Outbound = ""
+	}
+	return yaml.Marshal(&copy)
+}
 
 // Hash is a short content hash of the effective config, recorded in the
 // logbook so changes to the config file are traceable.
@@ -820,11 +844,11 @@ func (c *Config) Validate() error {
 	seen := map[string]bool{}
 	for _, a := range c.Agents {
 		if seen[a] {
-			add("agents: %q listed twice", a)
+			add("agents: %q listed twice. Remove the duplicate entry", a)
 		}
 		seen[a] = true
 		if !contains(KnownAgents, a) {
-			add("agents: %q is unknown; available: %s", a, strings.Join(KnownAgents, ", "))
+			add("agents: %q is unknown. Choose names from %s, for example agents: [%s]", a, strings.Join(KnownAgents, ", "), strings.Join(agentcli.Defaults(), ", "))
 		}
 	}
 

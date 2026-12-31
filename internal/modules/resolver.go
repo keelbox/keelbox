@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/netip"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/system"
@@ -74,13 +76,21 @@ func readResolvConf(x system.Executor) string {
 // the C library takes them.
 func nameservers(conf string) []netip.Addr {
 	var out []netip.Addr
+	for _, ep := range resolverEntries(conf) {
+		out = append(out, ep.Addr())
+	}
+	return out
+}
+
+func resolverEntries(conf string) []netip.AddrPort {
+	var out []netip.AddrPort
 	for _, l := range strings.Split(conf, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || f[0] != "nameserver" {
 			continue
 		}
-		if a, err := netip.ParseAddr(f[1]); err == nil && len(out) < resolvConfServers {
-			out = append(out, a.Unmap())
+		if ep := resolverEndpoint(f[1]); ep.IsValid() && len(out) < resolvConfServers {
+			out = append(out, ep)
 		}
 	}
 	return out
@@ -134,12 +144,35 @@ func netLimitsImpact(ctx context.Context, e *engine.Env, in engine.Inspection) [
 	if _, pending := in.Pending("host", "agent-net-rules"); !pending {
 		return nil
 	}
-	if out, err := system.Output(ctx, e.X, system.C("nft", "list", "table", "inet", "keelbox_agent")); err == nil && readLoadedNet(e.X, out).everyAccount() {
-		return nil // loaded already: this apply only changes a rule of it
-	}
 	c, inv := e.Cfg, in.Inv
 	keepHint := linkLocalAccountsKey + ": [NAME] keeps link-local addresses for an account"
 	var out []engine.ImpactItem
+	loaded, err := liveNet(ctx, e)
+	if c.Host.Firewall.Outbound == config.InternetOnly {
+		out = append(out, ServiceWarnings(ctx, e)...)
+		if listedNetwork(e.X, loaded).Outbound != config.InternetOnly {
+			var running []string
+			for _, ct := range inv.Docker.Containers {
+				if ct.Running {
+					running = append(running, ct.Name)
+				}
+			}
+			detail := "Non-root accounts and system Docker containers on bridge networks lose direct access to private addresses. Replies and connections through root services can still pass."
+			if len(running) > 0 {
+				slices.Sort(running)
+				detail += " Check the networks used by " + strings.Join(running, ", ") + "."
+			}
+			out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Subject: "internet-only", Gate: len(running) > 0,
+				Detail: detail, Hint: "List exceptions under host.firewall.outbound_allow or set host.firewall.outbound: open"})
+		}
+	} else if removesLimit(e, loaded) {
+		out = append(out, engine.ImpactItem{Group: engine.ImpactChanges, Subject: "internet-only",
+			Detail: "This apply would remove the internet-only limit. Private networks become reachable.",
+			Hint:   "To keep the limit, run keelbox network " + c.Box + " --internet-only"})
+	}
+	if err == nil && readLoadedNet(e.X, loaded).everyAccount() {
+		return out
+	}
 
 	if servers := linkLocalResolvers(e.X); len(servers) > 0 {
 		out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Subject: "dns", Gate: true,

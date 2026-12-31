@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/backup"
 	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/watch"
 )
 
 func TestScheduledDoctorUnits(t *testing.T) {
@@ -126,11 +128,24 @@ func TestDoctorFirewall(t *testing.T) {
 	s := newSim(t)
 	e := applied(t, s, "auto")
 	s.ufw["enable"] = false
-	doctorRow(t, engine.Doctor(t.Context(), e, All()), "host", "firewall-active", engine.LevelFail, "ufw is inactive", "keelbox apply testbox")
+	checkFault := func(reason string) {
+		t.Helper()
+		fs := engine.Doctor(t.Context(), e, All())
+		doctorRow(t, fs, "host", "firewall-active", engine.LevelFail, reason, "keelbox apply testbox")
+		for _, f := range fs {
+			if (f.Check == "firewall" || f.Check == "access-check") && f.Level == engine.LevelWarn {
+				t.Errorf("duplicate firewall warning: %s", f.Detail)
+			}
+		}
+	}
+	checkFault("ufw is inactive")
 	s.OK("ufw status verbose", "Status: active\nDefault: allow (incoming), allow (outgoing)\n")
-	doctorRow(t, engine.Doctor(t.Context(), e, All()), "host", "firewall-active", engine.LevelFail, "does not deny incoming traffic by default", "keelbox apply testbox")
+	checkFault("does not deny incoming traffic by default")
+	// A restricted outgoing policy needs a warning, never a wider rule.
+	s.OK("ufw status verbose", "Status: active\nDefault: deny (incoming), deny (outgoing)\n")
+	doctorRow(t, engine.Doctor(t.Context(), e, All()), "host", "firewall", engine.LevelWarn, "UFW restricts outgoing traffic", "host.firewall.enabled: false")
 	s.Fail("ufw status verbose")
-	doctorRow(t, engine.Doctor(t.Context(), e, All()), "host", "firewall-active", engine.LevelFail, "could not read the firewall policy", "keelbox apply testbox")
+	checkFault("could not read the firewall policy")
 }
 
 // Exercise all modules before setup and after a range of failures. Catch
@@ -165,4 +180,16 @@ func TestDoctorWarningsAndFailuresEndWithAFix(t *testing.T) {
 	s.OK("(as agent) docker -H unix:///var/run/docker.sock", "ok")
 	s.Fail("ss -Hltnp")
 	check(e)
+}
+
+func TestDoctorUsesPlainCountsAndTime(t *testing.T) {
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	s.AddFile(watch.AptCheck, "", 0755)
+	s.On(watch.AptCheck, system.Result{Stderr: "45;45"})
+	doctorRow(t, engine.Doctor(t.Context(), e, All()), "host", "security-updates", engine.LevelWarn, "45 security updates waiting")
+	f := throttling(e, agentlimits.Counters{HighEvents: 1})
+	if strings.Contains(f.Detail, "slice") || !strings.Contains(f.Detail, "since") || !strings.Contains(f.Detail, "slow-down mark once") {
+		t.Error(f.Detail)
+	}
 }

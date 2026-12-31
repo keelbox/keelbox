@@ -251,7 +251,7 @@ func (w *watchdog) tmux(ctx context.Context) {
 		c.DownSince = &w.now
 	}
 	if !w.mayRestart(c) {
-		w.giveUp(c, CheckTmux, TmuxUnit, fmt.Sprintf("the tmux server keeps stopping: %d restarts in the last hour; the watchdog now tries once an hour", RestartsPerHour),
+		w.giveUp(c, CheckTmux, TmuxUnit, fmt.Sprintf("the tmux server keeps stopping: %d restarts in the last hour. keelbox now tries once an hour", RestartsPerHour),
 			"look at what ends it: journalctl --user -u "+TmuxUnit+" (as "+agent.Name+"), then keelbox apply "+w.e.Cfg.Box)
 		return
 	}
@@ -333,7 +333,7 @@ func (w *watchdog) remoteControl(ctx context.Context) {
 		// then reset it, a few times a day; then leave it to the user.
 		if c.GaveUp != nil {
 			if !w.appliedSince(*c.GaveUp) {
-				w.obs.RCSummary = "failed; the watchdog stopped trying (keelbox login " + w.e.Cfg.Box + ")"
+				w.obs.RCSummary = "failed. keelbox stopped trying (keelbox login " + w.e.Cfg.Box + ")"
 				return
 			}
 			c.GaveUp, c.Restarts = nil, nil
@@ -347,7 +347,7 @@ func (w *watchdog) remoteControl(ctx context.Context) {
 		}
 		if c.restartsWithin(w.now, 24*time.Hour) >= RemoteControlResetsPerDay {
 			w.giveUp(c, CheckRemoteControl, RemoteControlUnit,
-				fmt.Sprintf("Remote Control keeps failing: %d resets today did not keep it running; the watchdog stops until the next apply or sign-in", RemoteControlResetsPerDay), fix)
+				fmt.Sprintf("Remote Control keeps failing: %d resets today did not keep it running. keelbox will try again after the next apply or sign-in", RemoteControlResetsPerDay), fix)
 			return
 		}
 		_, err := bounded(ctx, w.e.X, userctl(agent, "reset-failed", RemoteControlUnit))
@@ -523,9 +523,9 @@ func StatusRows(x system.Executor, watchdogOn bool) [][2]string {
 	st, found := ReadState(x)
 	switch {
 	case !watchdogOn:
-		rows = append(rows, [2]string{"watchdog", "off (sessions.watchdog: false)"})
+		rows = append(rows, [2]string{"restarts", "off"})
 	case !found || st.Heartbeat.IsZero():
-		rows = append(rows, [2]string{"watchdog", "no watch run yet"})
+		rows = append(rows, [2]string{"restarts", "no automatic check yet"})
 	default:
 		v := "ok; nothing restarted"
 		var last *Action
@@ -547,7 +547,7 @@ func StatusRows(x system.Executor, watchdogOn bool) [][2]string {
 			}
 			v += "; last action " + last.Time.Local().Format("2006-01-02 15:04") + " " + last.Detail
 		}
-		rows = append(rows, [2]string{"watchdog", v})
+		rows = append(rows, [2]string{"restarts", v})
 	}
 	if p, ok := ReadPower(x); ok && !p.Started.IsZero() {
 		v := "this boot " + p.Started.Local().Format("2006-01-02 15:04")

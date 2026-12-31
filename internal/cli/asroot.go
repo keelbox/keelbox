@@ -73,6 +73,9 @@ func asRoot(cmd, path string, o options, stdout, stderr io.Writer) int {
 		args = append(args[:len(args)-1], o.sub, path, o.keyArg)
 	}
 	args = append(args, flagArgs(o)...)
+	if o.networkOpen {
+		args = append(args, "--"+networkOpenFlag)
+	}
 	if o.snapshot != "" {
 		args = append(args, o.snapshot)
 	}

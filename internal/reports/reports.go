@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/plain"
@@ -46,7 +47,7 @@ const (
 
 // Areas are the parts of keelbox a report can be about.
 var Areas = []string{
-	"apply", "doctor", "status", "expose", "previews", "sandbox", "codex", "claude-code",
+	"apply", "doctor", "status", "expose", "previews", "sandbox", agentcli.Codex, agentcli.ClaudeCode, agentcli.Antigravity, agentcli.OpenCode,
 	"remote-control", "sessions", "tailnet", "agents", "notifications", "backups", "docs", "security", "other",
 }
 

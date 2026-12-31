@@ -25,6 +25,7 @@ import (
 	"github.com/keelbox/keelbox/internal/notify"
 	"github.com/keelbox/keelbox/internal/release"
 	"github.com/keelbox/keelbox/internal/runs"
+	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/version"
 )
 
@@ -191,23 +192,43 @@ func (s *SSH) sshArgs(remote string) []string {
 	return args
 }
 
+// Drain excess output so SSH can still deliver the exit status.
+type shortReply struct{ buf bytes.Buffer }
+
+func (w *shortReply) Write(p []byte) (int, error) {
+	w.buf.Write(p[:min(len(p), 4096-w.buf.Len())])
+	return len(p), nil
+}
+
 // Output runs a remote command and returns its stdout.
 func (s *SSH) Output(ctx context.Context, remote string) (string, error) {
-	var out, errb bytes.Buffer
-	if err := s.runSSH(ctx, s.sshArgs(remote), nil, &out, &errb); err != nil {
-		if e := strings.TrimSpace(errb.String()); e != "" {
-			return out.String(), fmt.Errorf("ssh %s: %w: %s", s.dest(), err, e)
+	var out bytes.Buffer
+	err := s.output(ctx, remote, &out)
+	return out.String(), err
+}
+
+func (s *SSH) setupOutput(ctx context.Context, remote string) (string, error) {
+	var out shortReply
+	err := s.output(ctx, remote, &out)
+	return out.buf.String(), err
+}
+
+func (s *SSH) output(ctx context.Context, remote string, out io.Writer) error {
+	var errb shortReply
+	if err := s.runSSH(ctx, system.ParsedCommand, s.sshArgs(remote), nil, out, &errb); err != nil {
+		if e := strings.TrimSpace(errb.buf.String()); e != "" {
+			return fmt.Errorf("ssh %s: %w: %s", s.dest(), err, e)
 		}
-		return out.String(), fmt.Errorf("ssh %s: %w", s.dest(), err)
+		return fmt.Errorf("ssh %s: %w", s.dest(), err)
 	}
-	return out.String(), nil
+	return nil
 }
 
 // Input runs a remote command with in as its input, its output discarded
 // unless it fails, when the error carries what it printed to stderr.
 func (s *SSH) Input(ctx context.Context, remote string, in io.Reader) error {
 	var errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ssh", s.sshArgs(remote)...)
+	cmd := system.ParsedCommand(ctx, "ssh", s.sshArgs(remote)...)
 	cmd.Stdin, cmd.Stderr = in, &errb
 	if err := cmd.Run(); err != nil {
 		if e := strings.TrimSpace(errb.String()); e != "" {
@@ -220,7 +241,7 @@ func (s *SSH) Input(ctx context.Context, remote string, in io.Reader) error {
 
 // Stream runs a remote command with output passed through.
 func (s *SSH) Stream(ctx context.Context, remote string) error {
-	return s.runSSH(ctx, s.sshArgs(remote), nil, s.Stdout, s.Stderr)
+	return s.runSSH(ctx, exec.CommandContext, s.sshArgs(remote), nil, s.Stdout, s.Stderr)
 }
 
 // uploadRetryWait is how long upload waits before its second try.
@@ -233,7 +254,7 @@ var uploadRetryWait = 2 * time.Second
 func (s *SSH) upload(ctx context.Context, local, remote string) error {
 	args := append(s.baseOpts(), "-q", "-P", strconv.Itoa(s.Port), local, s.scpDest()+":"+remote)
 	var err error
-	var errb bytes.Buffer
+	var errb shortReply
 	for try := 0; try < 2; try++ {
 		if try > 0 {
 			select {
@@ -242,14 +263,14 @@ func (s *SSH) upload(ctx context.Context, local, remote string) error {
 			case <-time.After(uploadRetryWait):
 			}
 		}
-		errb.Reset()
-		cmd := exec.CommandContext(ctx, "scp", args...)
+		errb.buf.Reset()
+		cmd := system.ParsedCommand(ctx, "scp", args...)
 		cmd.Stderr = &errb
 		if err = cmd.Run(); err == nil {
 			return nil
 		}
 	}
-	return fmt.Errorf("scp %s: %w: %s (tried twice). Check the connection to %s and run the command again", filepath.Base(local), err, strings.TrimSpace(errb.String()), s.Host)
+	return fmt.Errorf("scp %s: %w: %s (tried twice). Check the connection to %s and run the command again", filepath.Base(local), err, strings.TrimSpace(errb.buf.String()), s.Host)
 }
 
 // WaitReachable polls until SSH accepts a command or the timeout passes.
@@ -289,6 +310,10 @@ func dpkgArch(uname string) (string, error) {
 
 // selfExe is this keelbox's own path; tests stand in for it.
 var selfExe = os.Executable
+
+// DownloadHint concerns downloads on the computer running keelbox. The
+// apply service on the box does not inherit that computer's proxy settings.
+const DownloadHint = "A company proxy may block downloads. Check HTTPS_PROXY on this computer"
 
 // binaryFor picks the keelbox binary to upload for a remote architecture
 // (docs/adr/0006-laptop-cli-and-box-binary.md): an explicit --binary, this
@@ -350,8 +375,8 @@ func (s *SSH) binaryFor(ctx context.Context, arch string) (string, error) {
 			version.Version, arch, skipped, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
 	if errors.Is(err, release.ErrDownload) && !errors.Is(err, context.Canceled) {
-		err = fmt.Errorf("%w. Check your connection and any proxy settings, then run the command again. Alternatively, %s",
-			err, localBinaryFix(version.Version, arch, sibling, unreadable))
+		err = fmt.Errorf("%w. %s, then run the command again. Alternatively, %s",
+			err, DownloadHint, localBinaryFix(version.Version, arch, sibling, unreadable))
 	}
 	return "", fmt.Errorf("%sCould not fetch keelbox %s for linux/%s: %w", skipped, version.Version, arch, err)
 }
@@ -476,39 +501,146 @@ func (s *SSH) Run(ctx context.Context, command string, c *config.Config, extra .
 // A cut can skip the EXIT trap. Leave fresh files to concurrent
 // uploads, which stage their binary before taking the apply lock.
 // A concurrent cleanup must not stop a revocation.
-const cleanKeyStages = "sudo -n find /var/lib/keelbox/stage -maxdepth 1 -type f -name 'keys.????????' -mmin +60 -delete || :"
+func cleanStages(name string) string {
+	return "sudo -n find /var/lib/keelbox/stage -maxdepth 1 -type f -name '" + name + ".????????' -mmin +60 -delete </dev/null || :"
+}
 
 // RunKeys uses a private stage so a concurrent apply cannot lose its
 // binary, config or staged secrets, even before the lock is taken.
 // Only the binary and a request containing public data cross the wire.
 // beforeSend records a possible change after setup, just before the request.
 func (s *SSH) RunKeys(ctx context.Context, request string, beforeSend func()) error {
+	return s.privateStage(ctx, "keys", func(script string) error {
+		beforeSend()
+		return s.Stream(ctx, script+`sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __keys `+shellQuote(request))
+	})
+}
+
+// StageSpaceError identifies the filesystem that refused a binary,
+// without passing any command output back to the terminal.
+type StageSpaceError struct{ Path, Disk string }
+
+func (e *StageSpaceError) Error() string {
+	where := e.Path
+	if e.Disk != "" {
+		where += " (" + e.Disk + ")"
+	}
+	return "insufficient space for the receiver in " + where
+}
+
+// SFTP may report only "Failure". Ask before removing a partial upload.
+// Only display local device names, never a remote share or arbitrary text.
+var localDisk = regexp.MustCompile(`^(/dev/[A-Za-z0-9_./+-]+|tmpfs|overlay)$`)
+
+func (s *SSH) stageSpace(ctx context.Context, path, message string) *StageSpaceError {
+	full := strings.Contains(message, "No space left on device") || strings.Contains(message, "Disk quota exceeded")
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var disk string
+	if out, err := s.setupOutput(ctx, "df -B1 --output=source,avail -- "+path); err == nil {
+		_, line, _ := strings.Cut(out, "\n")
+		if fields := strings.Fields(line); len(fields) == 2 {
+			full = full || fields[1] == "0"
+			if localDisk.MatchString(fields[0]) {
+				disk = fields[0]
+			}
+		}
+	}
+	if !full {
+		return nil
+	}
+	return &StageSpaceError{Path: path, Disk: disk}
+}
+
+// RunBring uploads only this binary. Project data travels on standard
+// input to the receiver. Only the applied box and account may receive it.
+func (s *SSH) RunBring(ctx context.Context, box, agent, projects string, in io.Reader) error {
+	return s.privateStage(ctx, "bring", func(script string) error {
+		remote := script + `sudo -n "$k" __bring ` + shellQuote(box) + " " + shellQuote(agent) + " " + shellQuote(projects)
+		// A forced terminal in ssh_config would echo or alter binary input.
+		cmd := system.ParsedCommand(ctx, "ssh", append([]string{"-T"}, s.sshArgs(remote)...)...)
+		cmd.Stdin = in
+		var out, diagnostic shortReply
+		cmd.Stdout, cmd.Stderr = &out, &diagnostic
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			switch exit.ExitCode() {
+			case 255:
+				exit.Stderr = diagnostic.buf.Bytes()
+			case 1: // install or mktemp failed before the receiver started
+				if space := s.stageSpace(ctx, filepath.Dir(RemoteBinary), diagnostic.buf.String()); space != nil {
+					return space
+				}
+			}
+		}
+		if err == nil && out.buf.String() != "received\n" {
+			return errors.New("missing project receipt")
+		}
+		return err
+	})
+}
+
+// The connection can fail before the shell installs its trap. The
+// original directory may already be gone. Never follow a replacement link.
+func (s *SSH) removeUpload(ctx context.Context, stage string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = s.setupOutput(ctx, "find "+stage+" -maxdepth 1 -type f -name keelbox -delete && rmdir "+stage)
+}
+
+func (s *SSH) privateStage(ctx context.Context, name string, run func(string) error) error {
 	return s.withBinary(ctx, func(bin string) error {
-		stage, err := s.Output(ctx, "mktemp -d")
+		stage, err := s.setupOutput(ctx, "mktemp -d")
 		if err != nil {
+			if space := s.stageSpace(ctx, "/tmp", err.Error()); space != nil {
+				return space
+			}
 			return setupErr(err)
 		}
 		stage = strings.TrimSpace(stage)
-		if !strings.HasPrefix(stage, "/tmp/") || !plainWord.MatchString(stage) {
+		if !plainWord.MatchString(stage) || filepath.Dir(stage) != "/tmp" || filepath.Clean(stage) != stage {
 			return errors.New("unexpected remote temporary directory")
 		}
-		if err := s.upload(ctx, bin, stage+"/keelbox"); err != nil {
+		// An interrupted scp has no remote shell to run the EXIT trap.
+		err = s.upload(ctx, bin, stage+"/keelbox")
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			space := s.stageSpace(ctx, "/tmp", err.Error())
+			s.removeUpload(ctx, stage)
+			if space != nil {
+				return space
+			}
 			return setupErr(err)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		beforeSend()
-		return s.Stream(ctx, fmt.Sprintf(`set -e
+		err = run(fmt.Sprintf(`set -e
+export LC_ALL=C.UTF-8 LANGUAGE=
 s=%s
-sudo -n install -d -m 0700 %s
-`+cleanKeyStages+`
-k=$(sudo -n mktemp %s/keys.XXXXXXXX)
-trap 'sudo -n rm -f "$k"' EXIT
-sudo -n install -m 0755 "$s/keelbox" "$k"
-rm -f "$s/keelbox"
-rmdir "$s"
-sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __keys %s`, shellQuote(stage), filepath.Dir(RemoteBinary), filepath.Dir(RemoteBinary), shellQuote(request)))
+k=
+cleanup() {
+  if [ -n "$s" ]; then
+    rm -f "$s/keelbox" </dev/null || :
+    rmdir "$s" </dev/null || :
+  fi
+  if [ -n "$k" ]; then sudo -n rm -f "$k" </dev/null || :; fi
+}
+trap cleanup EXIT
+sudo -n install -d -m 0700 %s </dev/null
+%s
+k=$(sudo -n mktemp %s/%s.XXXXXXXX </dev/null)
+sudo -n install -m 0755 "$s/keelbox" "$k" </dev/null
+rm -f "$s/keelbox" </dev/null
+rmdir "$s" </dev/null
+s=
+`, shellQuote(stage), filepath.Dir(RemoteBinary), cleanStages(name), filepath.Dir(RemoteBinary), name))
+		var exit *exec.ExitError
+		var space *StageSpaceError
+		if err != nil && !errors.As(err, &space) && (!errors.As(err, &exit) || exit.ExitCode() == 255 || exit.ExitCode() < 0) {
+			s.removeUpload(ctx, stage)
+		}
+		return err
 	})
 }
 
@@ -542,7 +674,7 @@ func (s *SSH) withBinary(ctx context.Context, run func(string) error) error {
 	}
 	defer done()
 
-	uname, err := s.Output(ctx, "uname -m")
+	uname, err := s.setupOutput(ctx, "uname -m")
 	if err != nil {
 		return setupErr(err)
 	}
@@ -576,7 +708,7 @@ func (s *SSH) runConfig(ctx context.Context, bin, command string, c *config.Conf
 		return err
 	}
 
-	stage, err := s.Output(ctx, "mktemp -d")
+	stage, err := s.setupOutput(ctx, "mktemp -d")
 	if err != nil {
 		return setupErr(err)
 	}
@@ -649,8 +781,8 @@ func (s *SSH) Follow(ctx context.Context, remote string, w io.Writer) error {
 	own := *s
 	own.controlDir = ""
 	args := append(own.baseOpts(), "-o", "ControlMaster=no", "-o", "ControlPath=none", "-p", strconv.Itoa(s.Port), s.dest(), "--", remote)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.SysProcAttr = followAttr()
+	cmd := system.ParsedCommand(ctx, "ssh", args...)
+	cmd.SysProcAttr = ownGroup()
 	var errb bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, w, &errb
 	if err := cmd.Run(); err != nil {
@@ -778,7 +910,7 @@ func (s *SSH) interactive(ctx context.Context, remote string, mark bool, stdin, 
 	if remote != "" {
 		args = append(args, "--", remote)
 	}
-	err := s.runSSH(ctx, args, stdin, stdout, stderr)
+	err := s.runSSH(ctx, exec.CommandContext, args, stdin, stdout, stderr)
 	return opened(), err
 }
 
@@ -841,4 +973,26 @@ func controlDir(base string) (string, error) {
 		base = "/tmp"
 	}
 	return os.MkdirTemp(base, prefix)
+}
+
+// RunUninstall keeps one privileged session open for planning, confirmation
+// and rollback. The other connection must never reuse its control socket.
+func (s *SSH) RunUninstall(ctx context.Context, request string, run func(*exec.Cmd) error) error {
+	if !s.IsKnown() {
+		return errors.New("no pinned host key")
+	}
+	return s.privateStage(ctx, "uninstall", func(script string) error {
+		remote := script + `sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __uninstall ` + shellQuote(request)
+		cmd := system.ParsedCommand(ctx, "ssh", append([]string{"-T"}, s.sshArgs(remote)...)...)
+		cmd.SysProcAttr = ownGroup() // Ctrl-C would end it before the box answers
+		return run(cmd)
+	})
+}
+
+// ProveLogin asks for a new authenticated connection and a working sudo.
+func (s *SSH) ProveLogin(ctx context.Context) bool {
+	own := s.As(s.User)
+	args := append(own.baseOpts(), "-T", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForwardAgent=no", "-p", strconv.Itoa(s.Port), s.dest(), "--", "sudo -n id -u")
+	out, err := system.ParsedCommand(ctx, "ssh", args...).Output()
+	return err == nil && string(out) == "0\n"
 }

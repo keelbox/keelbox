@@ -366,7 +366,7 @@ func TestRemoteControlRunningAgainAfterGiveUp(t *testing.T) {
 
 func TestStatusRows(t *testing.T) {
 	b := newBox(t, "")
-	if rows := StatusRows(b, false); len(rows) != 1 || rows[0][1] != "off (sessions.watchdog: false)" {
+	if rows := StatusRows(b, false); len(rows) != 1 || rows[0][0] != "restarts" || rows[0][1] != "off" {
 		t.Errorf("off: %v", rows)
 	}
 	b.tmux = false

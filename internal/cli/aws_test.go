@@ -129,7 +129,7 @@ func TestUpAWSStopsBeforeAnyChange(t *testing.T) {
 			[]string{"not installed or not on PATH", aws.InstallURL, "keelbox up acme"}, true},
 		{"not signed in", func(c *awstest.CLI) { c.SignedIn = false }, []string{"--profile", "work"}, exitNeedsYou,
 			[]string{"not signed in to AWS with profile work", "aws login --profile work", "aws sso login --profile work", "aws configure --profile work", "keelbox up acme"}, false},
-		{"no region", func(*awstest.CLI) {}, nil, 2, []string{"the AWS region", "--location", "keelbox up acme --provider aws --location eu-central-1 --yes"}, false},
+		{"no region", func(*awstest.CLI) {}, nil, 2, []string{"the AWS region", "--location", "keelbox up acme --provider aws --location eu-central-1 --outbound open --ssh-key "}, false},
 		{"region without Lightsail", func(*awstest.CLI) {}, []string{"--location", "us-west-1"}, 2, []string{"us-west-1", "eu-central-1, us-east-1"}, false},
 		{"unknown bundle", func(*awstest.CLI) {}, []string{"--location", "eu-central-1", "--size", "medium_ipv6_3_0"}, 2, []string{"medium_ipv6_3_0", "nano_3_0, small_3_0, medium_3_0, large_3_0"}, false},
 		{"name taken", func(c *awstest.CLI) { c.Instances["acme"] = &awstest.Instance{Name: "acme"} }, []string{"--location", "eu-central-1"}, 2, []string{"already exists in eu-central-1", "keelbox up acme-2"}, false},

@@ -41,14 +41,12 @@ func fakeVendors(t *testing.T) (*config.Config, string) {
 	return cfg, state
 }
 
-// The agent CLIs offer a fourth choice, their sign-in for API billing.
-// The other choices keep their numbers. GitHub offers a fine-grained token
-// first, preselected, before its browser sign-in.
+// Skip comes last, including when the token option comes first.
 func TestSignInOffersAPIBilling(t *testing.T) {
 	cfg, state := fakeVendors(t)
 	var buf strings.Builder
-	// claude: a Console account; codex: skip; gh: skip, its third choice.
-	p := prompt.New(strings.NewReader("4\n2\n3\n"), &buf, true)
+	// claude: a Console account; codex: skip; gh: skip.
+	p := prompt.New(strings.NewReader("3\n4\n4\n"), &buf, true)
 	res := signInAll(context.Background(), cfg, options{}, "", p, &buf, &buf)
 	if res.err != nil || strings.Join(res.signed, " ") != "claude-code" || strings.Join(res.skipped, " ") != "codex gh" {
 		t.Fatalf("%+v\n%s", res, buf.String())
@@ -58,8 +56,8 @@ func TestSignInOffersAPIBilling(t *testing.T) {
 	}
 	flat := strings.Join(strings.Fields(buf.String()), " ")
 	for _, want := range []string{
-		"4) Use a Console account API billing, in place of a Claude plan",
-		"4) Use an API key an OpenAI API key, in place of a ChatGPT account",
+		"3) Use a Console account API billing through the Anthropic Console",
+		"3) Use an API key an OpenAI API key, in place of a ChatGPT account",
 		"1) Use a fine-grained token only the repositories you choose",
 		"2) Sign in with GitHub in a browser every repository your account can reach",
 		"running `claude auth login --console` on lab as kbtest.",
@@ -69,8 +67,8 @@ func TestSignInOffersAPIBilling(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, buf.String())
 		}
 	}
-	if strings.Count(flat, "4) ") != 3 {
-		t.Errorf("not four choices for each sign-in:\n%s", buf.String())
+	if strings.Count(flat, "4) Skip for now") != 3 {
+		t.Errorf("skip is not last for each sign-in:\n%s", buf.String())
 	}
 }
 
@@ -214,7 +212,7 @@ func TestGHTokenSignIn(t *testing.T) {
 	cfg, state := fakeVendors(t)
 	var buf strings.Builder
 	// claude: skip; codex: skip; gh: Enter, the token.
-	p := prompt.New(strings.NewReader("2\n2\n\n"), &buf, true)
+	p := prompt.New(strings.NewReader("4\n4\n\n"), &buf, true)
 	res := signInAll(context.Background(), cfg, options{}, "", p, &buf, &buf)
 	if res.err != nil {
 		t.Fatalf("%+v\n%s", res, buf.String())

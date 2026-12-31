@@ -115,30 +115,44 @@ func customBridges(names string) []string {
 	return bridges
 }
 
+// Both filters inspect the same system daemon. They cover different
+// prefixes, so keep the raw names until each has checked them.
+func dockerBridgeNames(ctx context.Context, x system.Executor) (string, error) {
+	list := system.C("docker", "-H", inventory.DockerSocket, "network", "ls", "-q", "--no-trunc", "--filter", "driver=bridge")
+	list.Timeout = 20 * time.Second
+	ids, err := system.Output(ctx, x, list)
+	if err != nil || ids == "" {
+		return "", err
+	}
+	args := []string{"-H", inventory.DockerSocket, "network", "inspect", "--format", bridgeFormat}
+	inspect := system.C("docker", append(args, strings.Fields(ids)...)...)
+	inspect.Timeout = 20 * time.Second
+	r, err := x.Run(ctx, inspect)
+	return r.Stdout, err
+}
+
 // Review uses the same system daemon, bridge option and fallback as the script.
 func reviewBridges(ctx context.Context, x system.Executor, running bool) []string {
+	return customBridges(reviewBridgeNames(ctx, x, running))
+}
+
+func reviewBridgeNames(ctx context.Context, x system.Executor, running bool) string {
 	if running {
-		list := system.C("docker", "-H", inventory.DockerSocket, "network", "ls", "-q", "--no-trunc", "--filter", "driver=bridge")
-		list.Timeout = 20 * time.Second
-		ids, err := system.Output(ctx, x, list)
-		if err == nil {
-			if ids == "" {
-				return nil
-			}
-			args := []string{"-H", inventory.DockerSocket, "network", "inspect", "--format", bridgeFormat}
-			inspect := system.C("docker", append(args, strings.Fields(ids)...)...)
-			inspect.Timeout = 20 * time.Second
-			if r, err := x.Run(ctx, inspect); err == nil {
-				return customBridges(r.Stdout)
-			}
+		if names, err := dockerBridgeNames(ctx, x); err == nil {
+			return names
 		}
 	}
 	data, _ := x.ReadFile(dockerBridges)
-	return customBridges(string(data))
+	return string(data)
 }
 
 func dockerRunning(ctx context.Context, x system.Executor) bool {
 	return system.Succeeds(ctx, x, system.C("systemctl", "is-active", "--quiet", "docker.service"))
+}
+
+func dockerMissing(ctx context.Context, x system.Executor) bool {
+	state, _ := system.Output(ctx, x, system.C("systemctl", "show", "-p", "LoadState", "--value", "docker.service"))
+	return state == "not-found"
 }
 
 func dockerGuardEnabled(ctx context.Context, x system.Executor) bool {
@@ -246,24 +260,26 @@ func dockerGuardServiceStep() engine.Step {
 	return s
 }
 
+// iptables -S puts a direct verdict last. A policy or a jump (including
+// ts-forward) is not itself an ACCEPT. Comments do not narrow a rule.
+var forwardComment = regexp.MustCompile(` -m comment --comment ("([^"\\]|\\.)*"|[^ ]+)`)
+var returnTraffic = regexp.MustCompile(` -m (conntrack --ctstate|state --state) (RELATED,ESTABLISHED|ESTABLISHED,RELATED) `)
+
 func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	const check = "docker-inbound-guard"
 	broken := func(reason, unit string) engine.Finding {
 		return fail("runtime", check, reason+". Published ports may be public. Run "+adminCommand(e, "sudo systemctl restart "+unit))
 	}
 	running := dockerRunning(ctx, e.X)
-	if !e.Cfg.Docker() && !running {
-		state, _ := system.Output(ctx, e.X, system.C("systemctl", "show", "-p", "LoadState", "--value", "docker.service"))
-		if state == "not-found" {
-			// 0.7.0 ignored "remove" and would reinstall the blanket drop.
-			detail := "docker.service is missing. "
-			if script, _ := e.X.ReadFile(dockerGuardScript); string(script) != dockerGuardScriptText(e.Cfg) {
-				detail += "First update the guard with keelbox apply " + e.Cfg.Box + ". "
-			}
-			remove := "sudo systemctl disable --now " + dockerGuardName + " " + dockerGuardEarly +
-				" && sudo " + dockerGuardScript + " remove && sudo rm -f " + dockerGuardScript
-			return warn("runtime", check, detail+"If you removed Docker, remove the guard with "+adminCommand(e, remove))
+	if !e.Cfg.Docker() && !running && dockerMissing(ctx, e.X) {
+		// 0.7.0 ignored "remove" and would reinstall the blanket drop.
+		detail := "docker.service is missing. "
+		if script, _ := e.X.ReadFile(dockerGuardScript); string(script) != dockerGuardScriptText(e.Cfg) {
+			detail += "First update the guard with keelbox apply " + e.Cfg.Box + ". "
 		}
+		remove := "sudo systemctl disable --now " + dockerGuardName + " " + dockerGuardEarly +
+			" && sudo " + dockerGuardScript + " remove && sudo rm -f " + dockerGuardScript
+		return warn("runtime", check, detail+"If you removed Docker, remove the guard with "+adminCommand(e, remove))
 	}
 	data, readErr := e.X.ReadFile(dockerDaemon)
 	cfg, err := parseDaemonJSON(dockerDaemon, data)
@@ -276,6 +292,7 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	bridges := append([]string{"docker+", "br-+"}, reviewBridges(ctx, e.X, running)...)
 	var guarded, details []string
 	var unavailableIPv6 bool
+	var earlyAccept string
 	for _, ipt := range []string{"iptables", "ip6tables"} {
 		family := "IPv4"
 		if ipt == "ip6tables" {
@@ -305,6 +322,22 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 			}
 			return broken(ipt+" FORWARD lacks a jump to DOCKER-USER before Docker's forwarding rules. Restarting Docker stops containers without a restart policy", "docker.service")
 		}
+		for _, rule := range rules[:user] {
+			if !strings.HasPrefix(rule, "-A FORWARD ") || !strings.HasSuffix(rule, " -j ACCEPT") {
+				continue
+			}
+			plain := forwardComment.ReplaceAllString(rule, "")
+			if returnTraffic.MatchString(plain) {
+				continue
+			}
+			fix := ". Move the rule after DOCKER-USER where it is installed. Restarting Docker stops containers without a restart policy. To put Docker's jump first now, run " + adminCommand(e, "sudo systemctl restart docker.service")
+			if plain == "-A FORWARD -j ACCEPT" {
+				return fail("runtime", check, ipt+" "+rule+" accepts all traffic before DOCKER-USER"+fix)
+			}
+			if earlyAccept == "" {
+				earlyAccept = ipt + " " + rule + " accepts matching traffic before DOCKER-USER" + fix
+			}
+		}
 		rules, err = dockerFilter(ctx, e, ipt, "DOCKER-USER")
 		if err != nil {
 			return fail("runtime", check, err.Error())
@@ -327,6 +360,12 @@ func verifyDockerGuard(ctx context.Context, e *engine.Env) engine.Finding {
 	}
 	if system.Succeeds(ctx, e.X, system.C("systemctl", "is-failed", "--quiet", dockerGuardEarly)) {
 		return broken("The early Docker guard failed at startup", dockerGuardEarly+" && sudo systemctl restart "+dockerGuardName)
+	}
+	if earlyAccept != "" {
+		if unavailableIPv6 {
+			earlyAccept = "IPv6 unguarded. " + earlyAccept
+		}
+		return warn("runtime", check, earlyAccept)
 	}
 	if unavailableIPv6 {
 		return warn("runtime", check, "IPv6 unguarded. Published ports may be public. Check "+adminCommand(e, "sudo ip6tables -w 10 -S FORWARD"))

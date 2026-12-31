@@ -268,7 +268,7 @@ func watchTick(t *testing.T, e *engine.Env) {
 	if st.Heartbeat.IsZero() {
 		now = time.Now().UTC()
 	}
-	if err := watch.Run(t.Context(), e, nil, now, Resize); err != nil {
+	if err := watch.Run(t.Context(), e, nil, now, WatchMaintenance); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -322,7 +322,7 @@ func TestWatchResize(t *testing.T) {
 			t.Errorf("changed %s", path)
 		}
 	}
-	if !strings.Contains(s.content(PrimerPath), "70% of the box's memory (1.4 GB when this was written)") || !strings.Contains(s.content(PrimerPath), "2 CPU(s) and 2.0 GB") {
+	if !strings.Contains(s.content(PrimerPath), "70% of the box's memory (1.4 GB when this was written)") || !strings.Contains(s.content(PrimerPath), "2 CPUs and 2.0 GB") {
 		t.Fatalf("primer: %.600s", s.content(PrimerPath))
 	}
 	status, _, err := snap.Read(s)
@@ -347,7 +347,7 @@ func TestWatchResize(t *testing.T) {
 	}
 	watchTick(t, e)
 	watchTick(t, e)
-	if s.content(dir+"/cpu.max") != "450000 100000\n" || !strings.Contains(s.content(PrimerPath), "6 CPU(s)") {
+	if s.content(dir+"/cpu.max") != "450000 100000\n" || !strings.Contains(s.content(PrimerPath), "6 CPUs") {
 		t.Error("CPU quota or primer did not follow the CPUs")
 	}
 	resizeEvents(t, s, 2)
@@ -383,7 +383,7 @@ func TestWatchPostponesLowerCeilingOnce(t *testing.T) {
 		watchTick(t, e)
 	}
 	f := verifyAgentLimits(t.Context(), e)[0]
-	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "watch run") || !strings.Contains(f.Detail, "stop") || strings.Contains(f.Detail, "Run keelbox apply") {
+	if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "Check again in two minutes with keelbox doctor testbox") || !strings.Contains(f.Detail, "stop") || strings.Contains(f.Detail, "Run keelbox apply") {
 		t.Errorf("doctor during a hold: %+v", f)
 	}
 	if s.Ran("systemctl daemon-reload") || s.content(PrimerPath) != before {
@@ -435,7 +435,7 @@ func TestWatchOnlyWaitsForALowerKeelboxCeiling(t *testing.T) {
 				ev.Fields["ceiling"] != tc.ceiling || strings.Contains(ev.Fields["detail"], "try again") {
 				t.Errorf("unnecessary hold or wrong live ceiling: %v, %+v", st.Size, ev.Fields)
 			}
-			if !strings.Contains(s.content(PrimerPath), fmt.Sprintf("%d CPU(s) and %s", tc.cpus, agentlimits.Size(tc.mb<<20))) ||
+			if !strings.Contains(s.content(PrimerPath), fmt.Sprintf("%s and %s", plural(tc.cpus, "CPU", "CPUs"), agentlimits.Size(tc.mb<<20))) ||
 				s.sliceHigh["app.slice"] != fmt.Sprint((tc.mb<<20)/100*63&^4095) {
 				t.Error("primer or slow-down mark left behind")
 			}
@@ -464,7 +464,7 @@ func TestDoctorPendingResize(t *testing.T) {
 	checkPending := func() {
 		t.Helper()
 		f := verifyAgentLimits(t.Context(), e)[0]
-		if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "watch run") || !strings.Contains(f.Detail, "2.8 GB, want 1.4 GB") || strings.Contains(f.Detail, "keelbox apply") {
+		if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "Check again in two minutes with keelbox doctor testbox") || !strings.Contains(f.Detail, "2.8 GB, want 1.4 GB") || strings.Contains(f.Detail, "keelbox apply") {
 			t.Errorf("doctor during resize: %+v", f)
 		}
 	}
@@ -492,7 +492,7 @@ func TestDoctorPendingResize(t *testing.T) {
 func TestDoctorResizeWithStaleWatch(t *testing.T) {
 	s, e, _ := resizeBox(t, "")
 	s.resize(2<<30, 2<<30, 4)
-	if err := watch.Run(t.Context(), e, nil, time.Now().Add(-watch.StaleAfter-time.Minute), Resize); err != nil {
+	if err := watch.Run(t.Context(), e, nil, time.Now().Add(-watch.StaleAfter-time.Minute), WatchMaintenance); err != nil {
 		t.Fatal(err)
 	}
 	f := verifyAgentLimits(t.Context(), e)[0]
@@ -500,7 +500,7 @@ func TestDoctorResizeWithStaleWatch(t *testing.T) {
 		t.Errorf("doctor after the watch run stopped: %+v", f)
 	}
 	s.AddFile("/proc/stat", fmt.Sprintf("btime %d\n", time.Now().Add(-time.Minute).Unix()), 0o444)
-	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "watch run") {
+	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "Check again in two minutes with keelbox doctor testbox") {
 		t.Errorf("resize awaiting the first watch run since boot: %+v", f)
 	}
 }
@@ -809,6 +809,7 @@ func TestResizeWithoutEitherReading(t *testing.T) {
 	s, e, _ := resizeBox(t, "")
 	s.Files["/sys/fs/cgroup"] = &system.FakeFile{Dir: true, Owner: "nobody", Mode: 0o755}
 	s.Fail("systemctl show")
+	s.OK("systemctl show -p LoadState -p ActiveState "+localSSHUnit, "LoadState=not-found\nActiveState=inactive\n")
 	s.OK("systemctl show -p Listen", "ActiveState=active\nListen=[::]:22 (Stream)\n")
 	s.resize(2<<30, 2<<30, 4)
 	if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelWarn || strings.Contains(f.Detail, "nothing runs") {

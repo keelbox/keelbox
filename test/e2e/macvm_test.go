@@ -226,7 +226,7 @@ func testHostVM(t *testing.T, base string) {
 	up := func(box string) []string {
 		// Not one of the names ssh tries unasked: keelbox leaves those to
 		// ssh, which looks in the account's own home, whatever HOME says.
-		return []string{"up", box, "--provider", "vm", "--ssh-key", key, "--cpus", "2", "--memory", "4", "--disk", "30", "--agents", "none",
+		return []string{"up", box, "--outbound", "open", "--provider", "vm", "--ssh-key", key, "--cpus", "2", "--memory", "4", "--disk", "30", "--agents", "none",
 			"--gh=false", "--tailscale=false", "--git-name", "Test", "--git-email", "test@example.com", "--skip-sign-in", "--yes"}
 	}
 

@@ -271,6 +271,7 @@ func (c *Config) validateFirewall(add func(string, ...any)) {
 		}
 	}
 	c.validateLinkLocalAccounts(add)
+	c.Host.Firewall.validateOutbound(add)
 }
 
 // validateLinkLocalAccounts checks host.firewall.link_local_accounts. A

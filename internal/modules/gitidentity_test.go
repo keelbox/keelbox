@@ -2,11 +2,13 @@ package modules
 
 import (
 	"context"
+	"io/fs"
 	"strings"
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/engine"
 	snap "github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 const gitYAML = "  agent:\n    git: {name: Ada Lovelace, email: ada@example.com}\n"
@@ -139,6 +141,102 @@ func TestDoctorProjects(t *testing.T) {
 	}
 	if got.Level != engine.LevelWarn || !strings.Contains(got.Detail, "1 of 1 in ~/projects") || !strings.Contains(got.Detail, "keelbox status testbox") {
 		t.Errorf("doctor on the box: %+v", got)
+	}
+}
+
+func TestRuntimeCreatesProjectsOnce(t *testing.T) {
+	for _, cfg := range []string{
+		"agents: []\nruntime: {docker: false, node: false, gh: false}\n",
+		"sessions: {remote_control: {enabled: true, directory: work/src}}\n",
+	} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, cfg))
+		path := "/home/agent/" + e.Cfg.ProjectsDir()
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+		d := s.Files[path]
+		if d == nil || !d.Dir || d.Owner != "agent" {
+			t.Fatalf("%s: %+v", path, d)
+		}
+		d.Mode, d.Group = 0o750, "team"
+		target := &system.FakeFile{Dir: true, Owner: "agent", Group: "team", Mode: 0o770}
+		s.Files["/mnt/work"] = target
+		for _, link := range []bool{false, true} {
+			if link {
+				d.Dir, d.Target = false, "/mnt/work"
+			}
+			if res, err := engine.Apply(t.Context(), e, All()); err != nil || len(res.Changes)+len(res.Failed) != 0 {
+				t.Fatalf("existing %s: changes %v, failures %v, error %v", path, res.Changes, res.Failed, err)
+			}
+			if s.Files[path] != d || d.Mode != 0o750 || d.Group != "team" || s.Files["/mnt/work"] != target || target.Mode != 0o770 {
+				t.Errorf("changed existing entry: %+v", s.Files[path])
+			}
+		}
+	}
+}
+
+func TestProjectsDirectoryObstructed(t *testing.T) {
+	for _, tc := range []struct{ name, link string }{
+		{"file", ""}, {"dangling", "/mnt/missing"}, {"link to file", "/etc/hostname"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSim(t)
+			s.addManagedAgent(1002)
+			e := simEnv(t, s, testConfig(t, "sessions: {remote_control: {enabled: true}}\n"))
+			const path = "/home/agent/projects"
+			entry := &system.FakeFile{Owner: "agent", Mode: 0o644, Target: tc.link}
+			s.Files[path] = entry
+			s.tmuxEnv = map[string]string{"PATH": "/usr/bin:/bin"}
+			result, err := engine.Apply(t.Context(), e, All())
+			if err != nil || len(result.Failed) == 0 || result.Failed[0].Step != "agent-projects" {
+				t.Fatalf("expected an account failure, got %v, %v", result.Failed, err)
+			}
+			msg := result.Failed[0].Detail
+			if !strings.Contains(msg, path) || !strings.Contains(msg, "move") || !strings.Contains(msg, "keelbox apply testbox") {
+				t.Errorf("missing path or fix: %s", msg)
+			}
+			if s.Files[path] != entry || entry.Target != tc.link || s.has("/mnt/missing") {
+				t.Error("changed the obstruction or its target")
+			}
+			if !failedAt(result, "agent-environment-live: skipped") || s.tmuxEnv["PATH"] != "/usr/bin:/bin" || !s.has(ConfigPath) {
+				t.Error("expected apply to skip the agent's environment and continue with the box")
+			}
+		})
+	}
+}
+
+func TestDoctorProjectsDirectoryAccess(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "sessions: {remote_control: {enabled: true, directory: work/src}}\n"))
+	const path = "/home/agent/work/src"
+	if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+		t.Fatal(err)
+	}
+	dir := s.Files[path]
+	for _, link := range []bool{false, true} {
+		if link {
+			s.Files["/mnt/shared"] = dir
+			s.Files[path] = &system.FakeFile{Target: "/mnt/shared", Owner: "agent"}
+		}
+		for _, mode := range []fs.FileMode{0o555, 0o666, 0o750} {
+			dir.Mode = mode
+			if res, err := engine.Apply(t.Context(), e, All()); err != nil || len(res.Changes)+len(res.Failed) != 0 || dir.Mode != mode {
+				t.Fatalf("changed directory or failed: %+v, %v", res, err)
+			}
+			var warned bool
+			for _, f := range engine.Doctor(t.Context(), e, All()) {
+				if f.Module == "runtime" && f.Check == "agent-projects" {
+					warned = true
+					if f.Level != engine.LevelWarn || !strings.Contains(f.Detail, path) || !strings.Contains(f.Detail, "agent") {
+						t.Errorf("doctor: %+v", f)
+					}
+				}
+			}
+			if warned != (mode != 0o750) {
+				t.Errorf("link %v mode %o: warning %v", link, mode, warned)
+			}
+		}
 	}
 }
 

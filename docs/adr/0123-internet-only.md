@@ -1,0 +1,21 @@
+# 0123. Limit outbound connections to private networks
+
+Date 2026-12-29. Status accepted. Extends [0076](0076-network-limits-for-every-account.md) and [0012](0012-rootless-docker.md).
+
+## Context
+
+On a home or office LAN the box shares a network with devices that may trust their neighbours. An agent needs public package repositories. Access to an internal server should be a separate choice. This limits which machines are reachable. It does not stop code being sent over the internet.
+
+## Decision
+
+Keep `open` as the default. Ask once on an existing machine with a private address. In `internet-only` mode the admin has the same limits as the agent and other services. This keeps the single non-root rule of 0076 and avoids a permanent exception for a login account. Incoming SSH and preview connections can reply. The admin can run an individual command with sudo. A root relay or an agent with sudo remains outside the limit.
+
+Keep the SSH and link-local checks first. Only non-root sockets enter the extra output rules. A packet with no socket owner skips that jump. Use connection tracking's reply direction so an outgoing connection already established when the setting changes gets no exemption. Keep loopback, Docker networks, the box's DNS destinations on TCP and UDP 53, and Ubuntu's time and DHCP accounts on their ports. Read the resolver file through the existing owner-aware reader and ask resolved for upstream addresses when using a stub. An exception covers one address or network and optionally one TCP and UDP port. Reject entries spanning a whole RFC 1918 block, CGNAT or ULA. A reason belongs in the config and never enters a rule.
+
+Read IPv4 and IPv6 interface prefixes and routes without a gateway alongside the private ranges. Apply validates the file and replaces the table in one nft transaction. The existing watch timer refreshes the rules about every two minutes under the day-two locks. Boot uses the saved rules until refresh. A newly connected public network can be reachable and a changed resolver can be unavailable in that interval. Doctor recomputes the expected rules and compares the live hooks, matches and verdicts in order, ignoring counter values. It also tries TCP port zero on a local address as the agent with the socket bound to loopback, and requires the refusal counter to advance. It skips the attempt without a suitable local address.
+
+Rootless Docker uses the account's helper. Forwarding has no socket UID. Use an inet forward hook at priority -1 ahead of iptables filter and its `DOCKER-USER` jump. This shares the destination rules across IPv4, IPv6 and host output, leaves the inbound guard intact and survives Docker restarts. Match ingress on `docker0`, `docker_gwbridge` and `br-*`. Exempt egress only on Docker's standard bridges and discovered `br-` names with twelve hexadecimal digits, so a LAN bridge called `br-lan` stays limited as a destination. Unrelated `br-*` bridges also meet the forward rule. Other bridge names, non-bridge drivers and connections terminating on the host need separate controls. See the [nftables manual](https://netfilter.org/projects/nftables/manpage.html) and [Docker's forwarding chains](https://docs.docker.com/engine/network/firewall-iptables/).
+
+Sample refusals in the kernel journal at ten packets per minute with a burst of ten. A separate unconditional reject still runs when logging is throttled. This gives timestamps and socket UIDs without a process lookup or per-destination kernel allocation. Never capture process arguments. Journal retention follows the system limits. Group the last 512 samples of the past hour of this boot into at most 128 rows, with a forwarding label where there is no account. Root publishes these fields in the existing read-only status snapshot. Counts are lower bounds on refused packets. The agent gets no journal access.
+
+The command validates the edited local config before replacing it. Under the apply lock it merges only the outbound keys into the applied copy, runs the network steps and updates the primer and config copy. This leaves unrelated local edits pending. If the installed binary lacks the command, a normal apply also installs the matching binary. A failed apply leaves the desired config on the computer for another attempt.

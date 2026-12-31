@@ -31,10 +31,11 @@ func TestEvent(t *testing.T) {
 		return code, stderr.String()
 	}
 	for _, c := range [][2]string{
+		{"claude-code", `{"hook_event_name":"Stop","cwd":"` + home + `/.t3/caches/claude-title"}`}, // T3 helper
 		{"claude-code", `{"hook_event_name":"Stop","session_id":"abc","cwd":"/home/agent/shop-api","prompt":"secret plans"}`},
 		{"claude-code", `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow?"}`},
 		{"codex", `{"hook_event_name":"PermissionRequest","session_id":"x"}`},
-		{"claude-code", `{"hook_event_name":"UserPromptSubmit"}`}, // not reported
+		{"claude-code", `{"hook_event_name":"UserPromptSubmit"}`}, // status only
 		{"claude-code", `garbage`},
 		{"nobody", `{"hook_event_name":"Stop"}`},
 	} {
@@ -50,7 +51,7 @@ func TestEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 || !strings.Contains(lines[0], `"kind":"agent-done"`) || !strings.Contains(lines[0], `"project":"shop-api"`) ||
+	if len(lines) != 4 || !strings.Contains(lines[3], `"kind":"agent-working"`) || !strings.Contains(lines[0], `"kind":"agent-done"`) || !strings.Contains(lines[0], `"project":"shop-api"`) ||
 		strings.Contains(string(data), "secret plans") || strings.Contains(string(data), "Allow?") || !strings.Contains(lines[2], `"cli":"codex"`) {
 		t.Errorf("events file:\n%s", data)
 	}

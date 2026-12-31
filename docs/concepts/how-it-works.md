@@ -14,9 +14,9 @@ Apply runs these modules in order. Each is a list of steps: a check, and a chang
 
 | Module | Sets up |
 |---|---|
-| `host` | packages, the admin and agent accounts, key-only SSH, the firewall |
+| `host` | the needrestart exclusion for apply, packages, the admin and agent accounts, key-only SSH, the firewall and [outbound limits](../guides/limit-what-a-box-can-reach.md) |
 | `access` | Tailscale |
-| `runtime` | Docker and its [forwarding guard](../security-model.md#unintended-public-ports), the GitHub CLI, Node and pnpm |
+| `runtime` | the agent's projects directory, Docker and its [forwarding guard](../security-model.md#unintended-public-ports), the GitHub CLI, Node and pnpm |
 | `sessions` | tmux, restored after a reboot |
 | `primer` | the notes agents read about the box |
 | `logbook` | keelbox's state and its binary |
@@ -26,10 +26,10 @@ Apply runs these modules in order. Each is a list of steps: a check, and a chang
 | `doctor` | the scheduled doctor run |
 | `watch` | the watch run |
 | `permissions` | package installs the agent asks for |
-| `agent-policy` | the agent CLIs' managed settings |
-| `agents` | Claude Code and Codex, from the vendors' installers; Remote Control |
+| `agent-policy` | the agent CLIs' settings and hooks |
+| `agents` | Claude Code, Codex, Antigravity, OpenCode and Claude Remote Control |
 
-A failed step stops the apply. Two exceptions: a failure in one account's files skips only that account's later steps, and a failed agent CLI install is recorded.
+A failed step usually stops apply. A broken account skips that account's later steps. A failed CLI setting or install leaves the other CLIs to finish.
 
 ## Where it runs
 

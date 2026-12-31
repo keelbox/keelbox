@@ -2,9 +2,11 @@
 
 Agents write code in `~/projects`, as the agent. Only `full` gives that account sudo through keelbox. Until that code is pushed or copied off, the box holds the only copy.
 
+[Bring your project to a box](bring-your-project.md) to continue work you started on your laptop.
+
 ## Add an agent or a tool
 
-Run `keelbox add acme` to see what the box has and what can be added (`claude-code`, `codex`, `gh`, `docker`, `node`). `keelbox add acme codex` updates the config, applies it and runs the sign-in.
+Run `keelbox add acme` to see what the box has and what can be added (`claude-code`, `codex`, `antigravity`, `opencode`, `gh`, `docker`, `node`). `keelbox add acme codex` updates the config, applies it and runs the sign-in.
 
 ## Git identity and GitHub
 
@@ -24,7 +26,7 @@ To push, the agent also needs a GitHub sign-in: [`keelbox login acme gh`](signin
 
 `keelbox status acme` lists each project in `~/projects` and whether it has uncommitted changes, unpushed commits or no remote. keelbox never fetches, so "not pushed" means since the box's last fetch or push. The check also counts loose files, hidden entries, stashes and ignored paths such as `.env`, but not `node_modules` or build output. Copy any secrets you need separately. Keep them out of Git. [Removing a box](removing-a-box.md) explains what the check misses and when `keelbox destroy` asks.
 
-To get work off the box, push it, or copy it with `scp -r agent@acme:projects/shop .`. [Backups](backups.md) copy the agent's home on a schedule.
+To get work off the box, push it, or use [the SSH name](agents-here.md#reach-a-box-from-ssh-scp-and-editors) to copy it with `scp -r acme.keelbox:projects/shop .`. [Backups](backups.md) copy the agent's home on a schedule.
 
 ## What the agent may change
 
@@ -37,6 +39,18 @@ The agent changes what it likes in its own home. `users.agent.permissions` sets 
 | `full` | the agent installs them with sudo | passwordless, for anything |
 
 Set the key and run `keelbox apply acme` to change it. With `full`, none of keelbox's limits on the agent hold.
+
+### Agent permissions
+
+`users.agent.permissions` also sets interactive defaults for `agy` and OpenCode. Claude Code and Codex keep their tool settings.
+
+| Mode | Ubuntu packages | Antigravity (`agentMode` and `toolPermission`) | OpenCode 2 permission hook |
+|---|---|---|---|
+| `manual` | You approve requests. | `""` and `strict` ask before every tool action, including reads. | Ask on every permission check, even after a saved approval. |
+| `auto` | The install service checks requests. | `accept-edits` and `request-review` allow workspace edits and ask for commands unless allowed by rule. | Keep OpenCode's decisions, including “Always allow” and your `allow` rules for `shell` and `external_directory`. |
+| `full` | The account has passwordless sudo. | `accept-edits` and `always-proceed` allow workspace edits and commands unless a rule requires review or denies them. | Allow every action that reaches the hook. |
+
+Denials stand. The agent can change these defaults. Doctor checks files on disk. Restart sessions after changes. If OpenCode is running, finish work and run `opencode service restart` first.
 
 ## Packages the agent asks for
 

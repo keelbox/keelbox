@@ -69,6 +69,7 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // updateState is what the last check learnt, in the user cache directory.
 type updateState struct {
+	Announced bool                     `json:"announced,omitempty"`
 	CheckedAt time.Time                `json:"checked_at"`
 	Latest    string                   `json:"latest,omitempty"`
 	Security  []release.SecurityNotice `json:"security,omitempty"`
@@ -129,13 +130,18 @@ func startUpdateCheck(args []string, stderr io.Writer) *updateCheck {
 		return nil
 	}
 	c := &updateCheck{st: loadUpdateState()}
+	// A cache from before the advance notice already has a check time.
+	// Remember a new notice only once finish has actually printed it.
+	if c.st.CheckedAt.IsZero() && !c.st.Announced {
+		c.first = true
+		return c
+	}
 	now := checkNow()
 	if now.Sub(c.st.CheckedAt) < checkEvery && !c.st.CheckedAt.After(now) {
 		return c
 	}
 	// Saved before the read: one that fails, or outlasts the command, waits
 	// a day too, with no retry on every command while offline.
-	c.first = c.st.CheckedAt.IsZero()
 	c.st.CheckedAt = now
 	saveUpdateState(c.st)
 	c.done = make(chan updateState, 1)
@@ -166,7 +172,10 @@ func (c *updateCheck) finish(stderr io.Writer) {
 	st := errStyle(stderr)
 	if c.first {
 		fmt.Fprintln(stderr)
-		sayAsIs(stderr, st, st.Bang(), "keelbox reads https://get.keelbox.dev/stable.json once a day to say when a newer release is out, sending its version and platform and nothing else. "+st.Cmd("KEELBOX_NO_UPDATE_CHECK=1")+" turns that off.")
+		sayAsIs(stderr, st, st.Bang(), "Starting with a later command, keelbox reads https://get.keelbox.dev/stable.json at most once a day to say when a newer release is out, sending its version and platform and nothing else. "+st.Cmd("KEELBOX_NO_UPDATE_CHECK=1")+" turns that off.")
+		c.st.Announced = true
+		saveUpdateState(c.st)
+		return
 	}
 	have := checkVersion()
 	update := "keelbox self-update"

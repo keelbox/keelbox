@@ -14,6 +14,11 @@ import (
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
+// boxNotes are the files keelbox keeps about a box beside its config.
+func boxNotes(box string) []string {
+	return []string{appliedNotePath(box), upStatePath(box), cloudConfigPath(box), parkMarkPath(box), destroyedMarkPath(box), requestsNotePath(box), runNotePath(box)}
+}
+
 // cmdForget is keelbox forget BOX: this machine stops managing the box. It
 // removes the box from the registry with what keelbox keeps beside it (up's
 // progress, the tailnet record, a saved cloud-config, the parked
@@ -96,7 +101,7 @@ func cmdForget(o options, pos []string, p *prompt.Prompter, stdout, stderr io.Wr
 	}
 	files := []string{boxConfigPath(box)}
 	for _, n := range []string{box, name} {
-		files = append(files, appliedNotePath(n), upStatePath(n), cloudConfigPath(n), parkMarkPath(n), destroyedMarkPath(n), requestsNotePath(n))
+		files = append(files, boxNotes(n)...)
 		// A forgotten VM stays. Keep using the same lock file to recover it.
 		if cfg == nil || cfg.Target.Provider != config.ProviderVM {
 			files = append(files, filepath.Join(boxesDir(), n+".lock"))
@@ -283,6 +288,8 @@ func doctorSignIns(ctx context.Context, cfg *config.Config, o options, failed bo
 		case s.unchecked != nil:
 			// Not "not signed in": nothing was read.
 			fmt.Fprintf(stdout, "  %-4s  %-24s not checked: %v. Retry with keelbox doctor %s\n", "warn", s.name, s.unchecked, ref)
+		case s.status == "":
+			fmt.Fprintf(stdout, "  %-4s  %-24s check connections yourself. Run keelbox ssh %s -- opencode auth list\n", "info", s.name, ref)
 		case s.done:
 			fmt.Fprintf(stdout, "  %-4s  %-24s signed in\n", "ok", s.name)
 		default:

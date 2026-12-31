@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
@@ -36,11 +37,25 @@ func powerSleepSteps(c *config.Config) []engine.Step {
 	never := c.PowerSleep() == config.SleepNever
 	steps := []engine.Step{sleepTargetsStep(never)}
 	if never {
-		return append(steps, engine.FileStep("logind-sleep", engine.File{
+		s := engine.FileStep("logind-sleep", engine.File{
 			Path: LogindDropIn, Content: []byte(logindSleepConfig), Mode: 0o644, OnChange: restartLogind,
-		}))
+		})
+		apply := s.Apply
+		s.Apply = func(ctx context.Context, e *engine.Env) error {
+			// With every target masked already, the step before had no work.
+			if err := noteSleepMasks(ctx, e); err != nil {
+				return err
+			}
+			return apply(ctx, e)
+		}
+		return append(steps, s)
 	}
-	return append(steps, keelboxFileAbsentStep("logind-sleep", LogindDropIn, restartLogind))
+	return append(steps, keelboxFileAbsentStep("logind-sleep", LogindDropIn, func(ctx context.Context, e *engine.Env) error {
+		if err := noteBefore(e, func(r *beforeRecord) { r.SleepMasks = nil }); err != nil {
+			return err
+		}
+		return restartLogind(ctx, e)
+	}))
 }
 
 // masked lists the sleep targets that are, or are not, masked.
@@ -68,17 +83,24 @@ func sleepTargetsStep(never bool) engine.Step {
 			if never && len(no) > 0 {
 				return engine.Pending("mask %s (the box never sleeps)", strings.Join(no, ", ")), nil
 			}
-			if !never && len(yes) > 0 && keelboxOwns(e, LogindDropIn) {
-				return engine.Pending("unmask %s (host.power.sleep: allow)", strings.Join(yes, ", ")), nil
+			if !never && keelboxOwns(e, LogindDropIn) {
+				ours, _ := ourSleepMasks(e)
+				yes = slices.DeleteFunc(yes, func(t string) bool { return !slices.Contains(ours, t) })
+				if len(yes) > 0 {
+					return engine.Pending("unmask %s (host.power.sleep: allow)", strings.Join(yes, ", ")), nil
+				}
 			}
 			return engine.Converged(), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			verb := "unmask"
-			if never {
-				verb = "mask"
+			if !never {
+				ours, _ := ourSleepMasks(e)
+				return unmaskSleep(ctx, e, ours)
 			}
-			_, err := e.X.Run(ctx, system.C("systemctl", append([]string{verb}, SleepTargets...)...))
+			if err := noteSleepMasks(ctx, e); err != nil {
+				return err
+			}
+			_, err := e.X.Run(ctx, system.C("systemctl", append([]string{"mask"}, SleepTargets...)...))
 			return err
 		},
 	}

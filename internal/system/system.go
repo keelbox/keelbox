@@ -109,6 +109,8 @@ type FS interface {
 	// ownership, creating missing parent directories 0755.
 	WriteFile(path string, data []byte, mode fs.FileMode, owner, group string) error
 	MkdirAll(path string, mode fs.FileMode, owner, group string) error
+	// Symlink creates a link at a free name. Only root's FS may also
+	// replace an existing symlink.
 	Symlink(target, path string) error
 	Remove(path string) error
 }
@@ -141,6 +143,9 @@ type Executor interface {
 	// with the populated Result.
 	Run(ctx context.Context, c Cmd) (Result, error)
 	FS
+	// WithFileLock serialises writers on a separate root-only file so a
+	// rename of the data file cannot strand writers on the old inode.
+	WithFileLock(path string, fn func() error) error
 	// AppendFile adds data to the end of a root-owned file in one write,
 	// creating it with mode and ownership when missing. Writers that append
 	// whole lines never interleave, so concurrent records need no lock and

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // LoginInstanceEnv identifies the VM whose login service requested a start.
@@ -79,7 +79,7 @@ WantedBy=default.target
 func userSystemd(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...)
+	cmd := system.ParsedCommand(ctx, "systemctl", append([]string{"--user"}, args...)...)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("systemctl --user %s: %w. Log in with a systemd user session or set target.vm.autostart: off", strings.Join(args, " "), err)

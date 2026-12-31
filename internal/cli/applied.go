@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // appliedNote is the keelbox this computer last applied to a box with,
@@ -19,6 +21,8 @@ import (
 type appliedNote struct {
 	Keelbox string    `json:"keelbox"`
 	At      time.Time `json:"at"`
+	SSHHost string    `json:"ssh_host,omitempty"`
+	SSHPort int       `json:"ssh_port,omitempty"`
 }
 
 func appliedNotePath(box string) string { return filepath.Join(boxesDir(), box+".applied.json") }
@@ -35,17 +39,29 @@ func loadAppliedNote(box string) (appliedNote, bool) {
 	return n, true
 }
 
-// saveAppliedNote records an apply that passed, for a box of this
-// computer's registry.
-func saveAppliedNote(box, keelbox string, now time.Time) {
+// save records a successful apply for a box in this computer's registry.
+func (n appliedNote) save(box string) {
 	if _, err := os.Stat(boxConfigPath(box)); err != nil {
 		return // a config by path, outside the registry: nothing lists it
 	}
-	data, err := json.Marshal(appliedNote{Keelbox: keelbox, At: now.UTC()})
+	data, err := json.Marshal(n)
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(appliedNotePath(box), append(data, '\n'), 0o600)
+}
+
+// A recent successful apply (including up) counts only for the SSH
+// address it used. Older notes lack the address and give no evidence.
+func withBoxSSHRetry(ctx context.Context, box string, stderr io.Writer) context.Context {
+	ctx = provider.WithSSHRetry(ctx, quietFor, stderr)
+	if n, ok := loadAppliedNote(box); ok && n.SSHHost != "" && n.SSHPort > 0 {
+		if age := time.Since(n.At); age >= 0 && age < 2*time.Minute {
+			s := provider.SSH{Host: n.SSHHost, Port: n.SSHPort}
+			s.Connected(ctx)
+		}
+	}
+	return ctx
 }
 
 // behindBox is a box whose last apply from this computer was with another

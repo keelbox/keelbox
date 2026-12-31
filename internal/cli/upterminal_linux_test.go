@@ -171,11 +171,13 @@ func TestUpHetznerOnARealTerminal(t *testing.T) {
 		{`\d+ characters`, "\r", ""},
 		{`Which location\?.*Enter.*choose`, "\r", ""},
 		{`Which size\?.*Enter.*choose`, "\r", "size-menu"},
+		{`What should keelbox set up.*Enter.*choose`, "\r", "setup-menu"},
 		{`Which agents\?.*Enter.*choose`, "\r", ""},
 		{`GitHub CLI.*\[Y/n\]`, "\r", ""},
 		{`Commit as Ada Lovelace <ada@example\.com>.*\[Y/n\]`, "\r", "git-identity"},
 		{`How much may the agent change this box\?.*Enter.*choose`, "\r", "permissions-menu"}, // Auto, the default
 		{`Tailscale.*\[Y/n\]`, "\r", ""},
+		{`What may agents reach.*Enter.*choose`, "\r", "outbound-menu"},
 		{`When should the box restart.*Enter.*choose`, "\r", "reboots-menu"},         // nightly, the default
 		{`Create the server \(about EUR [0-9.]+ a month.*\[Y/n\]`, "\r", "go-ahead"}, // the question wraps on a narrow terminal
 	}

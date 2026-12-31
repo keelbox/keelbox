@@ -444,7 +444,7 @@ func TestCreateRefused(t *testing.T) {
 		forbiddenText,
 		"Other locations for cx23 now: ash at EUR 5.49/month. Other sizes in fsn1 now: cpx22 at EUR 7.49/month, ccx13 at EUR 14.49/month, cpx02 at EUR 5.99/month. " +
 			"To try one, set target.hetzner.location: ash or target.hetzner.server_type: cpx22 in ~/.config/keelbox/boxes/acme.yaml, then: keelbox create acme. " +
-			"A box on another cloud: keelbox up acme-2 --provider aws --location eu-central-1. Or try again later: keelbox create acme",
+			"A box on another cloud: keelbox up acme-2 --provider aws --location eu-central-1 --outbound open. Or try again later: keelbox create acme",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q\n%s", want, text)
@@ -609,8 +609,8 @@ func TestCreateRefusedOtherCloudAsPrinted(t *testing.T) {
 	laptopKey(t, home)
 	fakeAWS(t)
 	r := &fakeRunner{signed: true}
-	code, out := upWith(t, r, nil, "up", "acme-2", "--provider", "aws", "--location", "eu-central-1")
-	const yes = "pass --yes, for example: keelbox up acme-2 --provider aws --location eu-central-1 --yes"
+	code, out := upWithChoices(t, r, nil, "up", "acme-2", "--provider", "aws", "--location", "eu-central-1", "--outbound", "open")
+	const yes = "pass --yes, for example: keelbox up acme-2 --provider aws --location eu-central-1 --outbound open --yes"
 	if code != 2 || !strings.Contains(flat(out), "cost") || !strings.HasSuffix(strings.TrimSpace(flat(out)), yes) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}

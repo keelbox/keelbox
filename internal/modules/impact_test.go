@@ -435,6 +435,26 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 	}
 }
 
+func runtimeImpactItem(items []engine.ImpactItem, subject string) (engine.ImpactItem, bool) {
+	for _, it := range items {
+		if it.Module == "runtime" && it.Subject == subject {
+			return it, true
+		}
+	}
+	return engine.ImpactItem{}, false
+}
+
+func TestImpactUnmanagedDockerPorts(t *testing.T) {
+	items := impactOf(t, homeServer(t), "runtime: {docker: false}\n")
+	it, ok := runtimeImpactItem(items, "8080/tcp")
+	if !ok || it.Gate || it.Group != engine.ImpactKeeps || !strings.Contains(it.Detail, "web") || !strings.Contains(it.Detail, "reachable past UFW") {
+		t.Errorf("missing exposed port: %+v", it)
+	}
+	if _, ok := runtimeImpactItem(items, "5432/tcp"); ok {
+		t.Fatal("loopback listed as reachable")
+	}
+}
+
 func TestImpactManagedAllowRemoval(t *testing.T) {
 	s := newSim(t)
 	const rules = "host: {firewall: {allow: [{name: media, port: 8096}, {port: 9000-9002, proto: udp, from: 192.168.1.5/32}]}}\n"
@@ -459,6 +479,50 @@ func TestImpactManagedAllowRemoval(t *testing.T) {
 	}
 	if got := cuts(strings.Replace(rules, "media", "renamed", 1)); len(got) != 0 {
 		t.Errorf("A new label does not cut off access. Got %v.", got)
+	}
+}
+
+func TestImpactWithdrawLANSSH(t *testing.T) {
+	s := newSim(t)
+	s.tailscale = "Running"
+	e := simEnv(t, s, testConfig(t, "host: {firewall: {public_ssh: lan}}\n"))
+	applyVia(t, e, overTailnet, "admin")
+	for _, tt := range []struct {
+		mode, conn string
+		cut        bool
+	}{
+		{"auto", overTailnet, true},
+		{"closed", overTailnet, true},
+		{"lan", overTailnet, false},
+		{"open", overTailnet, false},
+		{"auto", "192.168.1.2 50000 192.168.1.3 22", false},
+	} {
+		e.Cfg = testConfig(t, "host: {firewall: {public_ssh: "+tt.mode+"}}\n")
+		e.SSHConnection = tt.conn
+		_, items := engine.Impact(t.Context(), e, All(), inventory.Collect(t.Context(), s, tt.conn))
+		var cuts int
+		for _, it := range items {
+			if it.Subject == "ufw" && tt.cut && (it.Group != engine.ImpactChanges || strings.Contains(it.Detail, "only its own public SSH rules")) {
+				t.Errorf("Misleading review: %s", it.Detail)
+			}
+			if it.Group == engine.ImpactCuts && it.Gate {
+				cuts++
+				if it.Keep != nil || it.KeepSSH != "lan" || !strings.Contains(it.Detail, "home network") || !strings.Contains(it.Detail, "host.firewall.public_ssh: lan") {
+					t.Errorf("Expected the lost SSH path and how to keep it. Got %+v.", it)
+				}
+			}
+		}
+		if (cuts == 1) != tt.cut || cuts > 1 {
+			t.Errorf("%s via %s: got %d cuts", tt.mode, tt.conn, cuts)
+		}
+		if err := CheckApplyAccess(t.Context(), e); (err != nil) != tt.cut || err != nil && !strings.Contains(err.Error(), "--adopt") {
+			t.Errorf("%s via %s: unexpected consent decision: %v", tt.mode, tt.conn, err)
+		}
+		e.AcceptImpact = true
+		if err := CheckApplyAccess(t.Context(), e); err != nil {
+			t.Errorf("Review should allow the change: %v", err)
+		}
+		e.AcceptImpact = false
 	}
 }
 
@@ -571,5 +635,156 @@ func TestImpactManyForwardRoutes(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("Got %d lookups for one address", n)
+	}
+}
+
+func TestImpactRestrictedListeners(t *testing.T) {
+	s := newSim(t)
+	s.AddFile("/proc/1/status", "Name:\tsmbd\nUid:\t0\t0\t0\t0\n", 0o444)
+	s.OK("ss -Hltunp", `tcp LISTEN 0 128 *:5432 *:* users:(("postgres",pid=3,fd=1))
+tcp LISTEN 0 50 *:445 *:* users:(("smbd",pid=1,fd=4))
+tcp LISTEN 0 50 *:5433 *:* users:(("postgres",pid=3,fd=4))
+udp UNCONN 0 0 *:8095 *:* users:(("python3",pid=2,fd=3))`)
+	s.ufwAdded = []string{
+		"ufw allow from 192.168.1.5 to any port 5432",
+		"ufw allow from 10.1.0.0/16 to any port 445 proto tcp",
+		"ufw deny from 192.168.1.0/24 to any port 8095 proto udp",
+		"ufw allow 8095/udp",
+		"ufw reject 5433/tcp",
+		"ufw allow 5433/tcp",
+	}
+	items := impactOf(t, s, "")
+	for key, scope := range map[string]string{"5432/tcp": "from 192.168.1.5", "samba": "from 10.1.0.0/16", "8095/udp": "from 192.168.1.0/24", "5433/tcp": "blocks all clients"} {
+		found := false
+		for _, it := range items {
+			if it.Subject == key {
+				found = it.Group == engine.ImpactCuts && it.Gate && it.Restricted && strings.Contains(it.Detail, scope) && !strings.Contains(it.Detail, "stays reachable")
+			}
+		}
+		if !found {
+			t.Errorf("missing restricted access for %s in %+v", key, items)
+		}
+	}
+}
+
+func TestListenerRestrictionWithSingleClientBan(t *testing.T) {
+	l := inventory.Listener{Port: 8123, Proto: "tcp"}
+	for _, tc := range []struct {
+		rules      string
+		restricted bool
+	}{
+		{"ufw deny from 203.0.113.9", false},
+		{"ufw reject from 203.0.113.9/32", false},
+		{"ufw deny from 2001:db8::9/128", false},
+		{"ufw deny from 203.0.113.0/24", true},
+		{"ufw deny from 203.0.113.9\nufw allow from 192.168.1.5 to any port 8123", true},
+	} {
+		u := inventory.UFW{Inbound: inventory.InboundRules(t.Context(), nil, tc.rules)}
+		if got := listenerRestriction(u, l); (got != "") != tc.restricted {
+			t.Errorf("For %q, the restriction was %q.", tc.rules, got)
+		}
+	}
+}
+
+func TestImpactUFWForwarding(t *testing.T) {
+	const uplink = "2: eth0 inet 192.0.2.1/24\n"
+	const docker = "3: docker0 inet 172.17.0.1/16\n4: br-123456789abc inet 172.18.0.1/16\n5: veth12@if9 inet 172.18.0.2/16\n6: lxdbr7 inet 172.19.0.1/24\n"
+	for _, tc := range []struct {
+		name, extra, input string
+		v6, active         bool
+		noDocker, plain    bool
+		note, noRoutes     bool
+	}{
+		{name: "Docker alone"},
+		{name: "Docker and Tailscale", extra: "7: tailscale0 inet 100.64.0.7/32"},
+		{name: "Docker, cable and Wi-Fi", extra: "7: wlan0 inet 198.51.100.9/24"},
+		{name: "Docker and LAN", extra: "7: eth1 inet 192.168.50.1/24", input: "eth1", note: true},
+		{name: "Tailscale and LAN", extra: "7: eth1 inet 192.168.50.1/24\n8: tailscale0 inet 100.64.0.7/32", input: "eth1", noDocker: true, note: true},
+		{name: "Docker and unknown routes", extra: "7: eth1 inet 192.168.50.1/24", noRoutes: true},
+		{name: "Docker and LAN with UFW active", extra: "7: eth1 inet 192.168.50.1/24", active: true},
+		{name: "Docker and LAN bridge", extra: "7: br0 inet 198.51.100.9/24"},
+		{name: "Docker and IPv6 uplink", extra: "7: vmbr0 inet6 2001:db8::2/64", v6: true},
+		{name: "Tailscale and LAN bridge", extra: "7: br0 inet 198.51.100.9/24\n8: tailscale0 inet 100.64.0.7/32", noDocker: true},
+		{name: "guest and LAN bridge", extra: "7: br0 inet 198.51.100.9/24\n8: br1 inet 10.9.0.1/24", input: "br1"},
+		{name: "guest", extra: "7: lxdbr0 inet 10.9.0.1/24", input: "lxdbr0"},
+		{name: "VPN", extra: "7: wg0 inet 10.9.0.1/24", input: "wg0"},
+		{name: "LAN", extra: "7: enp1s0 inet 10.9.0.1/24", input: "enp1s0", noDocker: true, plain: true},
+		{name: "two uplinks", extra: "7: br0 inet 198.51.100.9/24", input: "br0", noDocker: true, plain: true},
+		{name: "two uplinks with UFW active", extra: "7: br0 inet 198.51.100.9/24", noDocker: true, active: true},
+		{name: "IPv6 only", extra: "7: incusbr0 inet6 fd00::1/64", input: "incusbr0", v6: true},
+		{name: "existing box", extra: "7: virbr0 inet 10.9.0.1/24", input: "virbr0", active: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSim(t)
+			s.units["docker.service"] = !tc.noDocker
+			s.OK("docker -H "+inventory.DockerSocket+" network ls", "id")
+			s.OK("docker -H "+inventory.DockerSocket+" network inspect", "lxdbr7\n")
+			addrs := uplink + docker + tc.extra
+			if tc.noDocker {
+				addrs = uplink + tc.extra
+			}
+			s.OK("ip -o addr show", addrs)
+			s.OK("ip route show default", "default via 192.0.2.254 dev eth0\ndefault via 198.51.100.1 dev br0 metric 100\ndefault via 198.51.100.1 dev wlan0 metric 200")
+			s.OK("ip -6 route show default", "default via fe80::1 dev vmbr0 proto ra")
+			if tc.noRoutes {
+				s.On("ip route show default", system.Result{ExitCode: 1, Stdout: "default dev eth0"})
+				s.Fail("ip -6 route show default")
+			}
+			path := "/proc/sys/net/ipv4/ip_forward"
+			if tc.v6 {
+				path = "/proc/sys/net/ipv6/conf/all/forwarding"
+			}
+			s.AddFile(path, "1\n", 0644)
+			s.ufw["enable"], s.ufw["ssh"] = tc.active, tc.active
+			if tc.input == "lxdbr0" {
+				s.listening = `udp UNCONN 0 0 0.0.0.0%lxdbr0:67 0.0.0.0:* users:(("dnsmasq",pid=1,fd=3))`
+			}
+			items := impactOf(t, s, "")
+			found := false
+			for _, it := range items {
+				if it.Subject != "routing" {
+					continue
+				}
+				found = true
+				if tc.note {
+					if it.Gate || it.Hint != "" || !strings.Contains(it.Detail, "routed traffic on "+tc.input) || strings.Contains(it.Detail, "eth0") {
+						t.Errorf("Expected only a warning for %s. Got %+v.", tc.input, it)
+					}
+					continue
+				}
+				if it.Gate == tc.active || (it.Group == engine.ImpactCuts) == tc.active || !strings.Contains(it.Detail, tc.input) ||
+					strings.Contains(it.Detail, "lxdbr7") || strings.Contains(it.Detail, "docker0") || strings.Contains(it.Hint, " on br0") ||
+					tc.plain && it.Hint != "" || !tc.plain && !strings.Contains(it.Hint, "sudo ufw route allow in on "+tc.input) {
+					t.Errorf("routing review: %+v", it)
+				}
+				if !tc.plain && guestBridge.MatchString(tc.input) && (!strings.Contains(it.Hint, "port 67 proto udp") || !strings.Contains(it.Hint, "port 53") || tc.v6 && !strings.Contains(it.Hint, "port 547 proto udp")) {
+					t.Errorf("missing DHCP or DNS advice: %+v", it)
+				}
+			}
+			if found != (tc.input != "") {
+				t.Fatalf("routing review present: %t", found)
+			}
+			if tc.input == "lxdbr0" && !strings.Contains(strings.Join(describe(items), "\n"), "* cuts host 67/udp") {
+				t.Fatal("missing DHCP listener")
+			}
+			e := simEnv(t, s, testConfig(t, ""))
+			gate := found && !tc.active && !tc.note
+			if err := CheckApplyAccess(t.Context(), e); (err != nil) != gate {
+				t.Fatalf("access review: %v", err)
+			} else if err != nil && tc.plain && !strings.Contains(err.Error(), "accepts it. To accept the change") {
+				t.Errorf("Consent without a routing hint: %v", err)
+			} else if err != nil && !tc.plain && !strings.Contains(err.Error(), "sudo ufw route allow in on "+tc.input) {
+				t.Errorf("Missing routing hint: %v", err)
+			}
+			if gate {
+				if err := firewallStep().Apply(t.Context(), e); err == nil || s.ufw["enable"] {
+					t.Fatal("enabled UFW before consent")
+				}
+				e.AcceptImpact = true
+				if err := firewallStep().Apply(t.Context(), e); err != nil || !s.ufw["enable"] || s.Ran("ufw route") {
+					t.Fatalf("after review: %v", err)
+				}
+			}
+		})
 	}
 }

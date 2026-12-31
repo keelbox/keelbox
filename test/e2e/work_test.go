@@ -53,7 +53,9 @@ func TestWorkOnBox(t *testing.T) {
 	// keelbox set (a commit fails without one), plus what an account can
 	// plant: a name with an escape sequence, a symlink out of the directory.
 	must(t, host, "agent", `set -e
-mkdir -p ~/projects ~/remotes && cd ~/projects
+test "$(stat -c %U ~/projects)" = agent
+mkdir -p ~/remotes
+cd ~/projects
 git init -q --bare ~/remotes/origin.git
 mkdir plain && echo notes > plain/notes.txt
 git init -q noremote && (cd noremote && echo a > a && git add a && git commit -qm first)

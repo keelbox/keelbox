@@ -35,9 +35,8 @@ func registerEveryState(t *testing.T) {
 	_ = saveUpState("web", upState{Via: viaCloudInit, Stage: stageWaiting, Pending: &pending})
 }
 
-// keelbox ls marks every row that needs something done, the box that is
-// set up with sign-ins left included, paints the commands in the accent
-// colour, and wraps the status under itself, a command never broken.
+// A ready box keeps its tick when only sign-ins remain. Commands stay
+// together and in the accent colour as the status wraps.
 func TestListMarksAndWraps(t *testing.T) {
 	registerEveryState(t)
 	colour := ui.Style{Colour: true, Live: true, UTF8: true, Depth: ui.DepthTrue, Width: 100}
@@ -58,7 +57,7 @@ func TestListMarksAndWraps(t *testing.T) {
 		for _, want := range []string{
 			"✓ ready",
 			"! needs sign-in: keelbox up beta",
-			"! ready, sign-ins left (codex, gh): keelbox login zeta",
+			"✓ ready, sign in to codex, gh: keelbox login zeta",
 			"! waiting for the server: keelbox up web",
 			"• parked since 2026-10-01: keelbox resume delta",
 			"• server destroyed 2026-11-01: keelbox up echo or keelbox forget echo",
@@ -82,8 +81,12 @@ func TestListMarksAndWraps(t *testing.T) {
 	// Off a terminal: one line a box, no marks, as a script reads it.
 	b.Reset()
 	cmdList(ui.Style{}, &b, &b)
-	if got := b.String(); strings.Count(got, "\n") != 7 || !strings.Contains(got, "zeta   ssh               203.0.113.10  ready, sign-ins left (codex, gh): keelbox login zeta\n") {
+	if got := b.String(); strings.Count(got, "\n") != 7 || !strings.Contains(got, "zeta   ssh               203.0.113.10  ready, sign in to codex, gh: keelbox login zeta\n") {
 		t.Errorf("off a terminal:\n%s", got)
+	}
+	b.Reset()
+	if cmdListJSON(&b) != 0 || !strings.Contains(b.String(), "ready, sign-ins left (codex, gh): keelbox login zeta") {
+		t.Errorf("JSON status changed: %s", b.String())
 	}
 }
 

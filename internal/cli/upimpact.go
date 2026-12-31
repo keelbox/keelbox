@@ -96,11 +96,12 @@ func (w *wizard) showPlan(ctx context.Context, a *answers) error {
 // lanChoice is one thing up asks about keeping open to the LAN: a known
 // service (internal/services), all its ports with one answer, or a port.
 type lanChoice struct {
-	Key     string   // the impact item's subject: "unifi" or "8096/tcp"
-	Label   string   // "UniFi Network Application (container unifi)"
-	Ports   []string // the ports listening now: "8080/tcp"
-	Service string   // the preset, for a service
-	l       listener // for a port
+	Key         string   // the impact item's subject: "unifi" or "8096/tcp"
+	Label       string   // "UniFi Network Application (container unifi)"
+	Restriction string   // existing UFW permissions or refusals
+	Ports       []string // the ports listening now: "8080/tcp"
+	Service     string   // the preset, for a service
+	l           listener // for a port
 }
 
 // keep is the host.firewall.allow entry for the choice.
@@ -154,6 +155,10 @@ func lanCandidates(a *answers) []lanChoice {
 		if it.Group != engine.ImpactCuts || it.Keep == nil || it.RemovesAllow {
 			continue
 		}
+		var restriction string
+		if it.Restricted {
+			restriction = it.Detail
+		}
 		if svc := it.Keep.Service; svc != "" {
 			s, _ := services.Lookup(svc)
 			label := s.Title
@@ -162,7 +167,7 @@ func lanCandidates(a *answers) []lanChoice {
 					label = l.Label
 				}
 			}
-			out = append(out, lanChoice{Key: it.Subject, Label: label, Ports: it.Ports, Service: svc})
+			out = append(out, lanChoice{Key: it.Subject, Label: label, Ports: it.Ports, Service: svc, Restriction: restriction})
 			continue
 		}
 		l, ok := byKey[it.Subject]
@@ -172,7 +177,7 @@ func lanCandidates(a *answers) []lanChoice {
 		if l.Container != "" || it.Module == "runtime" {
 			l.Name = it.Keep.Name
 		}
-		out = append(out, lanChoice{Key: it.Subject, Label: l.Label, Ports: []string{l.Key()}, l: l})
+		out = append(out, lanChoice{Key: it.Subject, Label: l.Label, Ports: []string{l.Key()}, l: l, Restriction: restriction})
 	}
 	sortChoices(out)
 	return out
@@ -226,7 +231,7 @@ func (w *wizard) showImpact(a *answers) {
 				continue
 			}
 			mark := " "
-			if it.Gate && (a.impact.FirstApply || sshReview(it) || it.RemovesAllow) {
+			if it.Gate && (a.impact.FirstApply || accessReview(it) || it.RemovesAllow) {
 				mark = st.Warn("*")
 			}
 			d := it.Detail

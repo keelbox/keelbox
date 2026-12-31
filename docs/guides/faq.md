@@ -16,38 +16,51 @@ Claude Code on the web and Codex cloud run tasks on machines the vendor manages.
 A box is a machine of your own, and that gives you:
 
 - **Your own setup.** Your settings, instructions, skills, MCP servers and tools stay on the box between sessions.
-- **Both vendors.** Claude Code and Codex run on one machine and work on the same projects.
-- **State that stays.** Files, containers and dev servers stay between sessions, and tmux sessions come back after a reboot.
+- **Choice of tools.** Claude Code, Codex, Antigravity and OpenCode can share a project.
+- **State that stays.** Files, containers and dev servers stay between sessions, and tmux can restore sessions after a reboot.
 - **The machine.** You choose its size, region and packages, what the agent may install, and which ports open to whom. [Previews](previews.md) put a dev server on your tailnet.
 
-In return you run and pay for the machine, and the [security model](../security-model.md) says what stays your job. With [the Claude app](remote-control.md) you can still start sessions on a box from your phone.
+In return you run and pay for the machine, and the [security model](../security-model.md) says what stays your job. With [the Claude app](remote-control.md) you can start Claude Code sessions on the box from your phone.
 
 ## How is a box different from a VM or a container?
 
-keelbox works on either. A box can be a cloud server, a VM on your own computer, a home server, or an LXC container with nesting and the TUN device. The VM or container keeps the agent off your own computer, and keelbox sets up what goes inside it:
+A box can be a cloud server, local VM, home server or LXC container with nesting and the TUN device. keelbox configures Ubuntu inside it.
 
-- the agent in a separate account with rootless Docker and checks for sudo grants by default,
-- key-only SSH, a firewall and Tailscale, with public SSH closed once the tailnet works;
-- tmux sessions that come back after a reboot, with Claude Code and Codex conversations reopened;
-- previews, backups, notifications, and unattended security updates, also from the vendor repositories keelbox adds, with a reboot at night when one needs it;
-- tool versions from a tested release manifest, apart from Claude Code and Codex, which update themselves;
-- `keelbox doctor`, which checks each of these on the running box.
+- You get an admin account. By default, apply checks the agent for sudo grants, privileged groups and system Docker socket access.
+- Existing servers switch to keys only after an admin applies over SSH. Over Tailscale, this closes public SSH by default. UFW restrictions stay.
+- **Everything** adds rootless Docker, Node and build tools. It can reopen tmux sessions and [local chats](sessions.md#after-a-reboot) after a reboot and serve previews over Tailscale.
+- Ubuntu installs security updates automatically. You can configure backups and notifications separately.
+- keelbox uses tested tool versions. Each CLI handles its own [updates](upgrades.md#the-agent-clis). `keelbox doctor` checks the running box.
 
 On the four clouds it also creates, resizes, parks and deletes the server. [How keelbox works](../concepts/how-it-works.md) has the whole picture.
 
+## Can I skip Docker and Node?
+
+Choose **Just the basics**. You get two accounts, SSH keys, a firewall, updates, the agents you choose, tmux and an hourly check. Tailscale is a separate choice. To add Docker later, run `keelbox add acme docker`. Your [config](../reference/config.md) explains the other switches.
+
+## Can an agent reach my home network?
+
+Press Enter for **The internet only** to limit direct access, including to Tailscale peers. Root services can still relay connections. You can [allow a database](limit-what-a-box-can-reach.md) without opening the whole network.
+
 ## What can the agent change, and what needs me?
 
-The agent changes what it likes in its own home: its projects, settings and sign-ins, and tools it installs there with mise. It runs containers in its own rootless Docker and publishes dev servers on the tailnet with `keelbox expose`. For an Ubuntu package it runs `keelbox install`. With `users.agent.permissions: auto`, the default, root's install service installs names that pass its checks. With `manual`, nothing installs until you approve it.
+The agent controls its home, projects and sign-ins. By default, `keelbox install` installs Ubuntu packages that pass its checks without asking you. Their install scripts run as root. Set `users.agent.permissions: manual` to require approval.
 
-These need you: changing the config and running `keelbox apply` (ports, sizes, permissions), sign-ins, sudo and system services, approving package requests with `manual`, sending a report, and parking or deleting the box. With `full`, the agent has sudo and none of keelbox's limits on it hold. [What the agent may change](work-on-the-box.md#what-the-agent-may-change) and the [security model](../security-model.md) have the detail.
+You handle sign-ins, config, system services, reports and billing. With `full`, the agent has sudo and none of keelbox's limits on it hold. See [agent permissions](work-on-the-box.md#agent-permissions).
+
+## Can I put two clients on one box?
+
+Projects share one agent account. An agent working on one project can read and change the others. Use a separate box for each client. Each can be a [local VM](mac-vm.md).
 
 ## Does keelbox see my code, keys or tokens?
 
-keelbox's maintainers and hosts receive none of your code, keys or tokens, unless you put them in a report you send, which becomes a public GitHub issue, or a private advisory for a security report. keelbox collects no usage data, and your computer's daily update check can be turned off: [what keelbox's hosts learn](../security-model.md#what-keelboxs-hosts-learn). A report the agent drafts leaves the box only when you send it.
+keelbox has no telemetry. The update check sends no code, keys or tokens. Requests for the release file can be counted by version and platform. You can [turn off the update check](../security-model.md#what-keelboxs-hosts-learn). Review [report drafts](reports.md) before opening a prefilled GitHub issue. Submitting it makes it public. Security reports use a private advisory form.
 
-On the box, your code and the agent's sign-ins live in the agent's home. Copies sit in your backup repository if you set one up, encrypted by restic, and in a parked box's snapshot in your cloud account, which keelbox does not encrypt. On your computer keelbox keeps the box configs, pinned host keys and, for Hetzner, the API token: [files on this computer](../reference/cli.md#files-on-this-computer). It never reads your cloud CLIs' credential files.
+Your code and agent sign-ins live in the agent's home. A backup can include them, [encrypted by restic](https://restic.readthedocs.io/en/stable/100_references.html). A parked snapshot includes the whole disk. keelbox does not encrypt it. Your computer keeps [box configs, pinned host keys](../reference/cli.md#files-on-this-computer) and any Hetzner token you give keelbox.
 
-Claude Code and Codex send your prompts, and the code they read, to Anthropic and OpenAI. A notification channel sees the box name, a project's directory name, the event and the time, and with `notify.agent_text` up to 200 characters of the agent's message. Tailscale's coordination server knows the box as a device on your tailnet, and a preview's certificate puts the box's tailnet name in Certificate Transparency logs. With Remote Control, session content passes through Anthropic. And the agent can send anything it can read anywhere: [security model](../security-model.md#what-is-not-stopped).
+Agents can send code and prompts to model providers or anywhere else. [Notification channels](../security-model.md#what-channels-learn) can see project names, failed checks, disk paths and package names. With `notify.agent_text`, alerts can include up to 200 characters of the agent's message. A JSON webhook gets every field of an individual event.
+
+Tailscale knows the box as a device and receives client connection logs unless you [turn logging off](../security-model.md#what-installed-tools-send). Preview certificates publish the [tailnet name](https://tailscale.com/docs/how-to/set-up-https-certificates). Remote Control sends session content through Anthropic, which [stores the transcript](https://code.claude.com/docs/en/remote-control).
 
 ## What does it cost?
 
@@ -57,6 +70,6 @@ One or two agents need 2 vCPU and 4 GB of memory, and `keelbox up` preselects th
 
 ## Which clouds and machines are supported?
 
-keelbox creates and manages servers on Hetzner, AWS Lightsail, DigitalOcean and Google Cloud. Any other machine running Ubuntu 24.04 or 26.04 on amd64 or arm64 works over SSH, or with the cloud-config keelbox prints for a provider's form: a server at another provider, a VM, a home server, or the Linux machine you run keelbox on. It needs internet access over IPv4, or NAT64 with DNS64.
+keelbox creates and manages servers on Hetzner, AWS Lightsail, DigitalOcean and Google Cloud. For your own server or VM, use Ubuntu 24.04 or 26.04 on amd64 or arm64. WSL cannot be the box. It needs internet access over IPv4, or NAT64 with DNS64.
 
 keelbox itself runs on macOS and Linux. A Mac manages boxes but cannot be one; [an Ubuntu VM on it](mac-vm.md) can, and keelbox makes VMs on Apple silicon and Linux with KVM. [Where a box can run](where-to-run.md) and [the four clouds](../reference/clouds.md) have the detail.

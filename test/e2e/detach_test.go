@@ -313,7 +313,7 @@ func detachLaptopKilled(t *testing.T) {
 	defer deleteVM(t, box)
 
 	// 1. keelbox up, killed while the box applies the runtime module.
-	up := h.start(t, "up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
+	up := h.start(t, "up", box, "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
 		"--agents", "none", "--gh=false", "--yes", "--skip-sign-in")
 	id := waitRun(t, box, "", `"module":"runtime"`, 10*time.Minute, up)
 	partial := up.kill(t)
@@ -442,7 +442,7 @@ func detachConnectionDropped(t *testing.T) {
 	ip, fpr := detachVM(t, box)
 	defer deleteVM(t, box)
 
-	up := h.start(t, "up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
+	up := h.start(t, "up", box, "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath,
 		"--agents", "none", "--gh=false", "--yes", "--skip-sign-in")
 	id := waitRun(t, box, "", `"module":"runtime"`, 10*time.Minute, up)
 	// Drop every SSH packet, both ways, for 100 seconds: longer than ssh's

@@ -7,7 +7,7 @@ keelbox reports acme --send 1    # review it, then open it as a GitHub issue
 keelbox reports acme --delete 1  # delete it
 ```
 
-When keelbox gets in an agent's way, the agent can save the problem as a draft report for keelbox's issue tracker. A report leaves the box only when you send it.
+When keelbox gets in an agent's way, the agent can save the problem as a draft report for keelbox's issue tracker. The draft stays on the box until you request it.
 
 ## How a report is made
 
@@ -19,7 +19,7 @@ The draft stays on the box, readable only by root, and no notification goes out.
 
 `--send` needs a terminal. keelbox replaces tokens, keys, email addresses, Tailscale names and addresses, public IP addresses, the box name and home paths, and asks whether to keep project names (default no). It shows the whole text with what it replaced, offers to open it in `$VISUAL` or `$EDITOR`, and checks your edit again.
 
-It then asks whether to open a GitHub issue (default no); issues on github.com/keelbox/keelbox are public. On a yes your browser opens a new-issue form filled with the text you saw, or its start if the link cannot hold it all. You submit it there or close the tab.
+It then asks whether to open a GitHub issue (default no); issues on github.com/keelbox/keelbox are public. On a yes your browser opens a new-issue form filled with the text you saw, or its start if the link cannot hold it all. Opening that link sends the prefilled text to GitHub. Only submitting the form publishes it.
 
 Reports in the `security` area open keelbox's private advisory form instead, for you to paste the text into. Without a browser, keelbox prints the link.
 

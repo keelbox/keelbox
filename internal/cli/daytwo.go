@@ -84,7 +84,7 @@ func dayTwo(ctx context.Context, cmd string, e *engine.Env, stdout, stderr io.Wr
 	switch cmd {
 	case watch.Command:
 		e.Log = stdout
-		err = watch.Run(ctx, e, senders(e), time.Now().UTC(), modules.Resize)
+		err = watch.Run(ctx, e, senders(e), time.Now().UTC(), modules.WatchMaintenance)
 	case modules.EventsCommand:
 		var r events.AgentRead
 		var d events.Delivery
@@ -92,8 +92,8 @@ func dayTwo(ctx context.Context, cmd string, e *engine.Env, stdout, stderr io.Wr
 		for _, p := range append(r.Problems, fileReports(ctx, e, r.Reports)...) {
 			fmt.Fprintln(stderr, "keelbox events-sync:", plain.Line(p))
 		}
-		fmt.Fprintf(stdout, "keelbox events-sync: %d event(s) queued, %d line(s) skipped; %d sent, %d waiting, %d dropped\n",
-			len(r.Events), r.Skipped, d.Sent, d.Waiting, d.Dropped)
+		fmt.Fprintf(stdout, "keelbox events-sync: %s queued, %s skipped, %d sent, %d waiting, %d dropped\n",
+			plural(len(r.Events), "event", "events"), plural(r.Skipped, "line", "lines"), d.Sent, d.Waiting, d.Dropped)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "keelbox %s: %v\n", cmd, err)
@@ -136,13 +136,13 @@ func doctorRun(ctx context.Context, e *engine.Env, mods []engine.Module, stdout,
 		_, err = events.Dispatch(ctx, e.X, senders(e), now)
 	}
 	l, _ := doctorrun.ReadLast(e.X)
-	fmt.Fprintf(stdout, "keelbox %s: %d ok, %d warnings, %d failures in %s; %d change(s)\n", doctorrun.Command, l.OK, l.Warnings, l.Failures, took.Round(time.Second), len(ts))
+	fmt.Fprintf(stdout, "keelbox %s: %d ok, %s, %s in %s, %s\n", doctorrun.Command, l.OK, plural(l.Warnings, "warning", "warnings"), plural(l.Failures, "failure", "failures"), took.Round(time.Second), plural(len(ts), "change", "changes"))
 	for _, t := range ts {
 		state := "ok again"
 		if t.Failed {
 			state = t.Level.String() + ": " + t.Detail
 		}
-		fmt.Fprintf(stdout, "  %s %s\n", t.Check, state)
+		fmt.Fprintf(stdout, "  %s %s\n", doctorrun.CheckName(t.Check), state)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "keelbox %s: %v\n", doctorrun.Command, err)

@@ -51,7 +51,7 @@ func TestUpPermissions(t *testing.T) {
 		}
 		for _, want := range []string{
 			menu,
-			"permission  auto: the agent installs Ubuntu packages itself with keelbox install; keelbox gives it no sudo",
+			"permission  Auto lets agents install Ubuntu packages without asking. Install scripts run as root.",
 			"Codex is installed and runs as the agent, an account keelbox gives no sudo, which can install Ubuntu packages (keelbox install).",
 		} {
 			if !strings.Contains(out, want) {
@@ -119,7 +119,7 @@ func TestUpPermissions(t *testing.T) {
 		if cfg, _ := written(t); cfg.AgentPermissions() != config.PermissionsAuto {
 			t.Errorf("permissions %q", cfg.AgentPermissions())
 		}
-		if strings.Contains(out, "How much may the agent change this box?") || !strings.Contains(out, "permission  auto: ") {
+		if strings.Contains(out, "How much may the agent change this box?") || !strings.Contains(out, "permission  Auto lets agents ") {
 			t.Errorf("without a terminal:\n%s", out)
 		}
 	})

@@ -61,7 +61,7 @@ func (w *wizard) askGCP(ctx context.Context, a *answers) error {
 			return err
 		}
 	case project == "":
-		return w.needFlag("the Google Cloud project (gcloud has none set)", "--gcp-project", w.example("keelbox up "+s.Box+" --provider gcp --gcp-project my-project --location europe-west3-a --yes", map[string]string{"gcp-project": "my-project"}))
+		return w.needFlag("the Google Cloud project (gcloud has none set)", "--gcp-project", w.upCommand(map[string]string{"gcp-project": "my-project"}))
 	}
 	// The project is written to the config: the box stays in it whatever
 	// gcloud is pointed at later.
@@ -140,7 +140,7 @@ func (w *wizard) askGCPZone(a *answers, zones []gcp.Zone, configured string) err
 	// is gcloud's own, or it must be named.
 	if !w.p.Interactive() {
 		if configured == "" {
-			return w.needFlag("the Google Cloud zone", "--location", w.example("keelbox up "+s.Box+" --provider gcp --location europe-west3-a --yes", map[string]string{"location": "europe-west3-a"}))
+			return w.needFlag("the Google Cloud zone", "--location", w.upCommand(map[string]string{"location": "europe-west3-a"}))
 		}
 		s.Zone = configured
 		return nil

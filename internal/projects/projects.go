@@ -37,7 +37,7 @@ const (
 // script runs as the agent. A glob cannot distinguish an empty directory
 // from a failed read. scandir raises on a failed open or iteration, so only
 // a missing directory or a completed scan can produce a total.
-const script = `export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C
+const script = `export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C.UTF-8 LANGUAGE=
 one='
 remotes=$(git remote) || exit 1
 git worktree list --porcelain -z || exit 1

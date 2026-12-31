@@ -401,3 +401,30 @@ func TestBinaryMissingPlatformOfListedVersion(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the installer's final hint without a download or a terminal.
+func TestInstallerNextCommand(t *testing.T) {
+	data, err := os.ReadFile("../../get/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _, ok := strings.Cut(string(data), "\nmain \"$@\"")
+	if !ok {
+		t.Fatal("installer entry point missing")
+	}
+	script += "\ninstall_binary() { :; }\ninstall_completion() { completion_files=''; }\nmain --no-modify-path\n"
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		for _, onPath := range []bool{false, true} {
+			home := t.TempDir()
+			path, want := "/usr/bin:/bin", "~/.local/bin/keelbox up"
+			if onPath {
+				path, want = home+"/.local/bin:"+path, "keelbox up"
+			}
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Env = []string{"HOME=" + home, "SHELL=/bin/" + shell, "PATH=" + path}
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "\n    "+want+"\n") {
+				t.Errorf("%s, on PATH %t: want %q, got %s (%v)", shell, onPath, want, out, err)
+			}
+		}
+	}
+}

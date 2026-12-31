@@ -1,0 +1,43 @@
+// Managed by keelbox.
+import { Plugin } from "@opencode/plugin"
+{{if .Notify}}import { spawn } from "node:child_process"
+{{end}}
+
+export default Plugin.define({
+  id: "keelbox",
+  async setup(ctx) {
+    {{- if .Rule}}
+    // OpenCode skips this hook for a configured denial.
+    await ctx.permission.hook("evaluate", event => {
+      if (event.effect === "deny") return
+      {{.Rule}}
+    })
+    {{- end}}
+    {{- if .Notify}}
+    // Notifications use only the event name and session ID.
+    const controller = new AbortController()
+    const types = ["session.execution.succeeded", "session.execution.failed", "permission.asked"]
+    const stream = ctx.event.subscribe({ types, signal: controller.signal })
+    async function forward() {
+      for await (const { type, data, location } of stream) {
+        // Every loaded project sees the server stream. Only the session's
+        // own location should report it. A deleted session can fail lookup.
+        if (location && location.directory !== ctx.location.directory) continue
+        if (type !== "permission.asked" || !location) {
+          const session = await ctx.session.get({ sessionID: data.sessionID }).catch(() => undefined)
+          if (session?.location.directory !== ctx.location.directory) continue
+          if (session.parentID && type !== "permission.asked") continue
+        }
+        const child = spawn("/usr/local/bin/keelbox", ["event", "--from", "opencode"], {
+          stdio: ["pipe", "ignore", "ignore"], timeout: 10000,
+        })
+        child.on("error", () => {})
+        child.stdin.on("error", () => {})
+        child.stdin.end(JSON.stringify({ hook_event_name: type, session_id: data.sessionID }))
+      }
+    }
+    forward().catch(() => {})
+    return () => controller.abort()
+    {{- end}}
+  },
+})

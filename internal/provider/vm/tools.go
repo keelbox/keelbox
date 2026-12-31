@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/durable"
+	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/runlock"
 )
 
@@ -284,10 +285,15 @@ func (v *VMs) fetch(ctx context.Context, what, url string, f *os.File) error {
 	}
 	resp, err := v.HTTP.Do(req)
 	if err != nil {
-		return cmp.Or(context.Cause(ctx), err)
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return fmt.Errorf("%w. %s", err, provider.DownloadHint)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
+	case http.StatusProxyAuthRequired, http.StatusForbidden:
+		return fmt.Errorf("HTTP %s. %s", resp.Status, provider.DownloadHint)
 	case http.StatusPartialContent:
 	case http.StatusRequestedRangeNotSatisfiable:
 		return nil // all of it is here already; the checksum decides

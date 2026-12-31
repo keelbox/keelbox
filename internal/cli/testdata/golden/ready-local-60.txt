@@ -15,9 +15,8 @@
 │   opens the agent's terminal on this machine. Close it │
 │   and the work carries on; run it again to come back.  │
 │                                                        │
-│ Phone over SSH                                         │
-│   add your phone's key to the box first:               │
-│   https://keelbox.dev/docs/guides/sessions             │
+│ Alerts                                                 │
+│   keelbox notify test workstation                      │
 ╰────────────────────────────────────────────────────────╯
 
   Check the box

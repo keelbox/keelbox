@@ -36,6 +36,33 @@ func (c *Config) AgentPermissions() string {
 	return PermissionsAuto
 }
 
+// AntigravitySettings is the per-session override for agy. Keep the JSON
+// compact so the watch run can recognise our launcher in ps output.
+func (c *Config) AntigravitySettings() string {
+	return antigravitySettings(c.AgentPermissions())
+}
+
+// KnownAntigravitySettings recognises launchers from before a change of mode.
+func KnownAntigravitySettings(s string) bool {
+	for _, mode := range PermissionModes {
+		if s == antigravitySettings(mode) {
+			return true
+		}
+	}
+	return false
+}
+
+func antigravitySettings(mode string) string {
+	switch mode {
+	case PermissionsAuto:
+		return `{"toolPermission":"request-review","agentMode":"accept-edits"}`
+	case PermissionsFull:
+		return `{"toolPermission":"always-proceed","agentMode":"accept-edits"}`
+	default:
+		return `{"toolPermission":"strict","agentMode":""}`
+	}
+}
+
 // AgentSudo reports whether the agent has passwordless sudo: only with
 // permissions full.
 func (c *Config) AgentSudo() bool { return c.AgentPermissions() == PermissionsFull }

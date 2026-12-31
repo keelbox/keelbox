@@ -100,7 +100,6 @@ func remoteControlSteps(e *engine.Env) []engine.Step {
 	unitPath := u.Home + "/.config/systemd/user/" + RemoteControlUnit
 	link := u.Home + "/.config/systemd/user/default.target.wants/" + RemoteControlUnit
 	return []engine.Step{
-		engine.DirStep("claude-remote-control-dir", u.Home+"/"+dir, 0, u.Name, ""),
 		engine.FileStep("claude-remote-control-unit", engine.File{
 			Path: unitPath, Content: []byte(remoteControlUnit(u.Home, dir, spawn, c.Box)), Mode: 0o644, Owner: u.Name,
 			OnChange: func(ctx context.Context, e *engine.Env) error {

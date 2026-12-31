@@ -361,8 +361,8 @@ func (st *Status) tarWarnings(source, stderr string) {
 	}
 }
 
-func (st Status) printSkipped(out io.Writer) {
-	fmt.Fprintf(out, "Partial backup, %d skipped. Check permissions and back up other file systems separately.\n", st.Skipped)
+func (st Status) printSkipped(out io.Writer, box string) {
+	fmt.Fprintf(out, "Partial backup, %d skipped.\n", st.Skipped)
 	for _, group := range [][]string{st.Mounts, st.Examples} {
 		for _, example := range group {
 			fmt.Fprintln(out, "  "+plain.Line(example))
@@ -375,6 +375,9 @@ func (st Status) printSkipped(out io.Writer) {
 		}
 		fmt.Fprintln(out)
 	}
+	fmt.Fprintln(out, "Fix read permissions or list unwanted paths in backup.exclude. Setting backup.exclude replaces the defaults.")
+	fmt.Fprintln(out, "For a separate file system, include both paths in backup.paths and exclude the mount point from its parent.")
+	fmt.Fprintf(out, "Run keelbox apply %s, then keelbox backup %s.\n", box, box)
 }
 
 func (st *Status) alert(e *engine.Env) error {
@@ -403,7 +406,7 @@ func Run(ctx context.Context, e *engine.Env, out io.Writer) error {
 	}
 	err := backUp(ctx, e, out, &st)
 	if st.Skipped > 0 {
-		st.printSkipped(out)
+		st.printSkipped(out, e.Cfg.Box)
 		err = errors.Join(err, fmt.Errorf("partial backup, %d skipped. See keelbox backup %s --list", st.Skipped, e.Cfg.Box))
 	}
 	if err != nil {
@@ -682,7 +685,7 @@ func RemoveUnreadable(ctx context.Context, e *engine.Env, want string, out io.Wr
 // List prints the snapshots.
 func List(ctx context.Context, e *engine.Env, out io.Writer) error {
 	if st, ok := ReadStatus(e); ok && st.Skipped > 0 && st.Repository == e.Cfg.Backup.Repository {
-		st.printSkipped(out)
+		st.printSkipped(out, e.Cfg.Box)
 	}
 	ss, err := Snapshots(ctx, e)
 	if err != nil {

@@ -356,9 +356,11 @@ func (p *Prompter) confirm(question string, def, review bool) (string, error) {
 
 // Choice is one option of Choose.
 type Choice struct {
-	Key    string // accepted as an answer besides the number, such as "hetzner"
-	Label  string
-	Detail string // shown beside the label, or under it when the width is short
+	View       string // Optional text to inspect before ticking.
+	Individual bool   // Exclude from the shortcut for all choices.
+	Key        string // accepted as an answer besides the number, such as "hetzner"
+	Label      string
+	Detail     string // shown beside the label, or under it when the width is short
 }
 
 // Choose shows the choices and returns the index picked. An empty answer

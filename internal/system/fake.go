@@ -15,10 +15,11 @@ import (
 // unmatched commands fail with exit 1, which most checks read as "not yet
 // converged". Files and users live in maps.
 type Fake struct {
-	mu    sync.Mutex
-	Files map[string]*FakeFile
-	Users map[string]User
-	Calls []Cmd
+	fileLock sync.Mutex
+	mu       sync.Mutex
+	Files    map[string]*FakeFile
+	Users    map[string]User
+	Calls    []Cmd
 	// UserWrites lists the paths written through UserFS, in order: the
 	// writes Real does not flush to the disk.
 	UserWrites []string
@@ -256,6 +257,12 @@ func (f *Fake) CopyFile(src, dst string, mode fs.FileMode, owner, group string) 
 	return f.WriteFile(dst, ff.Data, mode, owner, group)
 }
 
+func (f *Fake) WithFileLock(_ string, fn func() error) error {
+	f.fileLock.Lock()
+	defer f.fileLock.Unlock()
+	return fn()
+}
+
 func (f *Fake) AppendFile(p string, data []byte, mode fs.FileMode, owner, group string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -322,6 +329,9 @@ func (f *Fake) Symlink(target, p string) error {
 	r, err := f.asRoot(p, false)
 	if err != nil {
 		return err
+	}
+	if st, _ := f.lstat(r); st.Exists && !st.IsSymlink {
+		return &fs.PathError{Op: "symlink", Path: p, Err: fs.ErrExist}
 	}
 	f.Files[r] = &FakeFile{Target: target, Mode: 0o777, Owner: "root", Group: "root"}
 	return nil
@@ -514,8 +524,8 @@ func (u *fakeUserFS) Symlink(target, p string) error {
 	if err := u.canWrite(path.Dir(r)); err != nil {
 		return u.denied("symlink", p)
 	}
-	if ff, ok := u.f.Files[r]; ok && ff.Dir {
-		return fmt.Errorf("symlink %s as %s: is a directory", p, u.user)
+	if st, _ := u.f.lstat(r); st.Exists {
+		return &fs.PathError{Op: "symlink", Path: p, Err: fs.ErrExist}
 	}
 	u.f.Files[r] = &FakeFile{Target: target, Mode: 0o777, Owner: u.user, Group: u.user}
 	return nil

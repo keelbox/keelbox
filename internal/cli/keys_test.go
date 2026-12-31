@@ -246,14 +246,14 @@ func TestKeysStaleApplyAndRollback(t *testing.T) {
 			t.Errorf("stale apply %v: %d %s", flag, code, out.String())
 		}
 		out.Reset()
-		if path, ok := rollbackConfig(x, c, flag, &out); ok || path != "" || x.Files[KeysRecord] != rec || !strings.Contains(out.String(), "was removed from") {
+		if path, ok := rollbackConfig(t.Context(), x, c, flag, &out); ok || path != "" || x.Files[KeysRecord] != rec || !strings.Contains(out.String(), "was removed from") {
 			t.Errorf("stale incoming rollback %v: %s %s", flag, path, out.String())
 		}
 		// Even a copy rewritten by an older binary must be checked.
 		current := x.Files[modules.ConfigPath]
 		x.AddFile(modules.ConfigPath, string(stale), 0600)
 		out.Reset()
-		if path, ok := rollbackConfig(x, &config.Config{Box: "acme"}, flag, &out); ok || path != "" || x.Files[KeysRecord] != rec || x.Files[RollbackConfig] != nil || !strings.Contains(out.String(), "keelbox keys add acme") {
+		if path, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, flag, &out); ok || path != "" || x.Files[KeysRecord] != rec || x.Files[RollbackConfig] != nil || !strings.Contains(out.String(), "keelbox keys add acme") {
 			t.Errorf("stale rollback %v: %s %s", flag, path, out.String())
 		}
 		x.Files[modules.ConfigPath] = current
@@ -462,7 +462,7 @@ func TestKeysRecoveryRespectsLaterRemoval(t *testing.T) {
 	}
 	// Only the record has B. Neither rollback nor another add may restore it.
 	var log bytes.Buffer
-	if _, ok := rollbackConfig(x, cfg, false, &log); ok || !strings.Contains(log.String(), "was removed from acme") || x.Files[RollbackConfig] != nil {
+	if _, ok := rollbackConfig(t.Context(), x, cfg, false, &log); ok || !strings.Contains(log.String(), "was removed from acme") || x.Files[RollbackConfig] != nil {
 		t.Fatal(log.String())
 	}
 	if _, err := x.run(keyRequest{Add: laptopA}); err == nil || !strings.Contains(err.Error(), "finish the interrupted removal first with keelbox keys remove acme "+keyInfo(laptopB).Fingerprint) {
@@ -925,7 +925,7 @@ func TestKeysUnreadableRollbackCopy(t *testing.T) {
 	x.AddFile(modules.ConfigPath, "users: 5\n", 0600)
 	rec := x.Files[KeysRecord]
 	var out bytes.Buffer
-	if _, ok := rollbackConfig(x, &config.Config{Box: "acme"}, true, &out); ok || !strings.Contains(out.String(), "cannot check") || x.Files[KeysRecord] != rec {
+	if _, ok := rollbackConfig(t.Context(), x, &config.Config{Box: "acme"}, true, &out); ok || !strings.Contains(out.String(), "cannot check") || x.Files[KeysRecord] != rec {
 		t.Fatal(out.String())
 	}
 }
@@ -1143,7 +1143,7 @@ func TestKeysAgentFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := rollbackConfig(x, cfg, false, io.Discard); !ok {
+			if _, ok := rollbackConfig(t.Context(), x, cfg, false, io.Discard); !ok {
 				t.Fatal("agent blocked rollback")
 			}
 			x.Files[filepath.Dir(agent)].Owner = "agent"

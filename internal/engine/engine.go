@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/manifest"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/system"
@@ -33,6 +34,8 @@ type Env struct {
 	Adopt bool
 	// AcceptImpact covers the wizard review, excluding local grants.
 	AcceptImpact bool
+	// OpenNetwork authorises only the apply requested by network --open.
+	OpenNetwork bool
 
 	// SSHConnection is $SSH_CONNECTION of the session this run arrived
 	// over ("client port server port"), passed by the remote script. Empty
@@ -45,6 +48,14 @@ type Env struct {
 	// SSHClientUnknown means we could not rule out an SSH session after sudo.
 	LocalSSHConnection string
 	SSHClientUnknown   bool
+	// An inherited port and the impact inventory can veto a removal
+	// for an unknown client. Neither can establish access or open a port.
+	InheritedSSHPort int
+	InheritedSSHIPv6 bool
+	Listeners        []inventory.Listener
+	// LocalTailscaleSSH identifies a session under root's tailscaled.
+	// SSH to sshd over the tailnet still goes through the host firewall.
+	LocalTailscaleSSH bool
 
 	// SSHAddrs is where the laptop reaches this box's sshd: the address
 	// that session's ssh connected to and the box's address outside the
@@ -78,6 +89,9 @@ type Status struct {
 	// Failure explains drift that doctor must fail on, even when apply
 	// can correct it. Detail still describes the proposed change.
 	Failure string
+	// ReportedByVerify suppresses a drift warning when the module's
+	// live check already reports this fault as a failure.
+	ReportedByVerify bool
 }
 
 // Converged and Pending build Statuses.
@@ -87,6 +101,9 @@ func Pending(format string, args ...any) Status { return Status{Detail: fmt.Spri
 // Step is one idempotent unit: Check must have no side effects; Apply must
 // bring Check to OK.
 type Step struct {
+	// File and Block expose the same rendered inputs to uninstall.
+	File  *File
+	Block *Block
 	Name  string
 	Check func(ctx context.Context, e *Env) (Status, error)
 	Apply func(ctx context.Context, e *Env) error
@@ -111,6 +128,9 @@ type Step struct {
 	// doctor fails until the home is repaired. FileStep, DirStep, LineStep
 	// and BlockStep set it from the owner.
 	User string
+	// AgentCLI limits a settings failure to this CLI's later user steps.
+	// Its root policy still applies even if the user breaks their home.
+	AgentCLI string
 }
 
 // forOwner sets s.User for a step that acts as owner.
@@ -210,7 +230,7 @@ func Plan(ctx context.Context, e *Env, mods []Module) []PlanItem {
 type Applied struct {
 	Changes  []Change
 	Deferred []Change // steps left pending on purpose; Detail says why
-	Failed   []Change // soft steps that failed; Detail is the error
+	Failed   []Change // non-fatal failures and dependent steps skipped
 	Checked  int
 	Duration time.Duration
 }
@@ -225,6 +245,7 @@ var ErrInterrupted = errors.New("interrupted")
 // Deferred steps and failed soft steps are recorded and skipped. A failed
 // step that acts for an account (Step.User) is recorded, and that account's
 // later steps are skipped and recorded, while the rest of the box applies.
+// Step.AgentCLI narrows the skipped steps to that CLI's user steps.
 //
 // Cancelling ctx stops the run before the next step, with ErrInterrupted.
 // The step running then finishes first: steps get a context that is not
@@ -235,6 +256,7 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 	var res Applied
 	run := context.WithoutCancel(ctx)
 	blocked := map[string]string{} // account -> the step of its that failed
+	blockedCLI := map[string]string{}
 	for _, m := range mods {
 		if !m.Enabled(e.Cfg) {
 			continue
@@ -246,9 +268,13 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 				return res, fmt.Errorf("%w before %s/%s", ErrInterrupted, m.Name(), s.Name)
 			}
 			res.Checked++
-			if first, ok := blocked[s.User]; ok && s.User != "" {
-				e.printf("  skip    %s: %s's step %s failed\n", s.Name, s.User, first)
-				res.Failed = append(res.Failed, Change{Module: m.Name(), Step: s.Name, Detail: "skipped: " + s.User + "'s step " + first + " failed"})
+			owner, first := s.User, blocked[s.User]
+			if first == "" && s.User != "" {
+				owner, first = s.AgentCLI, blockedCLI[s.AgentCLI]
+			}
+			if first != "" {
+				e.printf("  skip    %s: %s's step %s failed\n", s.Name, owner, first)
+				res.Failed = append(res.Failed, Change{Module: m.Name(), Step: s.Name, Detail: "skipped: " + owner + "'s step " + first + " failed"})
 				continue
 			}
 			change, err := ApplyStep(run, e, m.Name(), s)
@@ -260,7 +286,10 @@ func Apply(ctx context.Context, e *Env, mods []Module) (Applied, error) {
 			case errors.As(err, &d):
 				e.printf("  defer   %s: %s\n", s.Name, d.Reason)
 				res.Deferred = append(res.Deferred, Change{Module: m.Name(), Step: s.Name, Detail: d.Reason})
-			case err != nil && s.Soft:
+			case err != nil && (s.Soft || s.AgentCLI != ""):
+				if !s.Soft {
+					blockedCLI[s.AgentCLI] = m.Name() + "/" + s.Name
+				}
 				e.printf("  FAILED  %s: %v\n", s.Name, err)
 				res.Failed = append(res.Failed, Change{Module: m.Name(), Step: s.Name, Detail: plain.Text(err.Error())})
 			case err != nil && s.User != "":
@@ -293,6 +322,9 @@ func ApplyStep(ctx context.Context, e *Env, module string, s Step) (*Change, err
 		var d *DeferredError
 		if errors.As(err, &d) {
 			return nil, err
+		}
+		if sourceUnreachable(err) {
+			err = fmt.Errorf("%w. %s", err, sourceFix(e.Cfg.Box))
 		}
 		return nil, fmt.Errorf("%s/%s: %w", module, s.Name, err)
 	}
@@ -336,14 +368,19 @@ modules:
 				apply += " from another computer as " + e.Cfg.Users.Admin.Name
 			}
 			switch {
-			case err != nil && s.User != "":
-				// apply skips this account's steps until it is fixed.
-				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: "check failed in " + s.User + "'s files: " + err.Error() + ". Repair the files as " + s.User + ", then run " + apply})
+			case err != nil && st.ReportedByVerify:
+				continue
+			case err != nil && (s.User != "" || s.AgentCLI != ""):
+				owner := s.User
+				if owner == "" {
+					owner = "root"
+				}
+				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: "check failed in " + owner + "'s files: " + err.Error() + ". Repair the files as " + owner + ", then run " + apply})
 			case err != nil:
 				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "check failed: " + err.Error() + ". Correct the error, then run " + apply})
 			case st.Failure != "":
 				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelFail, Detail: st.Failure + ", so run " + apply})
-			case !st.OK:
+			case !st.OK && !st.ReportedByVerify:
 				out = append(out, Finding{Module: m.Name(), Check: s.Name, Level: LevelWarn, Detail: "the box differs from the config (" + st.Detail + "), so run " + apply})
 			}
 		}

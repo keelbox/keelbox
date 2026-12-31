@@ -29,30 +29,32 @@ import (
 type sim struct {
 	*system.Fake
 	// miseLs, when set, answers mise ls in place of the sim's own.
-	miseLs    func(system.Cmd) (system.Result, error)
-	m         *manifest.Manifest
-	pkgs      map[string]string // package -> version
-	groups    map[string][]string
-	gids      map[string]int
-	units     map[string]bool // enabled+active
-	ufw       map[string]bool
-	ufwAdded  []string // keelbox allow rules, as ufw show added lists them
-	tz        string
-	swap      []string
-	mise      map[string]bool
-	gitHead   map[string]string
-	gitConfig map[string]string // the account's git config, by account and key
-	tmpN      int
-	tailscale string
+	miseLs      func(system.Cmd) (system.Result, error)
+	m           *manifest.Manifest
+	pkgs        map[string]string // package -> version
+	groups      map[string][]string
+	gids        map[string]int
+	units       map[string]bool // enabled+active
+	guardLoaded bool            // stopping a guard oneshot leaves its chains in place
+	ufw         map[string]bool
+	ufwAdded    []string // keelbox allow rules, as ufw show added lists them
+	tz          string
+	swap        []string
+	mise        map[string]bool
+	gitHead     map[string]string
+	gitConfig   map[string]string // the account's git config, by account and key
+	tmpN        int
+	tailscale   string
 	// restic, when set, answers restic commands (backup tests).
 	restic func(c system.Cmd) (system.Result, error)
 	// listening is what ss reports.
 	listening string
 	// connected is what ss reports of connected sockets, with their owners.
 	connected string
-	// userEnv is the agent's user manager's environment: environment.d as
-	// it was at the last daemon-reload (lingering started it before).
-	userEnv string
+	// The user manager's environment. A reload replaces what it took from
+	// environment.d (userEnvFile) and keeps the rest. userEnvByHand has the
+	// value of a variable set with systemctl set-environment.
+	userEnv, userEnvFile, userEnvByHand string
 	// managerXDG is whether the agent's running user manager started with
 	// keelbox's XDG_CONFIG_DIRS, so reads AgentUserConfig's drop-ins.
 	managerXDG bool
@@ -81,7 +83,10 @@ type sim struct {
 	umask      fs.FileMode
 	// nftLoaded is the agent table as the kernel has it: the rules file as
 	// it was when keelbox-agent-net.service last started.
-	nftLoaded string
+	nftLoaded                                string
+	netLinks, netRoutes4, netRoutes6, netDNS string
+	rejected                                 int
+	probeFails                               bool
 	// noBwrapInPackage is an apparmor-profiles package from before Ubuntu
 	// added the bwrap profile to it.
 	noBwrapInPackage bool
@@ -113,6 +118,8 @@ type sim struct {
 	// /dev/net/tun does not open.
 	lxc, nestingOff, noTun bool
 	container              string // any other kind, such as "docker"
+	// agentProcs run in the agent's slice until it stops.
+	agentProcs []string
 	// guestName is what LXD's or Incus's guest API reports as the
 	// container's local-hostname; "" when it does not answer.
 	guestName string
@@ -130,7 +137,7 @@ func newSim(t *testing.T) *sim {
 		t.Fatal(err)
 	}
 	s := &sim{Fake: system.NewFake(), m: m, pkgs: map[string]string{"openssh-server": "1", "locales": "1"},
-		groups: map[string][]string{"sudo": nil}, units: map[string]bool{"ssh.socket": true},
+		groups: map[string][]string{"sudo": nil}, units: map[string]bool{"ssh.socket": true, "enabled:ufw.service": true},
 		gids: map[string]int{"sudo": 27, "docker": 990},
 		ufw:  map[string]bool{}, tz: "Etc/UTC", mise: map[string]bool{}, gitHead: map[string]string{}, gitConfig: map[string]string{}, tailscale: "NeedsLogin"}
 	s.AddFile("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n", 0o644)
@@ -143,6 +150,8 @@ func newSim(t *testing.T) *sim {
 	s.AddFile(simSelf, "keelbox binary", 0o755)
 	// The cloud image's default user, as cloud-init leaves it.
 	s.AddUser("ubuntu", 1000)
+	s.Users["_apt"] = system.User{Name: "_apt", UID: 42, Home: "/nonexistent"}
+	s.Users["daemon"] = system.User{Name: "daemon", UID: 1, Home: "/usr/sbin"}
 	// Ubuntu's own service accounts that the agent network table knows.
 	// Nothing has installed chrony, so there is no _chrony.
 	for name, uid := range map[string]int{"systemd-network": 998, "systemd-timesync": 997, "systemd-resolve": 992} {
@@ -166,6 +175,24 @@ func (s *sim) vendorCommand(c system.Cmd) (system.Result, error) {
 	cli := path.Base(c.Name)
 	switch strings.Join(c.Args, " ") {
 	case "--version":
+		if cli == "agy" {
+			u, _ := s.LookupUser(c.User)
+			if s.content(u.Home+agyDir+"/agy") != "antigravity" {
+				return failed(c)
+			}
+			v, _, _ := strings.Cut(s.m.Antigravity.Version, "-")
+			return res(v + "\n")
+		}
+		if cli == "opencode" {
+			bin := c.Name
+			if target := s.Files[bin].Target; target != "" {
+				bin = target
+			}
+			if s.content(bin) != "opencode" {
+				return failed(c)
+			}
+			return res("opencode v" + s.m.OpenCode.Version + "\n")
+		}
 		if cli == "codex" {
 			return res("codex-cli 1.0.0\n")
 		}
@@ -347,6 +374,15 @@ func (s *sim) terminfoPackaged(dir, name string) (string, bool) {
 	return "\tam,\n\tcolors#256,\n\tsrc=" + name + s.ncursesRev + ",\n", true
 }
 
+// addManagedAgent models an earlier apply, including the private group
+// and root's approval record. Unfamiliar accounts still use AddUser.
+func (s *sim) addManagedAgent(uid int) {
+	s.AddUser("agent", uid)
+	s.groups["agent"] = nil
+	s.gids["agent"] = uid
+	s.AddFile(accountPath("agent"), accountRecord(s.Users["agent"]), 0o600)
+}
+
 func (s *sim) userGroups(u string) []string {
 	var g []string
 	for name, members := range s.groups {
@@ -444,6 +480,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		r := system.Result{Stdout: "none\n", ExitCode: 1}
 		return r, &system.ExitError{Cmd: c, Result: r}
 	case "unshare":
+		if i := slices.Index(a, "sh"); i > 0 { // sshd in a mount namespace of its own (system.SSHDConfig)
+			return s.sshd(system.C("sshd", append([]string{"-T"}, a[i+1:]...)...))
+		}
 		if s.nestingOff && strings.Contains(strings.Join(a, " "), "--mount-proc") {
 			r := system.Result{Stderr: "unshare: mount /proc failed: Operation not permitted\n", ExitCode: 1}
 			return r, &system.ExitError{Cmd: c, Result: r}
@@ -545,6 +584,12 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 						s.groups["docker"] = nil
 					}
 					s.units["docker.service"] = true
+					if s.units["enabled:"+dockerGuardEarly] {
+						s.guardLoaded = true
+						for _, marker := range []string{dockerMarker4, dockerMarker6} {
+							s.AddFile(marker, "# Managed by keelbox.\n", 0600)
+						}
+					}
 				case "tailscale":
 					s.units["tailscaled.service"] = true
 				}
@@ -672,7 +717,11 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			if s.tmuxEnv == nil {
 				return failed(c)
 			}
-			s.tmuxEnv[arg(2)] = arg(3)
+			if arg(1) == "-gu" {
+				delete(s.tmuxEnv, arg(2))
+			} else {
+				s.tmuxEnv[arg(2)] = arg(3)
+			}
 		case "show-options":
 			if s.tmuxEnv == nil {
 				return failed(c)
@@ -706,6 +755,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		return res("")
 	case "mv":
 		src, dst := a[len(a)-2], a[len(a)-1]
+		if arg(0) == "-Tn" && s.has(dst) {
+			return res("")
+		}
 		if st, _ := s.Stat(dst); st.Exists && st.IsDir && !strings.Contains(arg(0), "f") {
 			return failed(c)
 		}
@@ -724,7 +776,11 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 				uid = u.UID + 1
 			}
 		}
-		s.AddUser(name, uid)
+		if contains(a, "--no-create-home") {
+			s.Users[name] = system.User{Name: name, UID: uid, GID: uid, Home: "/nonexistent"}
+		} else {
+			s.AddUser(name, uid)
+		}
 		s.groups[name] = nil
 		s.gids[name] = uid
 		shadow, _ := s.ReadFile("/etc/shadow")
@@ -732,7 +788,7 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		return res("")
 	case "/usr/bin/sudo", "/usr/bin/sudo.ws", "/usr/bin/sudo-rs", "/usr/lib/cargo/bin/sudo":
 		user := arg(3)
-		if c.User != "" || !slices.Equal(a, []string{"-n", "-l", "-U", user}) || !slices.Contains(c.Env, "LC_ALL=C") {
+		if c.User != "" || !slices.Equal(a, []string{"-n", "-l", "-U", user}) || !slices.Contains(c.Env, "LC_ALL=C.UTF-8") {
 			return failed(c)
 		}
 		if _, err := s.LookupUser(user); err != nil {
@@ -755,8 +811,17 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res("User " + user + " may run the following commands on testbox:\n" + strings.Join(rules, "\n") + "\n")
 	case "ps":
-		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "cgroup:128,supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C") {
+		if slices.Equal(a, []string{"-ww", "-u", arg(2), "-o", "cgroup:128,supgid"}) && c.User == "" && slices.Contains(c.Env, "LC_ALL=C.UTF-8") {
 			return res(groupRows("-"))
+		}
+		if arg(1) == "-e" {
+			// A container of the system Docker uses the agent's number.
+			uid := s.Users["agent"].UID
+			out := fmt.Sprintf("1 0 4026531836 0::/init.scope systemd\n77 %d 4026532999 0::/system.slice/docker-1f.scope postgres\n", uid)
+			for i, p := range s.agentProcs {
+				out += fmt.Sprintf("%d %d 4026531836 0::/user.slice/user-%d.slice/user@%d.service/app.slice/x.service %s\n", 501+i, uid, uid, uid, p)
+			}
+			return res(out)
 		}
 		return failed(c)
 	case "id":
@@ -830,9 +895,18 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 						}
 					}
 				}
-				s.userEnv = "PATH=/usr/local/bin:/usr/bin:/bin\n"
 				if f, ok := s.Files["/home/agent/"+EnvironmentD]; ok {
-					s.userEnv = string(f.Data)
+					content := strings.ReplaceAll(string(f.Data), "${XDG_RUNTIME_DIR}", fmt.Sprintf("/run/user/%d", s.Users["agent"].UID))
+					var merged strings.Builder
+					merged.WriteString(content)
+					for line := range strings.SplitSeq(s.userEnv+"\n"+s.userEnvByHand, "\n") {
+						key, _, ok := strings.Cut(line, "=")
+						fromFile := envValue(s.userEnvFile, key) != "" && envValue(s.userEnvByHand, key) == ""
+						if ok && !fromFile && envValue(merged.String(), key) == "" {
+							merged.WriteString(line + "\n")
+						}
+					}
+					s.userEnv, s.userEnvFile = merged.String(), content
 				}
 			case "show-environment":
 				if s.userEnv == "" {
@@ -840,6 +914,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 				}
 				return res(s.userEnv)
 			case "disable":
+				if contains(a, "--now") {
+					s.units["user:"+unit] = false
+				}
 				delete(s.Files, "/home/agent/.config/systemd/user/default.target.wants/"+unit)
 			case "enable":
 				s.Files["/home/agent/.config/systemd/user/default.target.wants/"+unit] = &system.FakeFile{Target: "../" + unit, Owner: "agent", Group: "agent"}
@@ -895,6 +972,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			if !s.units[unit] && !s.units["enabled:"+unit] {
 				return failed(c)
 			}
+			if unit == "ufw.service" {
+				return res("enabled\n")
+			}
 		case "is-active":
 			if !s.units[unit] {
 				return failed(c)
@@ -904,14 +984,48 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			if unit == agentNetName && contains(a, "--now") {
 				s.nftLoaded = s.content(agentNetRules)
 			}
+		case "try-restart":
+			if unit == localSSHUnit && s.units[unit] {
+				s.AddFile(localSSHPath, "", 0o666)
+				if strings.Contains(s.content(localSSHDropIn), "SocketMode=0600") {
+					s.Files[localSSHPath].Mode = 0o600
+				}
+			}
 		case "start", "restart":
 			s.units[unit] = true
+			if unit == dockerGuardName {
+				s.guardLoaded = true
+				if !s.has(dockerBridges) {
+					s.AddFile(dockerBridges, "# Managed by keelbox.\n", 0600)
+				}
+			}
 			if unit == agentNetName {
 				s.nftLoaded = s.content(agentNetRules)
 			}
+		case "disable":
+			s.units["enabled:"+unit] = false
+			if contains(a, "--now") {
+				if unit == agentNetName && s.units[unit] {
+					s.nftLoaded = ""
+				}
+				s.units[unit] = false
+			}
 		case "stop":
 			s.units[unit] = false
+			if strings.HasSuffix(unit, ".slice") {
+				s.agentProcs = nil
+			}
 		case "show":
+			if unit == localSSHUnit {
+				active, exists := s.units[unit]
+				if !exists {
+					return res("LoadState=not-found\nActiveState=inactive\n")
+				}
+				if active {
+					return res("LoadState=loaded\nActiveState=active\n")
+				}
+				return res("LoadState=loaded\nActiveState=inactive\n")
+			}
 			if unit == "ssh.socket" || unit == "ssh.service" {
 				if s.units[unit] {
 					return res("ActiveState=active\nListen=[::]:22 (Stream)\n")
@@ -927,18 +1041,50 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return res("0.0.0.0/0 ::/0\n")
 		}
 		return res("")
+	case "/usr/bin/getent":
+		if (c.User == "_apt" || c.User == "daemon") && c.Dir == "/" && arg(0) == "ahosts" {
+			return res("192.0.2.8")
+		}
+		return failed(c)
+	case "apt-config":
+		return res("")
 	case "nft":
+		if strings.Join(a, " ") == "delete table inet keelbox_agent" {
+			s.nftLoaded = ""
+			return res("")
+		}
+		if arg(0) == "-f" && arg(1) == "-" {
+			s.nftLoaded = string(c.Stdin)
+			return res("")
+		}
+		if arg(0) == "-f" {
+			s.nftLoaded = s.content(agentNetRules)
+			s.rejected = 0
+		}
 		if arg(0) == "list" {
-			if !s.units["keelbox-agent-net.service"] {
+			if arg(1) == "tables" {
+				if s.nftLoaded != "" {
+					return res("table inet keelbox_agent\n")
+				}
+				return res("")
+			}
+			if s.nftLoaded == "" {
 				return failed(c)
 			}
 			// As nft lists it: without the script's own first lines, and
 			// with the counters' values.
 			_, table, _ := strings.Cut(s.nftLoaded, "delete table inet keelbox_agent\n")
-			return res(strings.ReplaceAll(table, " counter ", " counter packets 0 bytes 0 "))
+			table = strings.ReplaceAll(table, "counter ", "counter packets 0 bytes 0 ")
+			return res(strings.Replace(table, `packets 0 bytes 0 reject comment "local internet-only probe"`, fmt.Sprintf(`packets %d bytes 0 reject comment "local internet-only probe"`, s.rejected), 1))
 		}
 		return res("")
 	case "/usr/bin/python3":
+		if c.User == "agent" && arg(2) == outboundProbe {
+			if !s.probeFails {
+				s.rejected++
+			}
+			return res("")
+		}
 		if c.User != "agent" || arg(2) != rcReposPy {
 			return failed(c)
 		}
@@ -948,6 +1094,11 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res(s.rcRepos)
 	case "sshd":
+		// As after a boot, until ssh.service starts or keelbox makes it.
+		if !s.has("/run/sshd") && !s.units["ssh.service"] {
+			r := system.Result{ExitCode: 255, Stderr: "Missing privilege separation directory: /run/sshd\n"}
+			return r, &system.ExitError{Cmd: c, Result: r}
+		}
 		if arg(0) == "-T" && arg(1) == "-C" {
 			data, _ := s.ReadFile(sshdDropIn)
 			out := "allowagentforwarding yes\n"
@@ -963,101 +1114,9 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			}
 			return res(out)
 		}
-		if arg(0) == "-T" {
-			settings := make(map[string]string)
-			for _, p := range s.Paths() {
-				if path.Dir(p) != "/etc/ssh/sshd_config.d" || !strings.HasSuffix(p, ".conf") {
-					continue
-				}
-				for line := range strings.SplitSeq(s.content(p), "\n") {
-					f := strings.Fields(strings.ToLower(strings.ReplaceAll(line, "=", " ")))
-					if len(f) < 2 || strings.HasPrefix(f[0], "#") {
-						continue
-					}
-					if f[0] == "match" {
-						break
-					}
-					if f[0] == "challengeresponseauthentication" {
-						f[0] = "kbdinteractiveauthentication"
-					}
-					if settings[f[0]] == "" {
-						settings[f[0]] = f[1]
-					}
-				}
-			}
-			if settings["port"] == "" {
-				settings["port"] = "22"
-			}
-			if settings["passwordauthentication"] == "" {
-				settings["passwordauthentication"] = "yes"
-			}
-			if settings["permitrootlogin"] == "" {
-				settings["permitrootlogin"] = "prohibit-password"
-			}
-			var out string
-			for k, v := range settings {
-				out += k + " " + v + "\n"
-			}
-			return res(out)
-		}
-		return res("")
+		return s.sshd(c)
 	case "ufw":
-		if arg(0) == "status" {
-			if !s.ufw["enable"] {
-				return res("Status: inactive\n")
-			}
-			out := "Status: active\nDefault: deny (incoming), allow (outgoing), deny (routed)\n\nTo Action From\n"
-			if s.ufw["ssh"] {
-				out += "22/tcp                     ALLOW IN    Anywhere                   # keelbox ssh\n"
-			}
-			if s.ufw["tailscale0"] {
-				out += "Anywhere on tailscale0     ALLOW IN    Anywhere                   # keelbox tailnet\n"
-			}
-			return res(out)
-		}
-		if arg(0) == "show" && arg(1) == "added" {
-			out := "Added user rules (see 'ufw status' for running firewall):\n"
-			if s.ufw["tailscale0"] {
-				out += "ufw allow in on tailscale0 comment 'keelbox tailnet'\n"
-			}
-			if s.ufw["ssh"] {
-				out += "ufw allow 22/tcp comment 'keelbox ssh'\n"
-			}
-			if !s.ufw["ssh"] && !s.ufw["tailscale0"] && len(s.ufwAdded) == 0 {
-				out += "(None)\n"
-			}
-			for _, r := range s.ufwAdded {
-				out += r + "\n"
-			}
-			return res(out)
-		}
-		switch {
-		case arg(0) == "allow" && arg(1) == "from":
-			rule := "ufw " + strings.Join(a[:len(a)-2], " ") + " comment '" + a[len(a)-1] + "'"
-			s.ufwAdded = append(s.ufwAdded, rule)
-		case arg(0) == "delete" && arg(2) == "from":
-			prefix := "ufw " + strings.Join(a[1:], " ") + " comment "
-			var keep []string
-			for _, r := range s.ufwAdded {
-				if !strings.HasPrefix(r, prefix) {
-					keep = append(keep, r)
-				}
-			}
-			s.ufwAdded = keep
-		case arg(0) == "--force":
-			s.ufw["enable"] = true
-		case arg(0) == "allow" && arg(1) == "22/tcp":
-			s.ufw["ssh"] = true
-		case arg(0) == "allow" && strings.HasSuffix(arg(1), "/tcp"):
-			s.ufwAdded = append(s.ufwAdded, "ufw allow "+arg(1)+" comment 'keelbox ssh'")
-		case arg(0) == "delete" && arg(2) != "22/tcp":
-			s.ufwAdded = slices.DeleteFunc(s.ufwAdded, func(l string) bool { return l == "ufw allow "+arg(2)+" comment 'keelbox ssh'" })
-		case arg(0) == "allow" && arg(3) == "tailscale0":
-			s.ufw["tailscale0"] = true
-		case arg(0) == "delete":
-			s.ufw["ssh"] = false
-		}
-		return res("")
+		return s.runUFW(c)
 	case "mktemp":
 		s.tmpN++
 		d := fmt.Sprintf("/tmp/keelbox.%d", s.tmpN)
@@ -1106,16 +1165,36 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			out := hex.EncodeToString(sum[:])
 			return res(out + "  " + arg(1) + "\n")
 		}
+		if strings.HasSuffix(arg(0), "/opencode.tar.gz") {
+			data, _ := s.ReadFile(arg(0))
+			arch := "amd64"
+			if strings.Contains(string(data), "linux-arm64") {
+				arch = "arm64"
+			}
+			return res(s.m.OpenCode.SHA256[arch] + "  " + arg(0) + "\n")
+		}
 		if strings.Contains(arg(0), "restic") {
 			return res(s.m.Restic.SHA256["amd64"] + "  " + arg(0) + "\n")
 		}
 		return res(s.m.Mise.SHA256["amd64"] + "  " + arg(0) + "\n")
 	case "sha512sum":
+		if strings.HasSuffix(arg(0), "/antigravity.tar.gz") {
+			data, _ := s.ReadFile(arg(0))
+			arch := "amd64"
+			if strings.Contains(string(data), "linux-arm/") {
+				arch = "arm64"
+			}
+			return res(s.m.Antigravity.SHA512[arch] + "  " + arg(0) + "\n")
+		}
 		return res(s.m.Caddy.SHA512["amd64"] + "  " + arg(0) + "\n")
 	case "tar":
 		// mise and Caddy: tar --no-same-owner -xzf TARBALL -C DIR [caddy]
 		if arg(0) != "--no-same-owner" {
 			return failed(c)
+		}
+		if arg(5) == "opencode" || arg(5) == "antigravity" {
+			s.Files[arg(4)+"/"+arg(5)] = &system.FakeFile{Data: []byte(arg(5)), Mode: 0o755, Owner: c.User, Group: c.User}
+			return res("")
 		}
 		if arg(5) == "caddy" {
 			s.AddFile(arg(4)+"/caddy", "caddy", 0o755)
@@ -1148,6 +1227,15 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res(s.listening)
 	case "find":
+		if contains(a, "-print0") {
+			var names []string
+			for p := range s.Files {
+				if strings.HasPrefix(p, arg(0)+"/") {
+					names = append(names, p)
+				}
+			}
+			return res(strings.Join(names, "\x00"))
+		}
 		if contains(a, "-perm") {
 			var bad []string
 			for p, f := range s.Files {
@@ -1233,7 +1321,24 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			s.gitHead[arg(1)] = a[len(a)-1]
 		}
 		return res("")
+	case "journalctl":
+		return res("1790000010.000000 box kernel: kb-refused IN= OUT=eth0 DST=10.0.0.2 PROTO=TCP DPT=443 UID=1001\n")
+	case "resolvectl":
+		if arg(0) == "dnsovertls" {
+			return res("Global: no")
+		}
+		return res(s.netDNS)
 	case "ip":
+		if arg(0) == "-j" {
+			switch arg(1) {
+			case "address":
+				return res(s.netLinks)
+			case "-4":
+				return res(firstNonEmptyString(s.netRoutes4, "[]"))
+			case "-6":
+				return res(firstNonEmptyString(s.netRoutes6, "[]"))
+			}
+		}
 		if arg(1) == "route" && arg(2) == "get" {
 			local := append([]string{"127.0.0.1", "::1", "10.0.0.5"}, s.localAddrs...)
 			if s.tailscale == "Running" {
@@ -1257,6 +1362,13 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res(`[{"ifname":"tailscale0","addr_info":[` + strings.Join(info, ",") + `]}]`)
 	case "bash", "sh":
+		if c.String() == "sh -s -- remove" && strings.Contains(string(c.Stdin), "-D DOCKER-USER -j KEELBOX-DOCKER") {
+			s.guardLoaded = false
+			for _, file := range []string{dockerBridges, dockerMarker4, dockerMarker6} {
+				delete(s.Files, file)
+			}
+			return res("")
+		}
 		if arg(0) == "-s" && arg(1) == "--" && strings.Contains(string(c.Stdin), "os.scandir") {
 			return res("T 0\n")
 		}
@@ -1279,6 +1391,10 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		s.Files[u.Home+"/.local/bin/versions/"+bin] = &system.FakeFile{Data: []byte(bin), Mode: 0o755, Owner: c.User, Group: c.User}
 		return res("")
 	case "loginctl":
+		if arg(0) == "disable-linger" || arg(0) == "terminate-user" {
+			delete(s.Files, "/var/lib/systemd/linger/"+arg(1))
+			return res("")
+		}
 		s.AddFile("/var/lib/systemd/linger/"+arg(1), "", 0o644)
 		return res("")
 	case "tailscale":
@@ -1298,14 +1414,41 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		}
 		return res("")
 	case "test":
-		if arg(0) == "-w" && arg(1) == "/var/run/docker.sock" && !contains(s.userGroups(c.User), "docker") {
-			return failed(c)
+		if arg(0) == "-w" && arg(1) == "/var/run/docker.sock" {
+			if !contains(s.userGroups(c.User), "docker") {
+				return failed(c)
+			}
+			return res("")
+		}
+		if arg(0) == "-d" || arg(0) == "-w" || arg(0) == "-x" {
+			p := arg(1)
+			f := s.Files[p]
+			for hops := 0; f != nil && f.Target != "" && hops < 40; hops++ {
+				target := f.Target
+				if !path.IsAbs(target) {
+					target = path.Join(path.Dir(p), target)
+				}
+				p, f = target, s.Files[target]
+			}
+			if f == nil || !f.Dir {
+				return failed(c)
+			}
+			mode := f.Mode
+			if f.Owner == c.User {
+				mode >>= 6
+			}
+			if arg(0) == "-w" && mode&2 == 0 || arg(0) == "-x" && mode&1 == 0 {
+				return failed(c)
+			}
 		}
 		return res("")
 	case "docker":
 		// The system socket answers docker group members; the rootless one
 		// answers its owner once the user unit runs.
 		if arg(0) == "-H" {
+			if c.User == "" && arg(2) == "network" && arg(3) == "ls" && s.units["docker.service"] {
+				return res("")
+			}
 			if !contains(s.userGroups(c.User), "docker") {
 				return failed(c)
 			}
@@ -1319,15 +1462,18 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 		if strings.Join(a, " ") == "-w 10 -t nat -S" {
 			return res("")
 		}
-		if !s.units[dockerGuardName] {
-			return failed(c)
-		}
 		switch strings.Join(a, " ") {
 		case "-w 10 -S FORWARD":
 			return res(simForward)
 		case "-w 10 -S DOCKER-USER":
+			if !s.guardLoaded {
+				return res("-N DOCKER-USER\n")
+			}
 			return res(simDockerUser)
 		case "-w 10 -S KEELBOX-DOCKER":
+			if !s.guardLoaded {
+				return failed(c)
+			}
 			return res(simDockerGuard)
 		}
 		return failed(c)
@@ -1346,12 +1492,12 @@ func (s *sim) run(c system.Cmd) (system.Result, error) {
 			return failed(c)
 		}
 		return res("gh version 2.103.3 (2026-10-30)\n")
-	case "claude", "codex":
+	case "claude", "codex", "agy", "opencode":
 		u, _ := s.LookupUser(c.User)
 		c.Name = u.Home + "/.local/bin/" + c.Name
 		return s.vendorCommand(c)
 	}
-	if u, err := s.LookupUser(c.User); err == nil && c.User != "" && strings.HasPrefix(c.Name, u.Home+"/.local/bin/") {
+	if u, err := s.LookupUser(c.User); err == nil && c.User != "" && (strings.HasPrefix(c.Name, u.Home+"/.local/bin/") || c.Name == u.Home+"/.opencode/bin/opencode" || c.Name == u.Home+agyDir+"/agy") {
 		// A vendor-installed CLI, found on the agent's PATH.
 		return s.vendorCommand(c)
 	}
@@ -1380,4 +1526,164 @@ func simEnv(t *testing.T, s *sim, c *config.Config) *engine.Env {
 	// Most tests exercise a complete apply from the owner's computer.
 	facts.InvokingUser = c.Users.Admin.Name
 	return &engine.Env{X: s, Cfg: c, M: s.m, Facts: facts, SSHConnection: overPublic, AptStale: true, Self: simSelf}
+}
+
+func TestFreshPlanSharedDirectoriesAndGroups(t *testing.T) {
+	for _, extra := range []string{"", "primer: {enabled: false}\nreports: {enabled: false}\n"} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, extra))
+		var configDir, stateDir int
+		steps := map[string]string{}
+		for _, it := range engine.Plan(t.Context(), e, All()) {
+			if it.OK {
+				continue
+			}
+			switch it.Step {
+			case "primer-dir", "config-dir":
+				configDir++
+			case "agent-events-dir", "agent-requests-dir":
+				stateDir++
+			}
+			steps[it.Step] = it.Detail
+		}
+		if configDir != 1 || stateDir != 1 {
+			t.Errorf("config directory planned %d times, agent state directory %d times", configDir, stateDir)
+		}
+		if steps["admin-sudo-group"] != "add admin to group sudo" || steps["agent-not-sudo"] != "" || steps["agent-not-in-docker-group"] != "" {
+			t.Errorf("group changes for new accounts: %q, %q, %q", steps["admin-sudo-group"], steps["agent-not-sudo"], steps["agent-not-in-docker-group"])
+		}
+	}
+}
+
+func (s *sim) sshd(c system.Cmd) (system.Result, error) {
+	a := c.Args
+	arg := func(i int) string {
+		if i < len(a) {
+			return a[i]
+		}
+		return ""
+	}
+	if arg(0) == "-T" && arg(1) == "-C" {
+		data, _ := s.ReadFile(sshdDropIn)
+		out := "allowagentforwarding yes\n"
+		if strings.Contains(string(data), "AllowAgentForwarding no") {
+			out = "allowagentforwarding no\n"
+		}
+		lanClient := strings.Contains(s.content(sshdTailnetOnly), " Address *,!10.0.0.0/8") &&
+			(strings.Contains(arg(2), "addr=192.168.") || strings.Contains(arg(2), "addr=10."))
+		if s.has(sshdTailnetOnly) && strings.Contains(arg(2), "laddr=") && !strings.Contains(arg(2), "laddr=100.") && !strings.Contains(arg(2), "laddr=127.") && !lanClient {
+			out += "denyusers *\n"
+		}
+		return res(out)
+	}
+	if arg(0) == "-T" {
+		settings := make(map[string]string)
+		for _, p := range s.Paths() {
+			if path.Dir(p) != "/etc/ssh/sshd_config.d" || !strings.HasSuffix(p, ".conf") {
+				continue
+			}
+			for line := range strings.SplitSeq(s.content(p), "\n") {
+				f := strings.Fields(strings.ToLower(strings.ReplaceAll(line, "=", " ")))
+				if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+					continue
+				}
+				if f[0] == "match" {
+					break
+				}
+				if f[0] == "challengeresponseauthentication" {
+					f[0] = "kbdinteractiveauthentication"
+				}
+				if settings[f[0]] == "" {
+					settings[f[0]] = f[1]
+				}
+			}
+		}
+		if settings["port"] == "" {
+			settings["port"] = "22"
+		}
+		if settings["passwordauthentication"] == "" {
+			settings["passwordauthentication"] = "yes"
+		}
+		if settings["permitrootlogin"] == "" {
+			settings["permitrootlogin"] = "prohibit-password"
+		}
+		var out string
+		for k, v := range settings {
+			out += k + " " + v + "\n"
+		}
+		return res(out)
+	}
+	return res("")
+}
+
+func (s *sim) runUFW(c system.Cmd) (system.Result, error) {
+	a := c.Args
+	arg := func(i int) string {
+		if i < len(a) {
+			return a[i]
+		}
+		return ""
+	}
+	if arg(0) == "app" && arg(1) == "info" && arg(2) == "OpenSSH" {
+		return res("Port: 22/tcp")
+	}
+	if arg(0) == "status" {
+		if !s.ufw["enable"] {
+			return res("Status: inactive\n")
+		}
+		out := "Status: active\nDefault: deny (incoming), allow (outgoing), deny (routed)\n\nTo Action From\n"
+		if s.ufw["allow in"] {
+			out = strings.Replace(out, "deny (incoming)", "allow (incoming)", 1)
+		}
+		if s.ufw["ssh"] {
+			out += "22/tcp                     ALLOW IN    Anywhere                   # keelbox ssh\n"
+		}
+		if s.ufw["tailscale0"] {
+			out += "Anywhere on tailscale0     ALLOW IN    Anywhere                   # keelbox tailnet\n"
+		}
+		return res(out)
+	}
+	if arg(0) == "show" && arg(1) == "added" {
+		out := "Added user rules (see 'ufw status' for running firewall):\n"
+		if s.ufw["tailscale0"] {
+			out += "ufw allow in on tailscale0 comment 'keelbox tailnet'\n"
+		}
+		if s.ufw["ssh"] {
+			out += "ufw allow 22/tcp comment 'keelbox ssh'\n"
+		}
+		if !s.ufw["ssh"] && !s.ufw["tailscale0"] && len(s.ufwAdded) == 0 {
+			out += "(None)\n"
+		}
+		for _, r := range s.ufwAdded {
+			out += r + "\n"
+		}
+		return res(out)
+	}
+	switch {
+	case arg(0) == "allow" && arg(1) == "from":
+		rule := "ufw " + strings.Join(a[:len(a)-2], " ") + " comment '" + a[len(a)-1] + "'"
+		s.ufwAdded = append(s.ufwAdded, rule)
+	case arg(0) == "delete" && arg(2) == "from":
+		prefix := "ufw " + strings.Join(a[1:], " ") + " comment "
+		var keep []string
+		for _, r := range s.ufwAdded {
+			if !strings.HasPrefix(r, prefix) {
+				keep = append(keep, r)
+			}
+		}
+		s.ufwAdded = keep
+	case arg(0) == "--force":
+		s.ufw["enable"] = true
+	case arg(0) == "allow" && arg(1) == "22/tcp":
+		s.ufw["ssh"] = true
+	case arg(0) == "allow" && strings.HasSuffix(arg(1), "/tcp"):
+		s.ufwAdded = append(s.ufwAdded, "ufw allow "+arg(1)+" comment 'keelbox ssh'")
+	case arg(0) == "delete" && arg(2) != "22/tcp":
+		s.ufwAdded = slices.DeleteFunc(s.ufwAdded, func(l string) bool { return l == "ufw allow "+arg(2)+" comment 'keelbox ssh'" })
+	case arg(0) == "allow" && arg(3) == "tailscale0":
+		s.ufw["tailscale0"] = true
+	case arg(0) == "delete":
+		s.ufw["ssh"] = false
+	}
+	return res("")
 }

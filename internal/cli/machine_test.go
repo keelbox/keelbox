@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
@@ -68,7 +71,7 @@ func TestProbeFindsWhatTheFirewallBlocks(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("listeners:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if err := f.supported(); err != nil {
+	if err := f.supported(""); err != nil {
 		t.Error(err)
 	}
 }
@@ -85,10 +88,10 @@ func TestProbeDesktopAndUnsupported(t *testing.T) {
 	}
 	for probe, want := range map[string]string{
 		"os=debian 12\n":    "this is debian 12",
-		"os=ubuntu 20.04\n": "do-release-upgrade",
-		"":                  "not Linux",
+		"os=ubuntu 20.04\n": "Ubuntu 20.04",
+		"":                  "an unidentified system",
 	} {
-		if err := parseProbe(probe).supported(); err == nil || !strings.Contains(err.Error(), want) {
+		if err := parseProbe(probe).supported(""); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", probe, err, want)
 		}
 	}
@@ -181,11 +184,15 @@ func TestSSHProblemLeavesHostKeyErrorsAlone(t *testing.T) {
 func TestMachineChangesSayWhatIsInstalled(t *testing.T) {
 	w := &wizard{}
 	a := &answers{via: viaLocal, starter: config.Starter{NoTailscale: true, Agents: []string{}}}
-	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "Accounts admin and agent. Docker and Node installed.") {
+	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "keelbox sets up the admin and agent accounts and installs tmux, Docker and Node.") {
 		t.Errorf("no agents, no Tailscale:\n%s", got)
 	}
+	a.starter.Basics = true
+	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "installs tmux.") || strings.Contains(got, "Docker") || strings.Contains(got, "Node") {
+		t.Errorf("basics with no agents or Tailscale:\n%s", got)
+	}
 	a.starter = config.Starter{}
-	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "Docker, Node, Tailscale and the agent CLIs installed.") {
+	if got := strings.Join(w.machineChanges(a), "\n"); !strings.Contains(got, "installs tmux, Docker, Node, Tailscale and the agent CLIs.") {
 		t.Errorf("defaults:\n%s", got)
 	}
 }
@@ -248,5 +255,18 @@ func TestSelfUpdateNamesTheBoxCopy(t *testing.T) {
 	}
 	if boxCopyNote(box, box) != "" {
 		t.Error("note for the box copy itself")
+	}
+}
+
+// An existing SSH config can go straight to apply without the wizard probe.
+func TestApplyRefusesWSLBeforeSetup(t *testing.T) {
+	for _, path := range []string{"/proc/sys/kernel/osrelease", "/proc/sys/fs/binfmt_misc/WSLInterop"} {
+		x := system.NewFake()
+		x.AddFile(path, "6.6.87.2-microsoft-standard-WSL2", 0444)
+		e := &engine.Env{X: x, Cfg: &config.Config{Box: "lab"}}
+		var out bytes.Buffer
+		if code := runLocalCommand(t.Context(), "apply", e, options{}, &out, &out); code == 0 || !strings.Contains(out.String(), "WSL") || len(x.Calls) != 0 || len(x.Files) != 1 {
+			t.Errorf("exit %d, calls %v, files %v, output %s", code, x.Calls, x.Files, out.String())
+		}
 	}
 }

@@ -8,6 +8,8 @@ Runbooks for releases, triage and repository settings. They are written so an ag
 
 **Run `make pins` first** on the revision to release, including before a manual release or candidate. This is a runbook step. `release.yml` does not enforce it. Install GPG and run `mise install` first. Stop on failure. Each run checks the current and proposed mise, Caddy, restic, Lima and Ubuntu image checksums against signed vendor lists. Resolve any fetch, signature or checksum error and rerun.
 
+The initial Antigravity and OpenCode downloads are manual pins. For a change, check both Linux archives against the [vendor manifests](adr/0125-antigravity-and-opencode.md#installation-and-updates), update `internal/manifest/stable.yaml` with a release bump and check the CLI hooks on a fresh box.
+
 The tool proposes the newest suitable stable release or first-parent plugin commit at least 72 hours old. Node gives only a date, so the wait starts at midnight UTC. The report shows when a held update qualifies. An ordinary update blocks once the oldest missed update in that line is over 30 UTC calendar days old.
 
 A missed Node security release or an advisory affecting the current pin blocks immediately. Follow the links marked “needs a look”. This includes unreadable ranges and tmux plugin advisories. The tool advances a proposal early only to the first suitable release that clears an outstanding advisory or to include a Node security release. Other updates still qualify when a fix is missing or requires a new major. Review those cases by hand. Rerun the check after updating.
