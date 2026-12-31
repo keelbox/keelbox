@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/keelbox/keelbox/compare/v0.7.1...v0.7.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **access:** stop a local setup that could refuse your next SSH login ([#82](https://github.com/keelbox/keelbox/issues/82)) ([889801f](https://github.com/keelbox/keelbox/commit/889801f818b7d8571df7cb321d9ee592d5cf3a1d))
+
 ## [0.7.1](https://github.com/keelbox/keelbox/compare/v0.7.0...v0.7.1) (2026-12-31)
 
 ### Features
