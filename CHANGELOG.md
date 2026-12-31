@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/keelbox/keelbox/compare/v0.7.1...v0.7.2) (2026-12-31)
+
+### Bug Fixes
+
+* Stop a setup on the server itself from locking you out in more cases. In 0.7.1, `sudo keelbox apply --local FILE --adopt`, or `sudo keelbox up` with a yes at the review, could turn UFW on and refuse your next SSH login. It needed two things. One was saved UFW rules that would refuse you, such as one that admits SSH from another address only. The other was a session keelbox misread, such as one in zellij or dtach, one with an address left over from an earlier login, or `ssh localhost`. keelbox now treats you as local only at a text or serial console, or when a VM or container's host runs the command. Otherwise it stops before turning UFW on if it finds that UFW could refuse you. It cannot protect a second SSH port that it does not detect. ([#82](https://github.com/keelbox/keelbox/pull/82))
+* Name a way forward at that stop for tmux, zellij, desktop and web terminals, `ssh localhost`, systemd, cron, Ansible and cloud-init. If SSH stays open to everyone on the same ports, over IPv4 and IPv6, none of them gets a new question. ([#82](https://github.com/keelbox/keelbox/pull/82))
+
 ## [0.7.1](https://github.com/keelbox/keelbox/compare/v0.7.0...v0.7.1) (2026-12-31)
 
 ### Features
