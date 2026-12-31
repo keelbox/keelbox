@@ -191,7 +191,7 @@ sudo ip addr add 100.100.1.1/32 dev tailscale0`)
 		editConfig(t, cfg, func(s string) string {
 			return strings.Replace(s, `tailnet_host: "`+standIn+`"`, `tailnet_host: "`+host+`"`, 1)
 		})
-		if out, err := kb(t, "apply", cfg); err != nil || strings.Contains(out, "public SSH stays open") {
+		if out, err := kb(t, "apply", cfg); err != nil || strings.Contains(out, "public SSH stays open") || strings.Contains(out, "SSH is open again") {
 			t.Fatalf("The LAN apply lost the proof. Got %v and %s.", err, out)
 		}
 		must(t, host, "admin", "cat /var/lib/keelbox/public-ssh.json", `"state": "closed"`, `"address": "100.100.1.1"`)
@@ -212,7 +212,7 @@ sudo ip addr add 100.100.1.1/32 dev tailscale0`)
 
 	// Reopen on request.
 	editConfig(t, cfg, func(s string) string { return strings.Replace(s, "public_ssh: lan", "public_ssh: open", 1) })
-	if out, err := kb(t, "apply", cfg); err != nil {
+	if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "SSH is open again to the internet") {
 		t.Fatalf("apply with public_ssh: open: %v\n%s", err, out)
 	}
 	if err := publicPortOpen(host); err != nil {

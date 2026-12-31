@@ -42,7 +42,9 @@ By default, keelbox backs up the agent's home, including projects, settings and 
 
 Each path stays on one file system. Files can change or disappear during the read. Unreadable files and skipped mount points make the run **partial**. `keelbox backup acme` exits 1, counts skips and names a few. A missing snapshot ID fails the run.
 
-After a partial run, `keelbox backup acme --list` shows sample names and the last complete snapshot IDs recorded on this box. Keep these IDs elsewhere too. Fix read permissions. For another file system, add its path to `backup.paths` and exclude the mount from its parent. Run `keelbox apply acme`, then `keelbox backup acme`. Only complete runs advance the success time and prune the paths backed up. Repeated partial runs use more storage.
+After a partial run, `keelbox backup acme --list` shows sample names and the last complete snapshot IDs recorded on this box. Keep these IDs elsewhere too. Fix read permissions. For another file system, list both paths in `backup.paths` and exclude the mount from its parent with `backup.exclude`. Setting this list replaces the defaults. Copy the [default exclusions](../reference/config.md#backup) you want to keep.
+
+Run `keelbox apply acme`, then `keelbox backup acme`. Only complete runs advance the success time and prune the paths backed up. Repeated partial runs use more storage.
 
 ## Restore
 

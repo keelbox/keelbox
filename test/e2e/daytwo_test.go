@@ -56,7 +56,7 @@ func dayTwoChecks(t *testing.T, host, box, cfg string) {
 		e.Box != box || e.Key != "agent:0a1b2c3d:agent-done" || e.Fields["project"] != "e2e" {
 		t.Errorf("queue after the agent's lines: %+v", q)
 	}
-	must(t, host, "admin", "sudo journalctl -u keelbox-events.service --no-pager -n 20", "1 event(s) queued, 2 line(s) skipped")
+	must(t, host, "admin", "sudo journalctl -u keelbox-events.service --no-pager -n 20", "1 event queued, 2 lines skipped")
 	logf(t, "PASS agent event queued by the path unit; forged root kind and level dropped")
 
 	// A link to /etc/shadow in place of the file: the read runs as the

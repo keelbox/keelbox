@@ -23,7 +23,9 @@ type packet struct {
 	proto string // tcp, udp or ipv6-icmp
 	dst   netip.AddrPort
 	// local: the destination is one of the box's own addresses.
-	local bool
+	local   bool
+	reply   bool
+	in, out string
 }
 
 // verdict runs a packet through rendered rules, as far as AgentNetRules
@@ -62,6 +64,28 @@ func verdict(t *testing.T, rules string, p packet) string {
 				}
 				switch f[i] {
 				case "meta", "counter":
+				case "ct":
+					if f[i+1] != "direction" || f[i+2] != "reply" {
+						t.Fatal(f)
+					}
+					i += 2
+					if !p.reply {
+						continue rule
+					}
+				case "iifname", "oifname":
+					dev := p.in
+					if f[i] == "oifname" {
+						dev = p.out
+					}
+					pattern := strings.Trim(operand()[0], `"`)
+					prefix, wildcard := strings.CutSuffix(pattern, "*")
+					if dev != pattern && (!wildcard || !strings.HasPrefix(dev, prefix)) {
+						continue rule
+					}
+				case "limit": // Logging has no verdict, even when the bucket is empty.
+					continue rule
+				case "return":
+					return ""
 				case "skuid":
 					negated := f[i+1] == "!="
 					if negated {
@@ -125,6 +149,8 @@ func verdict(t *testing.T, rules string, p packet) string {
 					if p.dst.Addr().Is6() != v6 || !in {
 						continue rule
 					}
+				case "goto":
+					return run(operand()[0])
 				case "jump":
 					if v := run(operand()[0]); v != "" {
 						return v
@@ -141,7 +167,11 @@ func verdict(t *testing.T, rules string, p packet) string {
 		}
 		return ""
 	}
-	if v := run("output"); v != "" {
+	chain := "output"
+	if p.in != "" {
+		chain = "forward"
+	}
+	if v := run(chain); v != "" {
 		return v
 	}
 	return "accept" // the chain's policy
@@ -180,21 +210,21 @@ delete table inet keelbox_agent
 table inet keelbox_agent {
 	chain linklocal {
 		meta skuid { 1001, 165536-231071 } counter reject comment "agent: link-local and cloud metadata"
-		meta skuid 114 udp dport 123 accept comment "_chrony: NTP"
-		meta skuid 992 tcp dport 53 accept comment "systemd-resolve: DNS"
-		meta skuid 992 udp dport 53 accept comment "systemd-resolve: DNS"
-		meta skuid 997 udp dport 123 accept comment "systemd-timesync: NTP"
-		meta skuid 998 meta l4proto ipv6-icmp accept comment "systemd-network: IPv6 router and neighbour messages"
-		meta skuid 998 udp dport 67 accept comment "systemd-network: DHCP"
-		meta skuid 998 udp dport 547 accept comment "systemd-network: DHCPv6"
+		meta skuid 114 udp dport 123 counter accept comment "_chrony: NTP"
+		meta skuid 992 tcp dport 53 counter accept comment "systemd-resolve: DNS"
+		meta skuid 992 udp dport 53 counter accept comment "systemd-resolve: DNS"
+		meta skuid 997 udp dport 123 counter accept comment "systemd-timesync: NTP"
+		meta skuid 998 meta l4proto ipv6-icmp counter accept comment "systemd-network: IPv6 router and neighbour messages"
+		meta skuid 998 udp dport 67 counter accept comment "systemd-network: DHCP"
+		meta skuid 998 udp dport 547 counter accept comment "systemd-network: DHCPv6"
 		meta skuid != 0 counter reject comment "only root: link-local and cloud metadata"
 	}
 	chain output {
 		type filter hook output priority filter; policy accept;
 		tcp dport 22 fib daddr type local meta skuid != 0 counter reject with tcp reset comment "only root may ssh into this box"
 		ip daddr 203.0.113.7 tcp dport 22 meta skuid != 0 counter reject with tcp reset comment "only root may ssh into this box: it is reached here from outside"
-		ip daddr 169.254.0.0/16 jump linklocal
-		ip6 daddr { fe80::/10, fd00:ec2::254 } jump linklocal
+		ip daddr 169.254.0.0/16 counter jump linklocal comment "IPv4 link-local"
+		ip6 daddr { fe80::/10, fd00:ec2::254 } counter jump linklocal comment "IPv6 link-local and metadata"
 	}
 }
 `
@@ -644,7 +674,7 @@ func TestAgentNetRulesWithANamedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := AgentNetRules(uids, allowed, nil)
-	const line = "\t\tmeta skuid 115 accept comment \"do-agent: host.firewall.link_local_accounts\"\n"
+	const line = "\t\tmeta skuid 115 counter accept comment \"do-agent: host.firewall.link_local_accounts\"\n"
 	if strings.Count(rules, line) != 1 || strings.Contains(rules, "ghost") || strings.Contains(rules, "sneaky") {
 		t.Fatalf("rules with a named account, one that is missing and one at a uid of the agent's:\n%s", rules)
 	}
@@ -724,7 +754,7 @@ func TestLinkLocalAccountsFromTheConfig(t *testing.T) {
 		t.Fatalf("apply with a name that is no account: %v", err)
 	}
 	rules := s.content(agentNetRules)
-	if !strings.Contains(rules, "meta skuid 115 accept comment \"do-agent: host.firewall.link_local_accounts\"") || strings.Contains(rules, "ghost") {
+	if !strings.Contains(rules, "meta skuid 115 counter accept comment \"do-agent: host.firewall.link_local_accounts\"") || strings.Contains(rules, "ghost") {
 		t.Errorf("rules:\n%s", rules)
 	}
 	if f := agentNetFinding(t, ctx, e); f.Level != engine.LevelOK || !strings.HasSuffix(f.Detail, "; every port there stays open to do-agent, named in host.firewall.link_local_accounts)") {

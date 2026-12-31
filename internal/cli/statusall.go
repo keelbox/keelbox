@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/keelbox/keelbox/internal/ui"
 	"io"
 	"os"
 	"os/exec"
@@ -15,12 +14,14 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/provider/aws"
 	"github.com/keelbox/keelbox/internal/provider/digitalocean"
 	"github.com/keelbox/keelbox/internal/provider/gcp"
 	"github.com/keelbox/keelbox/internal/provider/hetzner"
 	"github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // keelbox status --all (docs/adr/0041-status-all.md): one table of every
@@ -378,6 +379,9 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 		}
 		switch d := s.Doctor; {
 		case d == nil:
+		case s.LastApply != nil && d.Time.Before(s.LastApply.Time):
+			cells[3] = st.Dim("before apply")
+			notes = append(notes, [2]string{plain.Line(r.Box), doctorrun.OlderReport(plain.Line(r.Box))})
 		case d.Failures > 0:
 			cells[3] = st.Bad(cells[3])
 		case d.Warnings > 0:
@@ -417,7 +421,7 @@ func printStatusAllStyled(out io.Writer, st ui.Style, rows []statusAllRow, now t
 		line(n[0] + ": " + n[1])
 	}
 	for _, b := range stale {
-		line(fmt.Sprintf("%s: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the watch run with keelbox doctor %s", b, b))
+		line(fmt.Sprintf("%s: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the box with keelbox doctor %s", b, b))
 	}
 	for _, r := range rows {
 		if r.Status != nil && r.Status.RequestsWaiting > 0 {

@@ -12,6 +12,8 @@ type ImpactGroup string
 
 // The groups, in the order the report shows them.
 const (
+	// ImpactOpens: access that apply opens to more clients.
+	ImpactOpens ImpactGroup = "opens"
 	// ImpactCuts: something reachable or usable now stops being so.
 	ImpactCuts ImpactGroup = "cuts"
 	// ImpactReplaces: software on the machine is removed or swapped.
@@ -25,7 +27,7 @@ const (
 )
 
 // ImpactGroups lists the groups in report order.
-var ImpactGroups = []ImpactGroup{ImpactCuts, ImpactReplaces, ImpactRestarts, ImpactChanges, ImpactKeeps}
+var ImpactGroups = []ImpactGroup{ImpactOpens, ImpactCuts, ImpactReplaces, ImpactRestarts, ImpactChanges, ImpactKeeps}
 
 // ImpactItem is one thing apply would change that the owner may care
 // about, in plain words.
@@ -45,6 +47,9 @@ type ImpactItem struct {
 	// Keep is the host.firewall.allow entry that keeps a port reachable:
 	// a port, or a known service ({service: unifi}).
 	Keep *config.Allow `json:"keep,omitempty"`
+	// Restricted means Detail names clients covered by existing UFW rules.
+	// Show this before asking whether to open the port to the whole LAN.
+	Restricted bool `json:"restricted,omitempty"`
 	// RemovesAllow needs review even on a second computer. The LAN
 	// question for new listeners cannot preserve a specific source.
 	RemovesAllow bool `json:"removes_allow,omitempty"`
@@ -81,6 +86,7 @@ type Impacter interface {
 // Impact plans every module and collects their impact on the machine
 // inventoried.
 func Impact(ctx context.Context, e *Env, mods []Module, inv *inventory.Inventory) ([]PlanItem, []ImpactItem) {
+	e.Listeners = inv.Listeners
 	in := Inspection{Inv: inv, Plan: Plan(ctx, e, mods)}
 	var out []ImpactItem
 	for _, m := range mods {

@@ -205,8 +205,10 @@ func agentLimitsSteps(e *engine.Env) []engine.Step {
 		}
 	} else {
 		steps = append(steps, engine.FileStep("logins-weight", engine.File{Path: loginsDropIn, Content: []byte(loginsConfig(l)), Mode: 0o644, OnChange: daemonReload}))
-		for i, p := range agentOOMDropIns {
-			steps = append(steps, engine.FileStep(fmt.Sprintf("agent-oom-policy-%d", i+1), engine.File{Path: p, Content: []byte(oomConfig), Mode: 0o644, OnChange: agentDaemonReload}))
+		if e.Cfg.TmuxStartOnBoot() || e.Cfg.RemoteControl() {
+			for i, p := range agentOOMDropIns {
+				steps = append(steps, engine.FileStep(fmt.Sprintf("agent-oom-policy-%d", i+1), engine.File{Path: p, Content: []byte(oomConfig), Mode: 0o644, OnChange: agentDaemonReload}))
+			}
 		}
 	}
 	high := "infinity"
@@ -563,14 +565,14 @@ func sliceDrift(ctx context.Context, e *engine.Env, uid, cpus int, mem memInfo, 
 		}
 	}
 	if len(resizing) != 0 {
-		why := "The watch run needs two matching size readings before it updates the limits."
+		why := "keelbox needs two matching size readings before it updates the limits."
 		switch {
 		case doctor.SizeHeld:
-			why = "The watch run is waiting for memory use to fall. Lowering the ceiling now could stop the agent's work."
+			why = "keelbox is waiting for memory use to fall. Lowering the ceiling now could stop the agent's work."
 		case doctor.SizeFailed:
-			why = "The watch run will retry the resize."
+			why = "keelbox will retry the resize."
 		}
-		warnings = append(warnings, strings.Join(resizing, ", ")+". "+why+" Check again after the next watch run with keelbox doctor "+e.Cfg.Box)
+		warnings = append(warnings, strings.Join(resizing, ", ")+". "+why+" Check again in two minutes with keelbox doctor "+e.Cfg.Box)
 	}
 	return bad, warnings
 }
@@ -614,7 +616,7 @@ func verifyAgentLimits(ctx context.Context, e *engine.Env) []engine.Finding {
 	if c.Systemd {
 		return out
 	}
-	return append(out, throttling(e, u.UID, c))
+	return append(out, throttling(e, c))
 }
 
 // describeLimits is the limits in force, in words.
@@ -640,7 +642,7 @@ func describeLimits(c agentlimits.Counters, cpus int) string {
 
 // throttling says how the limits held the agent back since the slice was
 // made (with lingering, the last boot), and when last, from the watch run.
-func throttling(e *engine.Env, uid int, c agentlimits.Counters) engine.Finding {
+func throttling(e *engine.Env, c agentlimits.Counters) engine.Finding {
 	var last *statussnap.AgentUsage
 	if s, found, _ := statussnap.Read(e.X); found {
 		last = s.AgentUsage
@@ -661,7 +663,11 @@ func throttling(e *engine.Env, uid int, c agentlimits.Counters) engine.Finding {
 		parts = append(parts, d)
 	}
 	if c.MemoryHigh >= 0 || c.HighEvents > 0 {
-		mem := fmt.Sprintf("memory over its slow-down mark %d times", c.HighEvents)
+		frequency := fmt.Sprintf("%d times", c.HighEvents)
+		if c.HighEvents == 1 {
+			frequency = "once"
+		}
+		mem := "memory over its slow-down mark " + frequency
 		if last != nil {
 			mem += when(last.LastHigh)
 		}
@@ -674,13 +680,13 @@ func throttling(e *engine.Env, uid int, c agentlimits.Counters) engine.Finding {
 		// A warning for a day after the last one, so that it clears by
 		// itself; after that the count stays in the line.
 		if at := lastOOM(last); at == nil || time.Since(*at) < oomWarnFor {
-			return warn("host", "agent-throttling", fmt.Sprintf("since %s was made, the kernel stopped %d of the agent's processes because memory ran out%s; %s. Run less at once or raise users.agent.limits.memory and run keelbox apply %s",
-				agentlimits.Slice(uid), c.OOMKills, when(lastOOM(last)), strings.Join(parts, "; "), e.Cfg.Box))
+			return warn("host", "agent-throttling", fmt.Sprintf("since the agent's services started, the kernel stopped %d of the agent's processes because memory ran out%s (%s). Run less at once or raise users.agent.limits.memory and run keelbox apply %s",
+				c.OOMKills, when(lastOOM(last)), strings.Join(parts, ", "), e.Cfg.Box))
 		}
-		return ok("host", "agent-throttling", fmt.Sprintf("since %s was made: %s; the kernel stopped %d of its processes because memory ran out%s",
-			agentlimits.Slice(uid), strings.Join(parts, "; "), c.OOMKills, when(lastOOM(last))))
+		return ok("host", "agent-throttling", fmt.Sprintf("since the agent's services started, %s. The kernel stopped %d of its processes because memory ran out%s",
+			strings.Join(parts, ", "), c.OOMKills, when(lastOOM(last))))
 	}
-	return ok("host", "agent-throttling", "since "+agentlimits.Slice(uid)+" was made: "+strings.Join(parts, "; ")+"; no process stopped")
+	return ok("host", "agent-throttling", "since the agent's services started, "+strings.Join(parts, ", ")+". No process stopped")
 }
 
 // oomWarnFor is how long doctor warns after the kernel last stopped a

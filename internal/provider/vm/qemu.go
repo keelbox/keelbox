@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 func qemu(arch string) string { return "/usr/bin/qemu-system-" + machine(arch) }
@@ -36,7 +38,7 @@ func installVMTools(arch string) string {
 var passtVersion = regexp.MustCompile(`^passt (?:(?:0\.0~git)?(\d{8}|\d{4}_\d{2}_\d{2})\.|0\^(\d{8})\.g)[0-9a-f]{7,40}(?:[-+~][0-9a-zA-Z._+~-]+)?$`)
 
 func passtProblem(ctx context.Context, exe, arch string) string {
-	out, err := exec.CommandContext(ctx, exe, "--version").CombinedOutput()
+	out, err := system.ParsedCommand(ctx, exe, "--version").CombinedOutput()
 	if ctx.Err() != nil {
 		return ProbeTimeout
 	}
@@ -58,7 +60,7 @@ func passtProblem(ctx context.Context, exe, arch string) string {
 	if date < "20241211" {
 		return line + " is too old. " + need + installVMTools(arch)
 	}
-	out, err = exec.CommandContext(ctx, exe, "--help").CombinedOutput()
+	out, err = system.ParsedCommand(ctx, exe, "--help").CombinedOutput()
 	if ctx.Err() != nil {
 		return ProbeTimeout
 	}
@@ -112,7 +114,7 @@ func linuxTools(ctx context.Context, arch string) (problem string) {
 			problem = ProbeTimeout
 		}
 	}()
-	uname, err := exec.CommandContext(probe, "/usr/bin/uname", "-m").Output()
+	uname, err := system.ParsedCommand(probe, "/usr/bin/uname", "-m").Output()
 	if err != nil || strings.TrimSpace(string(uname)) != machine(arch) {
 		return "use the native Linux build of keelbox on amd64 or arm64"
 	}
@@ -154,7 +156,7 @@ func linuxTools(ctx context.Context, arch string) (problem string) {
 // Arm QEMU has no default machine. Select none for both feature
 // queries, just as Lima does before it starts a VM.
 func qemuHas(ctx context.Context, exe, option, feature string) bool {
-	out, err := exec.CommandContext(ctx, exe, "-M", "none", option, "help").Output()
+	out, err := system.ParsedCommand(ctx, exe, "-M", "none", option, "help").Output()
 	return err == nil && slices.Contains(strings.Fields(string(out)), feature)
 }
 

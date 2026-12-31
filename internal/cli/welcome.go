@@ -44,7 +44,7 @@ type welcome struct {
 	// manual. "" for anyone else and on a box that has no mode yet.
 	Install string
 	OS      string // "Ubuntu 24.04"; "" when the box does not say
-	// CLIs are the agent CLIs installed, as typed: claude, codex.
+	// CLIs are the installed agent commands, as typed.
 	CLIs []string
 	// Projects is the agent's projects directory, as typed: ~/projects.
 	Projects string

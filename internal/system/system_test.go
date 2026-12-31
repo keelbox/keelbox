@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -257,9 +259,9 @@ func TestRealAppendFileRefusesAUsersDirectory(t *testing.T) {
 	}
 }
 
-// CopyFile streams a regular file into place with the mode it is given, and
-// refuses a symlink or anything else that is not a regular file.
-func TestRealCopyFile(t *testing.T) {
+// Treat the test's temporary directories as root's for the path guard.
+func rootTempDir(t *testing.T) string {
+	t.Helper()
 	saved := guardStat
 	t.Cleanup(func() { guardStat = saved })
 	guardStat = func(p string) (FileInfo, error) {
@@ -269,7 +271,90 @@ func TestRealCopyFile(t *testing.T) {
 		}
 		return st, err
 	}
+	return t.TempDir()
+}
+
+func TestSymlinkOnlyReplacesLinks(t *testing.T) {
+	dir := rootTempDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "mine"), []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fake := NewFake()
+	fake.AddFile(dir+"/mine", "notes", 0600)
+	if err := fake.MkdirAll(dir+"/empty", 0700, "root", "root"); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]FS{"real": &Real{}, "fake": fake} {
+		t.Run(name, func(t *testing.T) {
+			for _, path := range []string{dir + "/mine", dir + "/empty"} {
+				if err := f.Symlink("missing", path); err == nil {
+					t.Errorf("replaced %s", path)
+				}
+			}
+			if b, err := f.ReadFile(dir + "/mine"); err != nil || string(b) != "notes" {
+				t.Errorf("lost file: %q, %v", b, err)
+			}
+			if st, err := f.Stat(dir + "/empty"); err != nil || !st.IsDir {
+				t.Errorf("lost directory: %+v, %v", st, err)
+			}
+			link := dir + "/link"
+			for _, target := range []string{"missing", "mine", "empty"} {
+				if err := f.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+				if st, err := f.Stat(link); err != nil || !st.IsSymlink || st.LinkTarget != target {
+					t.Fatalf("link to %s: %+v, %v", target, st, err)
+				}
+			}
+		})
+	}
+}
+
+// Both home-directory callers expect the name to be free. Run the
+// account script as this test's user, without switching accounts.
+func TestUserSymlinkRequiresMissingPath(t *testing.T) {
 	dir := t.TempDir()
+	file := filepath.Join(dir, "mine")
+	if err := os.WriteFile(file, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fake := NewFake()
+	fake.AddUser("agent", 1001)
+	fake.Files[dir] = &FakeFile{Dir: true, Owner: "agent", Mode: 0700}
+	fake.Files[file] = &FakeFile{Data: []byte("mine"), Owner: "agent", Mode: 0600}
+	for name, link := range map[string]func(string, string) error{
+		"real": func(target, path string) error {
+			cmd := exec.Command("/bin/sh", "-c", symlinkScript, "keelbox-symlink", path, target)
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			return cmd.Run()
+		},
+		"fake": fake.UserFS("agent").Symlink,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "real" && runtime.GOOS != "linux" {
+				t.Skip("the account script uses GNU ln on Ubuntu")
+			}
+			if err := link("target", file); err == nil {
+				t.Error("overwrote a personal file")
+			}
+			path := filepath.Join(dir, "new")
+			if err := link("first", path); err != nil {
+				t.Fatal(err)
+			}
+			if err := link("second", path); err == nil {
+				t.Error("overwrote a personal link")
+			}
+		})
+	}
+}
+
+// CopyFile streams a regular file into place with the mode it is given, and
+// refuses a symlink or anything else that is not a regular file.
+func TestRealCopyFile(t *testing.T) {
+	dir := rootTempDir(t)
 	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "bin", "tool")
 	if err := os.WriteFile(src, []byte("binary"), 0o600); err != nil {
 		t.Fatal(err)
@@ -302,5 +387,27 @@ func TestRealCopyFile(t *testing.T) {
 	}
 	if names, _ := os.ReadDir(filepath.Join(dir, "bin")); len(names) != 1 {
 		t.Errorf("left beside the target: %v", names)
+	}
+}
+
+func TestRootFileLock(t *testing.T) {
+	dir := rootTempDir(t)
+	x := &Real{}
+	path := filepath.Join(dir, "logbook.lock")
+	sentinel := errors.New("write failed")
+	if err := x.WithFileLock(path, func() error { return sentinel }); !errors.Is(err, sentinel) {
+		t.Fatalf("lost error: %v", err)
+	}
+	if err := x.WithFileLock(path, func() error { return nil }); err != nil {
+		t.Fatalf("lock not released: %v", err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("lock: %v %v", st, err)
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.WithFileLock(path+".link", func() error { t.Fatal("followed a link"); return nil }); err == nil {
+		t.Fatal("accepted symlink")
 	}
 }

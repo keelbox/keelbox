@@ -186,7 +186,7 @@ func TestSignInChecksThatCouldNotRunAfterASignIn(t *testing.T) {
 	stub := agentsSignedIn()
 	stub.failsAfter("admin", 1, 255, reset)
 	var buf bytes.Buffer
-	res := signInAll(ctx, cfg, options{}, "", prompt.New(strings.NewReader("3\n2\n"), &buf, true), &buf, &buf)
+	res := signInAll(ctx, cfg, options{}, "", prompt.New(strings.NewReader("2\n3\n"), &buf, true), &buf, &buf)
 	if res.err != nil || strings.Join(res.skipped, " ") != "tailscale" || len(res.unchecked) != 0 {
 		t.Fatalf("%+v\n%s", res, buf.String())
 	}
@@ -513,5 +513,50 @@ func TestLoginRetryRecordsOnlyFinalStatus(t *testing.T) {
 				t.Fatalf("successful retry: %+v, left %v", res, st.Left)
 			}
 		})
+	}
+}
+
+func TestOptionalSignIns(t *testing.T) {
+	cfg := setUpBox(t)
+	cfg.Agents = []string{"opencode", "antigravity"}
+	stub := stubSSH(t)
+	stub.write("bin/agy", `#!/bin/sh
+[ "$*" = "login --status" ] || exit 2
+echo private-output
+test -f "$KB_SSH_STUB/connected"
+`, 0755)
+	stub.write("session", `#!/bin/sh
+case "$1" in
+  *"agy login --no-browser") touch "$KB_SSH_STUB/connected" ;;
+  *"opencode auth login") test -f "$KB_SSH_STUB/success" ;;
+  *) exit 99 ;;
+esac
+`, 0755)
+	var out bytes.Buffer
+	run := func(id string) loginResult {
+		stub.forgetCalls()
+		return signInAll(context.Background(), cfg, options{}, id, prompt.New(strings.NewReader(""), &out, true), &out, &out)
+	}
+	if got := run("antigravity"); !contains(got.signed, "antigravity") || stub.calls() != "agent agent agent" {
+		t.Fatalf("Antigravity: %+v, %s, %s", got, stub.calls(), out.String())
+	}
+	if got := run("antigravity"); len(got.left()) > 0 || stub.calls() != "agent" {
+		t.Errorf("already signed in: %+v", got)
+	}
+	if got := run("opencode"); !contains(got.failed, "opencode") || stub.calls() != "agent" {
+		t.Errorf("cancelled OpenCode: %+v, %s", got, stub.calls())
+	}
+	stub.write("success", "", 0600)
+	if got := run("opencode"); !contains(got.signed, "opencode") || stub.calls() != "agent" {
+		t.Errorf("OpenCode: %+v, %s", got, stub.calls())
+	}
+	doctorSignIns(context.Background(), cfg, options{}, false, &out, io.Discard)
+	if strings.Contains(out.String(), "private-output") || !strings.Contains(out.String(), "opencode auth list") {
+		t.Fatal(out.String())
+	}
+	for _, id := range cfg.Agents {
+		if !strings.HasSuffix(apiSignInRefusal(cfg, id, "lab"), "keelbox login lab "+id) {
+			t.Errorf("missing --api fix for %s", id)
+		}
 	}
 }

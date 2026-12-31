@@ -42,28 +42,64 @@ func fromWhere(a config.Allow) string {
 	return a.From
 }
 
+// A limited permission can keep part of the audience when UFW starts.
+// Describe it on both individual listeners and grouped service ports.
+func listenerRestriction(u inventory.UFW, l inventory.Listener) string {
+	s := ufwState{rules: u.Inbound}
+	permits, refused, all := s.inboundScopes(l.Port, l.Proto, false)
+	switch {
+	case all == "allow" || all == "limit":
+		return "On " + l.Key() + " an earlier UFW refusal can block clients (" + listAnd(refused) + ") before the general permission."
+	case len(permits) > 0:
+		d := "On " + l.Key() + " only connections matching UFW permissions (" + listAnd(permits) + ") keep access."
+		if len(refused) > 0 {
+			d += " Earlier refusals still apply (" + listAnd(refused) + ")."
+		}
+		return d
+	case all == "deny" || all == "reject":
+		return "On " + l.Key() + " a UFW refusal blocks all clients before any later permission."
+	case len(refused) > 0:
+		// With no permission, individual bans alone leave the LAN default unchanged.
+		for _, r := range u.Inbound {
+			if r.Action != "allow" && r.Matches(l.Port, l.Proto) && !r.SingleSource() {
+				return "On " + l.Key() + " UFW refuses connections (" + listAnd(refused) + "). No general permission follows."
+			}
+		}
+	}
+	return ""
+}
+
 // Impact: the firewall, the accounts, sshd and the hostname.
 func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []engine.ImpactItem {
 	c, inv := e.Cfg, in.Inv
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
 
+	if detail, ok := in.Pending("host", "public-ssh-state"); ok && strings.HasPrefix(detail, reopenSSH) {
+		add(engine.ImpactItem{Group: engine.ImpactOpens, Subject: "public SSH", Detail: detail})
+	}
 	ports := sshPortList(inv.SSHD.Ports)
 	if ports == "" {
 		ports = "unknown ports"
 	}
 	fw := "SSH uses " + ports + ". UFW keeps your rules, outgoing policy and logging."
 	if c.Tailscale() {
-		fw += " When public SSH closes, keelbox removes only its own public SSH rules."
+		fw += " When public SSH closes, keelbox removes its public SSH rules."
 	}
 	var consent *AccessConsent
+	var cuts []engine.ImpactItem
 	var sshCut string
 	pending := false
 	for _, step := range in.Plan {
 		if step.Module == "host" && step.Step == "access-check" {
 			sshCut = step.Detail
 			if sshCut != "" {
-				add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "SSH access", Gate: true, Detail: sshCut})
+				it := engine.ImpactItem{Group: engine.ImpactCuts, Subject: "SSH access", Gate: true, Detail: sshCut}
+				if strings.Contains(sshCut, lanSSHCut) {
+					it.KeepSSH = string(config.PublicSSHLAN)
+					it.RemovesAllow = true
+				}
+				cuts = append(cuts, it)
 			}
 			if step.Err != nil && !errors.As(step.Err, &consent) {
 				add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "access check", Detail: "apply stops before changes. " + step.Err.Error()})
@@ -76,9 +112,11 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 			}
 		}
 	}
-	var cuts []engine.ImpactItem
 	if c.FirewallEnabled() {
-		cuts = removedAllowImpact(e, inv)
+		cuts = append(cuts, removedAllowImpact(e, inv)...)
+		if item := routingImpact(ctx, e, inv.UFW.Active); item != nil {
+			add(*item)
+		}
 	}
 	switch {
 	case !c.FirewallEnabled():
@@ -111,8 +149,18 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 				add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: l.Key(), Detail: l.Label + " stays reachable: one of UFW's existing rules admits it"})
 				continue
 			}
-			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: l.Key(), Gate: true, Keep: keepEntry(l.Name, l.Port, l.Proto),
-				Detail: l.Label + " listens on the network now; the firewall would block it from the LAN (the tailnet still reaches it)"})
+			detail := l.Label + " listens on the network now; the firewall would block it from the LAN (the tailnet still reaches it)"
+			restriction := listenerRestriction(inv.UFW, l)
+			if restriction != "" {
+				detail = l.Label + " listens on the network now. " + restriction
+			}
+			item := engine.ImpactItem{Group: engine.ImpactCuts, Subject: l.Key(), Gate: true, Keep: keepEntry(l.Name, l.Port, l.Proto), Detail: detail, Restricted: restriction != ""}
+			if l.Proto == "udp" && (l.Port == 67 || l.Port == 547) {
+				// New clients need not have a LAN address yet.
+				item.Keep = nil
+				item.Hint = fmt.Sprintf("For DHCP, substitute the guest interface in sudo ufw allow in on BRIDGE to any port %d proto udp", l.Port)
+			}
+			add(item)
 		}
 		out = append(out, known.items("")...)
 	}
@@ -241,6 +289,8 @@ func lanSSHClient(e *engine.Env) string {
 	return client
 }
 
+const dockerManagementStops = "Docker keeps running. keelbox stops managing Docker updates but still updates guard rules while the guard is enabled."
+
 // Look up each address once. A route for a range, an ambiguous answer or
 // a failed lookup is no reason to hide a forward from the owner.
 func blockedForwards(ctx context.Context, x system.Executor, inv *inventory.Inventory) []inventory.PortForward {
@@ -291,10 +341,15 @@ func routeDevice(ctx context.Context, x system.Executor, addr netip.Addr) (dev s
 func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []engine.ImpactItem {
 	c, inv := e.Cfg, in.Inv
 	if !c.Docker() {
-		if inv.Docker.Running {
-			return []engine.ImpactItem{{Group: engine.ImpactKeeps, Subject: "docker", Detail: "runtime.docker is false: keelbox skips Docker setup"}}
+		guard, _ := e.X.Stat(dockerGuardUnit)
+		if !inv.Docker.Running && !guard.Exists {
+			return nil
 		}
-		return nil
+		item := engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: "runtime.docker is false. keelbox skips Docker setup."}
+		if guard.Exists {
+			item.Group, item.Detail = engine.ImpactChanges, dockerManagementStops
+		}
+		return append([]engine.ImpactItem{item}, dockerPorts(c, inv, guard.Exists)...)
 	}
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
@@ -345,7 +400,7 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 			it.Detail = "after that, " + it.Detail
 			add(it)
 		}
-		return append(out, dockerPorts(c, inv)...)
+		return append(out, dockerPorts(c, inv, false)...)
 	}
 	var why []string
 	if d, ok := in.Pending("runtime", "docker-packages"); ok && strings.HasPrefix(d, "move ") {
@@ -381,7 +436,7 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: fmt.Sprintf("the system Docker daemon and its %s stay; the agent gets its own rootless Docker",
 			plural(len(inv.Docker.Containers), "container", "containers"))})
 	}
-	return append(out, dockerPorts(c, inv)...)
+	return append(out, dockerPorts(c, inv, false)...)
 }
 
 // unattendedDockerImpact: from now on unattended-upgrades installs Docker
@@ -427,7 +482,7 @@ func (Access) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) [
 // dockerPorts: a container published on the network is reachable from the
 // LAN now (Docker's forwarding bypasses UFW); keelbox's guard drops those
 // connections unless host.firewall.allow names the port.
-func dockerPorts(c *config.Config, inv *inventory.Inventory) []engine.ImpactItem {
+func dockerPorts(c *config.Config, inv *inventory.Inventory, oldGuard bool) []engine.ImpactItem {
 	var out []engine.ImpactItem
 	seen := map[string]bool{}
 	known := serviceGroups{}
@@ -441,6 +496,14 @@ func dockerPorts(c *config.Config, inv *inventory.Inventory) []engine.ImpactItem
 				continue
 			}
 			seen[key] = true
+			if !c.Docker() {
+				detail := "The port published by " + ct.Name + " stays reachable past UFW."
+				if oldGuard {
+					detail = "The port published by " + ct.Name + " bypasses UFW. Check the existing Docker guard rules."
+				}
+				out = append(out, engine.ImpactItem{Group: engine.ImpactKeeps, Subject: key, Detail: detail})
+				continue
+			}
 			l := inventory.Listener{Port: p.Port, Proto: p.Proto, Container: ct.Name, Image: ct.Image, Service: ct.Service}
 			if s, ok := services.Lookup(ct.Service); ok && ct.Service != "" {
 				l.Label = s.Title + " (container " + ct.Name + ")"
@@ -474,6 +537,7 @@ type serviceGroup struct {
 	label               string
 	docker              bool
 	cut, kept, admitted []string
+	restrictions        []string
 	keptBy, keptFrom    string
 }
 
@@ -504,6 +568,11 @@ func (g *serviceGroups) add(c *config.Config, inv *inventory.Inventory, l invent
 		sg.admitted = append(sg.admitted, l.Key())
 	default:
 		sg.cut = append(sg.cut, l.Key())
+		if !docker {
+			if d := listenerRestriction(inv.UFW, l); d != "" {
+				sg.restrictions = append(sg.restrictions, d)
+			}
+		}
 	}
 	return true
 }
@@ -537,6 +606,9 @@ func (g *serviceGroups) items(module string) []engine.ImpactItem {
 			}
 		}
 		d := sg.label + " listens on " + listAnd(sg.cut) + " now; the firewall would block " + verb(len(sg.cut), "it", "them") + " from the LAN (the tailnet still reaches it)"
+		if len(sg.restrictions) > 0 {
+			d = sg.label + " loses some or all LAN access on " + listAnd(sg.cut) + ". " + strings.Join(sg.restrictions, " ")
+		}
 		if sg.docker {
 			d = sg.label + " publishes " + listAnd(sg.cut) + " to the network now; keelbox's Docker guard would drop connections from the LAN (the tailnet still reaches it)"
 		}
@@ -548,7 +620,7 @@ func (g *serviceGroups) items(module string) []engine.ImpactItem {
 			hint += "; " + n
 		}
 		out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Module: module, Subject: s.Name, Gate: true, Ports: sg.cut,
-			Keep: &config.Allow{Service: s.Name}, Detail: d, Hint: hint})
+			Keep: &config.Allow{Service: s.Name}, Detail: d, Hint: hint, Restricted: len(sg.restrictions) > 0})
 	}
 	return out
 }

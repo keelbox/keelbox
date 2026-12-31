@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/doctorrun"
@@ -68,7 +69,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		return 1
 	}
 	if cmd == "rollback" {
-		return rollback(ctx, cfg, o.removeKeys, stdout, stderr)
+		return rollback(ctx, cfg, o, stdout, stderr)
 	}
 	resolved, err := cfg.Resolve()
 	if err != nil {
@@ -77,7 +78,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 	}
 	resolved.UseLocalTarget()
 	x := &system.Real{}
-	if o.verbose {
+	if o.verbose && (cmd != "plan" && cmd != "network" || !o.json) {
 		x.Log = stdout
 	}
 	env, err := NewEnv(ctx, x, resolved, nil)
@@ -107,11 +108,28 @@ func ownSSHAddress(client, server netip.Addr) bool {
 	return client.IsLoopback() || client == server
 }
 
-// A detached terminal can retain a previous login's SSH_CONNECTION.
-// Keep the port for UFW even when the address cannot identify the client.
+// sudo can strip SSH_CONNECTION, and a detached terminal can keep it
+// long after logout. A loopback address identifies only the last hop.
 func setSSHSession(ctx context.Context, e *engine.Env) {
-	e.LocalSSHConnection = os.Getenv("SSH_CONNECTION")
-	e.SSHClientUnknown = true
+	conn := os.Getenv("SSH_CONNECTION")
+	e.LocalSSHConnection, e.SSHClientUnknown, e.LocalTailscaleSSH = "", true, false
+	e.InheritedSSHPort, e.InheritedSSHIPv6 = 0, false
+	if conn != "" {
+		f := strings.Fields(conn)
+		if len(f) != 4 {
+			return
+		}
+		e.InheritedSSHPort, _ = strconv.Atoi(f[3])
+		client, err := netip.ParseAddr(f[0])
+		server, serverErr := netip.ParseAddr(f[2])
+		if err != nil || serverErr != nil {
+			return
+		}
+		e.InheritedSSHIPv6 = client.Unmap().Is6() && !client.IsLoopback()
+		if ownSSHAddress(client, server) {
+			return
+		}
+	}
 	out, err := system.Output(ctx, e.X, system.C("ps", "-eo", "pid=,ppid=,uid=,comm="))
 	if err != nil {
 		return
@@ -133,7 +151,6 @@ func setSSHSession(ctx context.Context, e *engine.Env) {
 			processes[pid] = process{parent, uid, strings.Join(f[3:], " ")}
 		}
 	}
-	var local bool
 	pid := os.Getpid()
 	for pid > 1 {
 		p, ok := processes[pid]
@@ -144,11 +161,8 @@ func setSSHSession(ctx context.Context, e *engine.Env) {
 		switch p.name {
 		case "sshd", "sshd-session", "sshd-auth", "tailscaled", "dropbear":
 			if p.uid == 0 {
-				if f := strings.Fields(e.LocalSSHConnection); len(f) == 4 {
-					client, err := netip.ParseAddr(f[0])
-					server, serverErr := netip.ParseAddr(f[2])
-					e.SSHClientUnknown = err != nil || serverErr != nil || ownSSHAddress(client, server)
-				}
+				e.LocalSSHConnection, e.SSHClientUnknown = conn, conn == ""
+				e.LocalTailscaleSSH = p.name == "tailscaled"
 				return
 			}
 		case "tmux: server", "screen", "SCREEN", "mosh-server", "zellij", "dtach", "abduco",
@@ -156,36 +170,55 @@ func setSSHSession(ctx context.Context, e *engine.Env) {
 			// A different client can attach even while the original login lives.
 			return
 		case "login", "lxd-agent", "incus-agent", "qemu-ga":
-			// Web terminals and Tailscale SSH can also start login.
-			local = p.uid == 0 && p.parent == 1
+			// A web terminal or Tailscale SSH can start login too.
+			if p.uid == 0 && p.parent == 1 {
+				e.SSHClientUnknown = conn != ""
+				return
+			}
 		}
 		pid = p.parent
 	}
 	// The container host can start a command with parent 0. Orphans
 	// inside the container or on the host can reach PID 1 instead.
-	if e.LocalSSHConnection == "" && (local || pid == 0) {
+	if conn == "" && pid == 0 {
 		e.SSHClientUnknown = false
 	}
 }
 
 func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options, stdout, stderr io.Writer) int {
+	// A hand-written or resumed SSH setup can bypass up's initial probe.
+	if cmd == "apply" {
+		kernel, _ := env.X.ReadFile(kernelRelease)
+		interop, _ := env.X.Stat(wslInterop)
+		if wslKernel(string(kernel)) || interop.Exists {
+			fail(stderr, machineFacts{WSL: true}.supported(env.Cfg.Box))
+			return 1
+		}
+	}
 	if err := prepareBoxSettings(cmd, env); err != nil {
 		fail(stderr, err)
 		return 1
 	}
 	switch cmd {
+	case "network":
+		return networkHere(ctx, env, o, stdout, stderr)
 	case "reboot":
 		return rebootHere(ctx, env, stdout, stderr)
 	case "plan":
 		if o.impact {
 			return PlanImpact(ctx, env, modules.All(), o.json, stdout)
 		}
-		return Plan(ctx, env, modules.All(), stdout)
+		return Plan(ctx, env, modules.All(), o, stdout)
 	case "apply":
+		env.OpenNetwork = o.networkOpen
 		// Before anything changes, here or in a detached run: a container
 		// setting only its host can change stops part of the box. It stays
 		// ahead of lock() and startRun, so the refusal reaches the laptop
 		// at once and nothing, not even the lock file, is written.
+		if err := modules.CheckOutbound(ctx, env); err != nil {
+			fail(stderr, err)
+			return 1
+		}
 		if err := modules.CheckContainer(ctx, env); err != nil {
 			fail(stderr, err)
 			return 1
@@ -215,6 +248,11 @@ func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options
 			return 1
 		}
 		defer unlock()
+		// An edit may have enabled the limit while this apply waited.
+		if err := modules.CheckOutbound(ctx, env); err != nil {
+			fail(stderr, err)
+			return 1
+		}
 		if err := modules.CheckAccounts(ctx, env); err != nil {
 			fail(stderr, err)
 			return 2
@@ -230,6 +268,10 @@ func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options
 		if !firstApplyGate(ctx, env, modules.All(), stderr) {
 			return 1
 		}
+		if err := modules.WaitForUpgrades(ctx, env); err != nil {
+			fail(stderr, err)
+			return 1
+		}
 		return applyKeepingKeys(env, o.removeKeys, stderr, func() int {
 			out, errOut, done := applyView(env.Cfg, o, stdout, stderr)
 			defer done()
@@ -237,7 +279,7 @@ func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options
 			return Apply(ctx, env, modules.All(), from, out, errOut)
 		})
 	case "doctor":
-		return Doctor(ctx, env, modules.All(), stdout)
+		return Doctor(ctx, env, modules.All(), o.verbose, stdout)
 	case "status":
 		if o.json {
 			return StatusJSON(ctx, env, stdout)
@@ -286,7 +328,7 @@ func lock() (func(), error) {
 // upgrade. That binary installs itself again, keeping the newer one as the
 // previous, so a second rollback undoes the first. The laptop's keelbox
 // moves the box forward again on its next apply.
-func rollback(ctx context.Context, cfg *config.Config, removeKeys bool, stdout, stderr io.Writer) int {
+func rollback(ctx context.Context, cfg *config.Config, o options, stdout, stderr io.Writer) int {
 	box := cfg.Box
 	if _, err := os.Stat(modules.PreviousBinary); err != nil {
 		failf(stderr, "nothing to roll back to: %s does not exist (it is kept when an apply replaces keelbox)\n", modules.PreviousBinary)
@@ -306,7 +348,7 @@ func rollback(ctx context.Context, cfg *config.Config, removeKeys bool, stdout, 
 		failf(stderr, "rollback: %v. Nothing has changed. Check the disk has room (df -h /var/lib), then: keelbox rollback %s\n", err, box)
 		return 1
 	}
-	path, ok := rollbackConfig(&system.Real{}, cfg, removeKeys, stderr)
+	path, ok := rollbackConfig(ctx, &system.Real{}, cfg, o.removeKeys, stderr)
 	unlock()
 	if !ok {
 		return 1
@@ -323,13 +365,30 @@ func rollback(ctx context.Context, cfg *config.Config, removeKeys bool, stdout, 
 		failf(stderr, "rollback: %v. Check the disk has room (df -h /var/lib), then: keelbox rollback %s\n", err, box)
 		return 1
 	}
-	cmd := exec.CommandContext(ctx, provider.RemoteBinary, "apply", "--local", "--allow-downgrade", path)
+	args := []string{"apply", "--local", "--allow-downgrade", path}
+	if o.verbose {
+		args = append(args, "--verbose")
+	}
+	started := time.Now()
+	cmd := exec.CommandContext(ctx, provider.RemoteBinary, args...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Run(); err != nil {
 		failf(stderr, "rollback: the older keelbox's apply failed (%v); its output is above. To move the box forward again instead: keelbox apply %s\n", err, box)
 		return 1
 	}
+	rollbackSummary(&system.Real{}, box, started, stdout)
 	return 0
+}
+
+func rollbackSummary(x system.Executor, box string, started time.Time, stdout io.Writer) {
+	// An apply can succeed even if it cannot write its logbook entry.
+	applied, err := logbook.LastApplied(x)
+	if err == nil && applied != nil && !applied.Time.Before(started) && applied.Keelbox != "" {
+		fmt.Fprintf(stdout, "%s now runs keelbox %s.\n", box, plain.Line(applied.Keelbox))
+	} else {
+		fmt.Fprintf(stdout, "Rollback finished. Check the installed version with keelbox ssh %s -- keelbox version\n", box)
+	}
+	fmt.Fprintln(stdout, "Rollback leaves agent CLIs, projects, containers, volumes and sign-ins as they are.")
 }
 
 // replaceExecutable puts data at path by writing a sibling file and renaming
@@ -365,18 +424,42 @@ func header(e *engine.Env, verb string) string {
 }
 
 // Plan prints what apply would change. Exit 0 either way; 1 if a check errored.
-func Plan(ctx context.Context, e *engine.Env, mods []engine.Module, out io.Writer) int {
+func Plan(ctx context.Context, e *engine.Env, mods []engine.Module, o options, out io.Writer) int {
+	if o.json {
+		return planJSON(e, engine.Plan(ctx, e, mods), out)
+	}
 	fmt.Fprint(out, header(e, "plan"))
 	items := engine.Plan(ctx, e, mods)
-	changes, errs, mod := 0, 0, ""
+	changes, errs := 0, 0
 	for _, it := range items {
+		switch {
+		case it.Err != nil:
+			errs++
+		case !it.OK:
+			changes++
+		}
+	}
+	total := fmt.Sprintf("Plan: %d to change, %d unchanged", changes, len(items)-changes-errs)
+	if errs > 0 {
+		total += ", " + plural(errs, "check error", "check errors")
+	} else if changes == 0 {
+		total = fmt.Sprintf("No changes. The box matches the config (%d unchanged)", len(items))
+	}
+	fmt.Fprintln(out, total+".")
+	if changes == 0 && errs == 0 && !o.verbose {
+		return 0
+	}
+	mod := ""
+	for _, it := range items {
+		if it.OK && !o.verbose {
+			continue
+		}
 		if it.Module != mod {
 			mod = it.Module
 			fmt.Fprintf(out, "\n%s\n", mod)
 		}
 		switch {
 		case it.Err != nil:
-			errs++
 			fmt.Fprintf(out, "  !  %-30s check failed: %s\n", it.Step, plain.Text(it.Err.Error()))
 		case it.OK:
 			fmt.Fprintf(out, "  =  %s\n", it.Step)
@@ -384,24 +467,40 @@ func Plan(ctx context.Context, e *engine.Env, mods []engine.Module, out io.Write
 				fmt.Fprintf(out, "     %s\n", it.Detail)
 			}
 		default:
-			changes++
 			fmt.Fprintf(out, "  +  %-30s %s\n", it.Step, it.Detail)
 		}
 	}
 	fmt.Fprintln(out)
-	if changes == 0 && errs == 0 {
-		fmt.Fprintf(out, "No changes. The box matches the config (%d checks).\n", len(items))
-		return 0
-	}
-	fmt.Fprintf(out, "Plan: %d to change, %d unchanged", changes, len(items)-changes-errs)
-	if errs > 0 {
-		fmt.Fprintf(out, ", %d check errors", errs)
-	}
-	fmt.Fprintln(out, ".")
+	fmt.Fprintln(out, total+".")
 	if errs > 0 {
 		return 1
 	}
 	return 0
+}
+
+func planJSON(e *engine.Env, items []engine.PlanItem, out io.Writer) int {
+	type step struct {
+		engine.Change
+		OK    bool   `json:"ok"`
+		Error string `json:"error,omitempty"`
+	}
+	steps := make([]step, len(items))
+	code := 0
+	for i, it := range items {
+		steps[i] = step{Change: it.Change, OK: it.OK}
+		if it.Err != nil {
+			steps[i].Error = plain.Text(it.Err.Error())
+			code = 1
+		}
+	}
+	if err := json.NewEncoder(out).Encode(struct {
+		Box     string `json:"box"`
+		Release string `json:"release"`
+		Steps   []step `json:"steps"`
+	}{e.Cfg.Box, e.M.Release, steps}); err != nil {
+		return 1
+	}
+	return code
 }
 
 // Apply converges the box and records the run in the logbook.
@@ -414,6 +513,7 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	// The limits are set early in the run. Were the box resized during it,
 	// recording the size at the end would hide that from the watch run.
 	host := snapshot.ReadHost(ctx, e.X)
+	sshWasClosed := modules.PublicSSHClosed(e)
 	res, err := engine.Apply(ctx, e, mods)
 	var warnings []string
 	if err == nil {
@@ -453,6 +553,9 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 		fmt.Fprintln(errOut, "keelbox: warning: could not write the logbook:", lerr)
 	}
 	fmt.Fprintln(out)
+	if msg := modules.PublicSSHResult(ctx, e, sshWasClosed); msg != "" {
+		fmt.Fprintln(out, msg)
+	}
 	if interrupted {
 		// The word "stopped" is what ui.Progress settles the module on.
 		fmt.Fprintf(errOut, "keelbox: apply stopped %s, after %s. Every step before it is in place; the next apply carries on from there.\n",
@@ -496,7 +599,7 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 }
 
 // Doctor prints verify findings and drift. Exit 1 on any failure.
-func Doctor(ctx context.Context, e *engine.Env, mods []engine.Module, out io.Writer) int {
+func Doctor(ctx context.Context, e *engine.Env, mods []engine.Module, verbose bool, out io.Writer) int {
 	fmt.Fprint(out, header(e, "doctor"))
 	fs := engine.Doctor(ctx, e, mods)
 	counts := map[engine.Level]int{}
@@ -507,13 +610,35 @@ func Doctor(ctx context.Context, e *engine.Env, mods []engine.Module, out io.Wri
 			mod = f.Module
 			fmt.Fprintf(out, "\n%s\n", mod)
 		}
-		fmt.Fprintf(out, "  %-4s  %-24s %s\n", f.Level, f.Check, f.Detail)
+		check, detail := doctorText(f, verbose)
+		fmt.Fprintf(out, "  %-4s  %-24s %s\n", f.Level, check, detail)
 	}
-	fmt.Fprintf(out, "\n%d ok, %d warnings, %d failures.\n", counts[engine.LevelOK], counts[engine.LevelWarn], counts[engine.LevelFail])
+	fmt.Fprintf(out, "\n%d ok, %s, %s.\n", counts[engine.LevelOK], plural(counts[engine.LevelWarn], "warning", "warnings"), plural(counts[engine.LevelFail], "failure", "failures"))
 	if engine.Failed(fs) {
 		return 1
 	}
 	return 0
+}
+
+// doctorText leaves the check IDs and full findings intact for scheduled
+// reports, notifications and JSON.
+func doctorText(f engine.Finding, verbose bool) (string, string) {
+	id := f.Module + "/" + f.Check
+	check := strings.TrimPrefix(doctorrun.CheckName(id), f.Module+"/")
+	detail := plain.Line(f.Detail)
+	switch id {
+	case "agents/codex":
+		detail = agentVersion(f.Check, detail)
+	case "host/agent-net":
+		if !verbose && f.Level == engine.LevelOK {
+			detail = "network rules match the config"
+		}
+	case "host/io-weight":
+		if !verbose && f.Level == engine.LevelOK {
+			detail = "disk scheduling checked"
+		}
+	}
+	return check, detail
 }
 
 // statusTimeout bounds each command status runs as the agent.
@@ -524,12 +649,12 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 	// Rows carry the agent's session names and its CLIs' output.
 	row := func(k, v string) { fmt.Fprintf(out, "%-10s %s\n", k, plain.Line(v)) }
 	row("box", fmt.Sprintf("%s (Ubuntu %s %s)", e.Cfg.Box, e.Facts.OSVersion, e.Facts.Arch))
-	row("keelbox", fmt.Sprintf("%s, release %s", version.Version, e.M.Release))
 	recs, _ := logbook.Read(e.X)
+	row("keelbox", boxVersion(logbook.BoxVersion(recs)))
 	var lastApply time.Time
 	if l := logbook.Last(recs, logbook.KindApply); l != nil {
 		lastApply = l.Time
-		row("applied", fmt.Sprintf("%s, %s, %d change(s)", l.Time.Format("2006-01-02 15:04 MST"), l.Result, len(l.Changes)))
+		row("applied", fmt.Sprintf("%s, %s, %s", l.Time.Format("2006-01-02 15:04 MST"), l.Result, plural(len(l.Changes), "change", "changes")))
 	} else {
 		row("applied", "never")
 	}
@@ -554,7 +679,7 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 	}
 	if snap, found, _ := snapshot.Read(e.X); found {
 		if h := snap.Host; h != nil {
-			v := fmt.Sprintf("%d CPU(s), %s memory", h.CPUs, agentlimits.Size(h.Memory))
+			v := fmt.Sprintf("%s, %s memory", plural(h.CPUs, "CPU", "CPUs"), agentlimits.Size(h.Memory))
 			if why := modules.SmallHost(h.CPUs, h.Memory); why != "" {
 				v += "; small: " + why
 			}
@@ -592,7 +717,7 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 	if e.Cfg.BackupEnabled() {
 		row("backup", modules.BackupSummary(e))
 	}
-	row("doctor", doctorrun.Summary(e.X, e.Cfg.DoctorSchedule(), time.Now()))
+	row("doctor", doctorrun.Summary(e.X, e.Cfg.DoctorSchedule(), e.Cfg.Box, lastApply, time.Now()))
 	if s := notify.Summary(e.Cfg, e.X); s != "" {
 		row("notify", s)
 	}
@@ -611,17 +736,24 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 	}
 	var agents []string
 	for _, a := range e.Cfg.Agents {
-		bin := map[string]string{config.AgentClaudeCode: "claude", config.AgentCodex: "codex"}[a]
-		c := system.As(e.Cfg.Users.Agent.Name, e.AgentTool(bin), "--version")
+		spec, _ := agentcli.Lookup(a)
+		c := system.As(e.Cfg.Users.Agent.Name, e.AgentTool(spec.Bin), "--version")
 		c.Timeout = statusTimeout
 		v, err := system.Output(ctx, e.X, c)
 		if err != nil {
 			v = "missing"
 		}
-		agents = append(agents, a+" "+firstLine(v))
+		agents = append(agents, a+" "+agentVersion(a, firstLine(v)))
 	}
 	if len(agents) > 0 {
 		row("agents", strings.Join(agents, ", "))
+	}
+	processes := watch.Agents(ctx, e, time.Now())
+	for _, process := range processes.Rows {
+		row("process", process.String())
+	}
+	if processes.Cut > 0 {
+		row("process", fmt.Sprintf("%d more not shown", processes.Cut))
 	}
 	projectRows(out, e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg))
 	installRows(ctx, e, out)
@@ -629,6 +761,23 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 		row(r[0], r[1])
 	}
 	return 0
+}
+
+func boxVersion(version, release string) string {
+	if version == "" {
+		return "no installed version recorded"
+	}
+	if release == "" {
+		return version + ", no applied release recorded"
+	}
+	return version + ", release " + release
+}
+
+func agentVersion(name, line string) string {
+	if name == config.AgentCodex {
+		line = strings.TrimPrefix(line, "codex-cli ")
+	}
+	return strings.TrimPrefix(line, name+" ")
 }
 
 // projectRows prints the agent's projects: a summary row, then a line for
@@ -650,8 +799,15 @@ func projectRows(out io.Writer, box string, p *snapshot.Projects) {
 // of JSON: what keelbox destroy reads before it deletes a server.
 func StatusJSON(ctx context.Context, e *engine.Env, out io.Writer) int {
 	s := watch.Collect(ctx, e, time.Now().UTC())
+	s.Network = modules.NetworkStatus(ctx, e)
+	s.Network.RefreshError = modules.LastNetworkError(e)
 	s.Schema = snapshot.Schema
-	b, err := json.Marshal(s)
+	agents := watch.Agents(ctx, e, s.Written)
+	b, err := json.Marshal(struct {
+		snapshot.Status
+		Agents []watch.Agent `json:"agents"`
+		Cut    int           `json:"agents_not_shown"`
+	}{s, agents.Rows, agents.Cut})
 	if err != nil {
 		fmt.Fprintln(out, "keelbox:", err)
 		return 1

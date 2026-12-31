@@ -7,14 +7,15 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/previews"
 	"github.com/keelbox/keelbox/internal/procnet"
+	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
@@ -27,6 +28,23 @@ var exposeWait, exposeFirstCertWait = 30 * time.Second, 2 * time.Minute
 // replaces it.
 var listeners = procnet.All
 
+// The install service knows the box name even before the first snapshot.
+func previewBox() string {
+	box, _, _ := onBox()
+	if box == "" {
+		mode, _ := installs.LoadMode(installModePath)
+		box = mode.Box
+	}
+	if !boxNameRe.MatchString(box) {
+		box = "BOX"
+	}
+	return box
+}
+
+func tunnelHint(port int) string {
+	return fmt.Sprintf("On your laptop, run keelbox ssh-config, accept the Include line, then run ssh -N -L %d:127.0.0.1:%d %s%s", port, port, previewBox(), sshConfigAlias)
+}
+
 // cmdExpose edits the agent's own previews file and waits for the root
 // service to publish it. It runs on the box as the agent and needs no sudo:
 // the service reads the file as the agent and validates every entry.
@@ -35,14 +53,40 @@ func cmdExpose(ctx context.Context, o options, pos []string, stdout, stderr io.W
 		failf(stderr, format, args...)
 		return 1
 	}
-	data, err := os.ReadFile(previews.StatusPath)
-	if err != nil {
-		return fail("previews are not set up on this machine (%s is missing). keelbox expose runs on a box, as the agent, "+
-			"once keelbox apply has installed previews (previews.enabled). From a laptop: keelbox ssh, then keelbox expose PORT", previews.StatusPath)
+	data, err := os.ReadFile(previewsStatusPath)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return fail("cannot read %s (%v). Ask the owner to run keelbox apply %s", previewsStatusPath, err, previewBox())
 	}
-	st, err := previews.ParseStatus(data)
-	if err != nil {
-		return fail("read %s: %v", previews.StatusPath, err)
+	var st previews.Status
+	if !missing {
+		st, err = previews.ParseStatus(data)
+		if err != nil {
+			return fail("cannot read %s (%v). Ask the owner to run keelbox apply %s", previewsStatusPath, err, previewBox())
+		}
+	}
+	// Turning previews off leaves the old status behind. A later sync
+	// means they have been enabled again since the last watch run.
+	s, err := readSnapshot()
+	current := err == nil && !s.Stale(time.Now()) && s.Written.After(st.Updated)
+	if missing || current && (s.TailscaleOff || s.PreviewsOff) {
+		if missing && previewBox() == "BOX" {
+			return fail("keelbox expose runs on the box as the agent. Run keelbox ssh, then repeat keelbox expose there")
+		}
+		enable := "set previews.enabled: true and run keelbox apply " + previewBox()
+		if current && s.PreviewsOff {
+			return fail("previews are off (previews.enabled: false). Ask the owner to %s", enable)
+		}
+		port := 3000
+		if len(pos) == 1 {
+			if p, err := strconv.Atoi(pos[0]); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		}
+		if current && s.TailscaleOff {
+			return fail("previews need Tailscale, which is off on this box. %s", tunnelHint(port))
+		}
+		return fail("previews are not set up here. If the config has previews.enabled: false, ask the owner to %s. Without Tailscale, use an SSH tunnel. %s", enable, tunnelHint(port))
 	}
 	me, err := user.Current()
 	if err != nil {
@@ -89,7 +133,7 @@ func cmdExpose(ctx context.Context, o options, pos []string, stdout, stderr io.W
 	// The status can be up to 10 minutes old: a box that has just joined
 	// the tailnet goes ahead, and the service's own check below decides.
 	if !st.Tailnet.Connected && !liveTailnet(ctx) {
-		return fail("cannot publish a preview: %s.", previews.NotOnTailnet)
+		return fail("cannot publish a preview: %s. %s", previews.NotOnTailnet, tunnelHint(port))
 	}
 	name := o.name
 	if name == "" {
@@ -114,7 +158,7 @@ func cmdExpose(ctx context.Context, o options, pos []string, stdout, stderr io.W
 		if _, err := writePreviews(file, cur); err != nil {
 			return fail("%v", err)
 		}
-		return fail("cannot publish a preview: %s.", previews.NotOnTailnet)
+		return fail("cannot publish a preview: %s. %s", previews.NotOnTailnet, tunnelHint(port))
 	}
 	if after.Error != "" {
 		return fail("%s is recorded but not served: %s.", name, after.Error)
@@ -203,7 +247,7 @@ func writePreviews(file string, f previews.File) ([]byte, error) {
 func liveTailnet(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
+	out, err := system.ParsedCommand(ctx, "tailscale", "status", "--json").Output()
 	return err == nil && previews.ParseTailscaleStatus(string(out)).Connected
 }
 

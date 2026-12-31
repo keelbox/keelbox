@@ -156,7 +156,7 @@ func TestPermissionsConvergeInEachMode(t *testing.T) {
 		if mode == config.PermissionsManual && (!strings.Contains(primer, "keelbox approve testbox") || !strings.Contains(primer, "installs nothing")) {
 			t.Errorf("manual: the primer does not say the human approves:\n%s", primer)
 		}
-		if mode == config.PermissionsAuto && !strings.Contains(primer, "installs it straight away") {
+		if mode == config.PermissionsAuto && (!strings.Contains(primer, "without asking the human") || !strings.Contains(primer, "install scripts run as root")) {
 			t.Errorf("auto: primer:\n%s", primer)
 		}
 	}
@@ -222,7 +222,7 @@ func TestAutoInstallsThroughApt(t *testing.T) {
 	if _, ok := s.pkgs["sl"]; !ok {
 		t.Error("apply removed a package installed for the agent")
 	}
-	if got := installs.Unlisted(installs.StillInstalled(context.Background(), e), BasePackages, e.Cfg); strings.Join(got, " ") != "libpq-dev sl" {
+	if got := installs.Unlisted(installs.StillInstalled(context.Background(), e), BasePackages(e.Cfg), e.Cfg); strings.Join(got, " ") != "libpq-dev sl" {
 		t.Errorf("packages host.packages lacks: %q", got)
 	}
 	// A base package the agent asks for is there already: no record.

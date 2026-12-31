@@ -82,6 +82,18 @@ func TestApplyConvergesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestApplyOverV070IsIdempotent(t *testing.T) {
+	_, e := oldBox(t)
+	first, err := engine.Apply(t.Context(), e, All())
+	if err != nil || len(first.Failed) != 0 || len(first.Changes) == 0 {
+		t.Fatalf("upgrade: %v, failures %v, changes %v", err, first.Failed, first.Changes)
+	}
+	second, err := engine.Apply(t.Context(), e, All())
+	if err != nil || len(second.Failed) != 0 || len(second.Changes) != 0 {
+		t.Fatalf("second apply: %v, failures %v, changes %v", err, second.Failed, second.Changes)
+	}
+}
+
 func TestApplyLeavesUserContentAlone(t *testing.T) {
 	s := newSim(t)
 	s.AddUser("admin", 1000)
@@ -821,7 +833,7 @@ func TestSmallHost(t *testing.T) {
 		t.Errorf("size finding: %+v", size)
 	}
 	p := RenderPrimer(e)
-	if !strings.Contains(p, "It has 1 CPU(s) and") || !strings.Contains(p, "That is small: below the 2 CPUs and 4 GB") {
+	if !strings.Contains(p, "It has 1 CPU and") || !strings.Contains(p, "That is small: below the 2 CPUs and 4 GB") {
 		t.Errorf("primer:\n%s", p)
 	}
 	if SmallHost(2, 3900<<20) != "" || SmallHost(4, 8<<30) != "" {
@@ -1217,6 +1229,66 @@ func TestUnattendedUpgradesTakeTheVendorReposKeelboxAdded(t *testing.T) {
 		if second, err := engine.Apply(ctx, e2, All()); err != nil || len(second.Changes) != 0 {
 			t.Errorf("%q: second apply changed %v (%v)", tc.extra, second.Changes, err)
 		}
+	}
+}
+
+func TestPrimerTunnelWithoutTailscale(t *testing.T) {
+	p := RenderPrimer(simEnv(t, newSim(t), testConfig(t, "access: {tailscale: {enabled: false}}\n")))
+	if !strings.Contains(p, "keelbox ssh-config") || !strings.Contains(p, "ssh -L 3000:127.0.0.1:3000 testbox.keelbox") ||
+		strings.Contains(p, "agent@testbox") || strings.Contains(p, "previews.enabled: true") {
+		t.Error("the primer must give the laptop's SSH route without requiring Tailscale")
+	}
+}
+
+func TestPrimerSettingsBlock(t *testing.T) {
+	s := newSim(t)
+	e := simEnv(t, s, testConfig(t, "agents: [codex]\n"))
+	ctx := t.Context()
+	if r, err := engine.Apply(ctx, e, All()); err != nil || len(r.Failed) > 0 {
+		t.Fatal(err, r.Failed)
+	}
+	const file = "/home/agent/.codex/AGENTS.md"
+	const personal = "# >>> keelbox settings >>>\nMy notes.\n# <<< keelbox settings <<<\nExtra.\n"
+	f := e.FS("agent")
+	if err := f.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	original := "# >>> keelbox primer >>>\nold\n# <<< keelbox primer <<<\n" + personal
+	if err := f.WriteFile(file, []byte(original), 0600, "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Primer.Notes = "New primer text."
+	engine.Plan(ctx, e, All())
+	if b, _ := f.ReadFile(file); string(b) != original {
+		t.Fatal("plan wrote the file")
+	}
+	if r, err := engine.Apply(ctx, e, All()); err != nil || len(r.Failed) > 0 {
+		t.Fatal(err, r.Failed)
+	}
+	b, _ := f.ReadFile(file)
+	want := "# >>> keelbox primer >>>\n" + PrimerBlockNote + "\n\n" + strings.TrimRight(RenderPrimer(e), "\n") + "\n# <<< keelbox primer <<<\n" + personal
+	if !strings.Contains(PrimerBlockNote, "below") {
+		t.Fatal("the block does not say where to write")
+	}
+	if string(b) != want {
+		t.Fatal("expected current primer before unchanged personal text")
+	}
+	for _, v := range engine.Doctor(ctx, e, All()) {
+		if v.Module == "primer" && v.Level != engine.LevelOK {
+			t.Fatal(v)
+		}
+	}
+	if r, err := engine.Apply(ctx, e, All()); err != nil || len(r.Changes) > 0 {
+		t.Fatal(err, r.Changes)
+	}
+	if err := f.WriteFile(file, []byte(personal), 0600, "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Apply(ctx, e, All()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := f.ReadFile(file); string(b) != personal {
+		t.Fatal("changed personal file without a primer block")
 	}
 }
 

@@ -54,6 +54,9 @@ func TestBoxFileClassifiesConfig(t *testing.T) {
 		}
 		for f := range typ.Fields() {
 			name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			if name == "-" { // Internal metadata never appears in the config.
+				continue
+			}
 			if opts == "inline" {
 				walk(f.Type, section)
 				continue
@@ -497,6 +500,7 @@ func TestBoxFileAllFields(t *testing.T) {
 	c.Host.Packages = []string{"jq"}
 	c.Host.UnattendedUpgrades = new(true)
 	c.Host.Firewall = config.Firewall{Enabled: new(true), PublicSSH: config.PublicSSHAuto,
+		Outbound: config.InternetOnly, OutboundAllow: []config.OutboundAllow{{To: "10.1.2.3", Port: new(config.Port(443)), Why: "Git"}},
 		Allow:             []config.Allow{{Name: "web", Port: config.Port(8000), Proto: "tcp", From: "lan"}, {Service: "unifi"}},
 		LinkLocalAccounts: []string{"monitor"}}
 	c.Host.Power.Sleep = config.SleepNever

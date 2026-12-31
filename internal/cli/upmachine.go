@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,12 +34,19 @@ import (
 // hostOS is the system keelbox runs on; tests replace it.
 var hostOS = runtime.GOOS
 
-// localUnsupported refuses this machine as the box when it is not Linux:
-// a Mac manages boxes, and is never one. It names the routes that work
-// from here, for the box named (box may be empty).
+// localPlatform needs no privileges. Check this before offering this
+// machine, asking for sudo or resuming a saved local setup.
+var localPlatform = func() machineFacts {
+	data, _ := os.ReadFile("/etc/os-release")
+	osInfo := engine.ParseEnvFile(string(data))
+	kernel, _ := os.ReadFile(kernelRelease)
+	return machineFacts{OSID: osInfo["ID"], OSVersion: osInfo["VERSION_ID"],
+		WSL: wslKernel(string(kernel)) || exists(wslInterop)}
+}
+
 func localUnsupported(box string) error {
 	if hostOS == "linux" {
-		return nil
+		return localPlatform().supported(box)
 	}
 	name := hostOS
 	if name == "darwin" {
@@ -56,10 +64,6 @@ var localLikely = func() bool {
 	}
 	if os.Geteuid() == 0 {
 		return true
-	}
-	data, err := os.ReadFile("/etc/os-release")
-	if err != nil || engine.ParseEnvFile(string(data))["ID"] != "ubuntu" {
-		return false
 	}
 	return os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("XDG_CURRENT_DESKTOP") == ""
 }
@@ -86,7 +90,7 @@ func (w *wizard) prepareLocal(ctx context.Context, a *answers) error {
 		}
 		if !w.run.sudo(ctx, w.p.Interactive(), w.out) {
 			if !w.p.Interactive() {
-				return w.needFlag("sudo needs a password here", "sudo", `sudo "$(command -v keelbox)" up `+firstNonEmpty(w.box, "NAME")+" --provider local --yes")
+				return w.needFlag("sudo needs a password here", "sudo", `sudo "$(command -v keelbox)" `+strings.TrimPrefix(w.upCommand(nil), "keelbox "))
 			}
 			return errors.New("sudo did not work, so keelbox cannot change this machine; check you are in the sudo group (groups), or run: sudo \"$(command -v keelbox)\" up")
 		}
@@ -95,7 +99,7 @@ func (w *wizard) prepareLocal(ctx context.Context, a *answers) error {
 	if err != nil {
 		return fmt.Errorf("look at this machine: %w", err)
 	}
-	if err := f.supported(); err != nil {
+	if err := f.supported(w.box); err != nil {
 		return err
 	}
 	if !f.Sudo {
@@ -163,7 +167,7 @@ func (w *wizard) inspectServer(ctx context.Context, a *answers) error {
 	if err != nil {
 		return w.connectFix(err)
 	}
-	if err := f.supported(); err != nil {
+	if err := f.supported(w.box); err != nil {
 		return err
 	}
 	switch {
@@ -298,7 +302,7 @@ func (w *wizard) askLANSSH(a *answers) error {
 	}
 	keep := true
 	if w.p.Interactive() {
-		w.hint("After an admin login over Tailscale, sshd can still accept LAN logins. A yes sets host.firewall.public_ssh: lan. Your UFW restrictions still apply.")
+		w.hint("With a yes, computers on your network can still use SSH (host.firewall.public_ssh: lan), within your UFW rules. With a no, SSH works only over Tailscale once an admin has logged in over it.")
 		ok, err := w.p.Confirm("Keep SSH open to your LAN as well?", true)
 		if err != nil {
 			return err
@@ -376,7 +380,7 @@ func (w *wizard) askLANPorts(a *answers) error {
 			keys = append(keys, c.Key)
 		}
 		return w.needFlag(fmt.Sprintf("the firewall would block %s, listening there now", strings.Join(keys, ", ")),
-			"--lan-ports with the ones to keep open to the LAN (or none)", "keelbox up "+a.starter.Box+" --lan-ports all")
+			"--lan-ports with the ones to keep open to the LAN (or none)", w.upCommand(map[string]string{"lan-ports": lanDefault(cs)}))
 	default:
 		if picked, err = w.askLANChoices(a, cs); err != nil {
 			return err
@@ -408,6 +412,19 @@ func lanAnswer(picked []lanChoice) string {
 	return strings.Join(keys, ",")
 }
 
+func lanDefault(cs []lanChoice) string {
+	var unrestricted []lanChoice
+	for _, c := range cs {
+		if c.Restriction == "" {
+			unrestricted = append(unrestricted, c)
+		}
+	}
+	if len(unrestricted) == len(cs) {
+		return "all"
+	}
+	return lanAnswer(unrestricted)
+}
+
 func (w *wizard) askLANChoices(a *answers, cs []lanChoice) ([]lanChoice, error) {
 	where := "on this machine"
 	if a.via == viaSSH {
@@ -415,18 +432,22 @@ func (w *wizard) askLANChoices(a *answers, cs []lanChoice) ([]lanChoice, error) 
 	}
 	title := fmt.Sprintf("Listening %s now; the firewall will block these from the network:", where)
 	var rows []ui.Line
-	if w.st.Live {
+	if slices.ContainsFunc(cs, func(c lanChoice) bool { return c.Restriction != "" }) {
+		title = "Listening " + where + " now"
+		rows = append(rows, ui.Text("Press Enter to open only unrestricted services and ports to the LAN. Choosing a restricted one can widen access."), ui.Blank())
+	} else if w.st.Live {
 		title = "Listening " + where + " now"
 		rows = append(rows, ui.Text(w.st.Dim("The firewall will block these from the network.")), ui.Blank())
 	}
 	var ports []lanChoice
 	for _, c := range cs {
+		label := c.Label
 		if c.Service != "" {
-			rows = append(rows, ui.Row(c.Key, c.Label+": "+strings.Join(c.Ports, ", ")))
+			label += ": " + strings.Join(c.Ports, ", ")
 		} else {
-			rows = append(rows, ui.Row(c.Key, c.Label))
 			ports = append(ports, c)
 		}
+		rows = append(rows, ui.Row(c.Key, firstNonEmpty(c.Restriction, label)))
 	}
 	fmt.Fprint(w.out, "\n"+w.st.Card(ui.Card{Title: title, Lines: rows, KeyWidth: 9}))
 	if !a.starter.NoTailscale {
@@ -447,7 +468,7 @@ func (w *wizard) askLANChoices(a *answers, cs []lanChoice) ([]lanChoice, error) 
 		} else {
 			fmt.Fprintln(w.out, line+".")
 		}
-		ok, err := w.p.Confirm("Keep "+s.Title+" reachable on your LAN?", true)
+		ok, err := w.p.Confirm("Keep "+s.Title+" reachable on your LAN?", c.Restriction == "")
 		if err != nil {
 			return nil, err
 		}
@@ -463,7 +484,7 @@ func (w *wizard) askLANChoices(a *answers, cs []lanChoice) ([]lanChoice, error) 
 		q = "Other ports to keep open on the LAN"
 	}
 	w.hint("Answer all, none, or port numbers such as " + fmt.Sprint(ports[0].l.Port) + ".")
-	ans, err := w.p.AskValid(q, "all", func(s string) error {
+	ans, err := w.p.AskValid(q, lanDefault(ports), func(s string) error {
 		_, err := pickPorts(s, ports)
 		return err
 	})
@@ -615,26 +636,38 @@ func (w *wizard) machineChanges(a *answers) []string {
 			port := strings.TrimSuffix(ports[0], "/tcp")
 			out = append(out, "  An SSH rule for one address or tailscale0 stays that narrow. Before moving, allow the new address on the box. Replace ADDRESS in sudo ufw prepend allow from ADDRESS to any port "+port+" proto tcp.")
 			if !a.starter.NoTailscale {
-				out = append(out, "  Closing SSH removes only keelbox's public rules. To lift sshd's restriction, set host.firewall.public_ssh: open and run keelbox apply "+a.starter.Box+". Neither open nor lan widens your UFW rule.")
+				out = append(out, "  Closing SSH removes keelbox's public SSH rules. To lift sshd's restriction, set host.firewall.public_ssh: open and run keelbox apply "+a.starter.Box+". Neither open nor lan widens your UFW rule.")
 			}
 		}
 	}
 	if len(a.blocked) > 0 {
 		var keys []string
 		for _, c := range a.blocked {
+			if c.Restriction != "" {
+				out = append(out, "  "+c.Restriction)
+				continue
+			}
 			keys = append(keys, c.Key)
 		}
-		out = append(out, "  Blocked from the network: "+strings.Join(keys, ", ")+".")
+		if len(keys) > 0 {
+			out = append(out, "  Blocked from the network: "+strings.Join(keys, ", ")+".")
+		}
 	}
-	tools := []string{"Docker", "Node"}
+	tools := []string{"tmux"}
+	if !a.starter.Basics {
+		tools = append(tools, "Docker", "Node")
+	}
 	if !a.starter.NoTailscale {
 		tools = append(tools, "Tailscale")
 	}
 	if a.starter.Agents == nil || len(a.starter.Agents) > 0 {
 		tools = append(tools, "the agent CLIs")
 	}
-	last := len(tools) - 1
-	out = append(out, "Accounts "+admin+" and "+agent+". "+strings.Join(tools[:last], ", ")+" and "+tools[last]+" installed.")
+	installed := tools[0]
+	if last := len(tools) - 1; last > 0 {
+		installed = strings.Join(tools[:last], ", ") + " and " + tools[last]
+	}
+	out = append(out, "keelbox sets up the "+admin+" and "+agent+" accounts and installs "+installed+".")
 	if f := a.facts; f != nil && f.User != "" && f.User != "root" && f.User != admin && f.User != agent {
 		if a.via == viaSSH && contains(f.CloudUsers, f.User) {
 			out = append(out, "The image's account "+f.User+" is locked once "+admin+" logs in with your key.")
@@ -653,7 +686,7 @@ func (w *wizard) machineChanges(a *answers) []string {
 		out = append(out, "This looks like a desktop ("+f.Desktop+"). keelbox leaves the desktop alone, but the",
 			"  firewall blocks what you did not keep open, such as casting or file sharing.")
 	}
-	out = append(out, "No keelbox command undoes this. The steps by hand: "+docsURL+"/guides/removing-a-box#keep-the-machine-undo-keelbox")
+	out = append(out, "To take keelbox off again, run keelbox uninstall "+a.starter.Box+". What it leaves: "+uninstallGuide)
 	return out
 }
 

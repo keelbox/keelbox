@@ -139,7 +139,7 @@ func TestUpFirstConnectionErrorsEndWithTheCommand(t *testing.T) {
 		"root on an Ubuntu cloud image": {
 			err: &wrongAccount{host: "10.0.0.5", user: "root", want: "ubuntu"},
 			want: []string{"keelbox up: 10.0.0.5 does not let root log in: its image says to log in as ubuntu. " +
-				"Run it as that account: keelbox up lab --provider ssh --host 10.0.0.5 --ssh-user ubuntu --ssh-key " + key + " --yes\n"},
+				"Run it as that account: keelbox up lab --provider ssh --host 10.0.0.5 --ssh-user ubuntu --outbound open --ssh-key " + key + " --yes\n"},
 		},
 		"a host key nobody can confirm": {
 			err:  &provider.HostKeyError{Host: "10.0.0.5", Offered: offered},
@@ -147,14 +147,14 @@ func TestUpFirstConnectionErrorsEndWithTheCommand(t *testing.T) {
 			want: []string{"10.0.0.5 is not a host keelbox has connected to, and no terminal is attached to confirm its host key. It offers " + rsa + " (ssh-rsa), " + ed + " (ssh-ed25519). " +
 				"Read the server's key in the provider's console, or ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on the server; if it is one of these, pass it: " +
 				// Not filled in: the command does not run until someone has compared.
-				"keelbox up lab --provider ssh --host 10.0.0.5 --ssh-user ubuntu --host-key SHA256:... --ssh-key " + key + " --yes\n"},
+				"keelbox up lab --provider ssh --host 10.0.0.5 --ssh-user ubuntu --host-key SHA256:... --outbound open --ssh-key " + key + " --yes\n"},
 		},
 		"a host key that is not the one given": {
 			err:  &provider.HostKeyError{Host: "10.0.0.5", Want: given, Offered: offered},
 			args: []string{"--host-key", given},
 			want: []string{"10.0.0.5 does not offer the host key " + given + " given for it; it offers " + rsa + " (ssh-rsa), " + ed + " (ssh-ed25519). keelbox did not connect.",
 				// The key it offers instead is not handed back as the answer.
-				"and pass that one: keelbox up lab --provider ssh --host 10.0.0.5 --host-key SHA256:... --ssh-key " + key + " --yes\n"},
+				"and pass that one: keelbox up lab --provider ssh --host 10.0.0.5 --host-key SHA256:... --outbound open --ssh-key " + key + " --yes\n"},
 		},
 	} {
 		r := &fakeRunner{inspectErr: c.err}
@@ -372,8 +372,8 @@ func TestUpReadyWithSignInsSkipped(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	for _, want := range []string{
-		"applying lab again; public SSH stays open until it is on the tailnet",
-		"\nlab is set up", "Start working:", "ssh agent@203.0.113.7",
+		"applying lab again without signing in to Tailscale",
+		"\nlab is set up", "Start working:", "https://keelbox.dev/docs/guides/notifications",
 		"Left to do      join the tailnet: keelbox login lab tailscale, then keelbox apply lab (closes public SSH)",
 		"sign in to Codex: keelbox login lab codex", "sign in to GitHub: keelbox login lab gh",
 	} {
@@ -390,7 +390,7 @@ func TestUpReadyWithSignInsSkipped(t *testing.T) {
 	if st.Stage != stageReady || strings.Join(st.Left, " ") != "tailscale codex gh" {
 		t.Errorf("state %+v", st)
 	}
-	if _, ls, _ := run("ls"); !strings.Contains(ls, "ready, sign-ins left (tailscale, codex, gh): keelbox login lab") {
+	if _, ls, _ := run("ls"); !strings.Contains(ls, "ready, sign in to tailscale, codex, gh: keelbox login lab") {
 		t.Errorf("ls: %s", ls)
 	}
 	noteSignedIn(cfg, options{configFile: boxConfigPath(cfg.Box)}, []string{"codex"})
@@ -517,14 +517,14 @@ func TestSignInChoicesAndCtrlC(t *testing.T) {
 	var buf strings.Builder
 	// claude: sign in now; codex: skip; gh (its token first): check again,
 	// still not, skip.
-	p := prompt.New(strings.NewReader("1\n2\n4\n3\n"), &buf, true)
+	p := prompt.New(strings.NewReader("1\n4\n3\n4\n"), &buf, true)
 	res := signInAll(context.Background(), cfg, options{}, "", p, &buf, &buf)
 	if res.err != nil || strings.Join(res.signed, " ") != "claude-code" || strings.Join(res.skipped, " ") != "codex gh" || res.interrupted != "" {
 		t.Fatalf("%+v\n%s", res, buf.String())
 	}
 	for _, want := range []string{
 		"Next, 3 sign-ins on lab: Claude Code, Codex, GitHub.", "Ctrl-C stops signing in.",
-		"Claude Code: your Claude account, for Claude Code", "2) Skip for now      later: keelbox login lab codex",
+		"Claude Code: your Claude account, for Claude Code", "4) Skip for now      later: keelbox login lab codex",
 		"Open the link it shows in a browser", "GitHub still reports not signed in on lab.",
 	} {
 		if !strings.Contains(buf.String(), want) {
@@ -556,7 +556,7 @@ func TestSignInChoicesAndCtrlC(t *testing.T) {
 	// runs with its questions off, so it waits for the approval
 	// at once, and the line before it says where the code goes.
 	buf.Reset()
-	_ = signInAll(context.Background(), cfg, options{}, "gh", prompt.New(strings.NewReader("2\n3\n"), &buf, true), &buf, &buf)
+	_ = signInAll(context.Background(), cfg, options{}, "gh", prompt.New(strings.NewReader("2\n4\n"), &buf, true), &buf, &buf)
 	got := strings.Join(strings.Fields(buf.String()), " ")
 	if !strings.Contains(got, "Open the link in a browser on this computer and type the code there. gh finishes once you approve.") ||
 		!strings.Contains(got, "GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --git-protocol https --web --clipboard=false") {

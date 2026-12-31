@@ -129,9 +129,9 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 	case held && st.SizeHeld:
 		return
 	case held:
-		detail += fmt.Sprintf("Lowering the ceiling to %s now could stop the agent's work. The watch run will try again when memory use falls.", figure)
+		detail += fmt.Sprintf("Lowering the ceiling to %s now could stop the agent's work. keelbox will try again when memory use falls.", figure)
 	case err != nil:
-		detail += "The watch run could not finish updating the limits and primer. The intended memory ceiling was " + figure + "."
+		detail += "keelbox could not finish updating the limits and primer. The intended memory ceiling was " + figure + "."
 	default:
 		// An override or a missing control can leave a different ceiling.
 		c, found, _ := agentlimits.ReadSlice(run, e.X, u.UID)
@@ -141,7 +141,7 @@ func followSize(ctx context.Context, e *engine.Env, st *State, host *snapshot.Ho
 		}
 		switch {
 		case !found:
-			detail += "The watch run could not check the live memory ceiling."
+			detail += "keelbox could not check the live memory ceiling."
 		case l.MemoryBytes >= next.RAM && c.MemoryMax == l.MemoryBytes:
 			detail += FixedCeilingWarning(e.Cfg.Box, c.MemoryMax, next.RAM)
 		case c.MemoryMax < 0:

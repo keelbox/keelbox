@@ -18,19 +18,21 @@ var stable []byte
 
 // Manifest pins tool versions for one release channel.
 type Manifest struct {
-	Manifest  int       `yaml:"manifest"`
-	Channel   string    `yaml:"channel"`
-	Release   string    `yaml:"release"`
-	OS        OS        `yaml:"os"`
-	Docker    Docker    `yaml:"docker"`
-	Tailscale Key       `yaml:"tailscale"`
-	GitHubCLI GitHubKey `yaml:"github_cli"`
-	Mise      Mise      `yaml:"mise"`
-	Node      string    `yaml:"node"`
-	Pnpm      string    `yaml:"pnpm"`
-	Tmux      Tmux      `yaml:"tmux"`
-	Caddy     Caddy     `yaml:"caddy"`
-	Restic    Restic    `yaml:"restic"`
+	Manifest    int         `yaml:"manifest"`
+	Channel     string      `yaml:"channel"`
+	Release     string      `yaml:"release"`
+	OS          OS          `yaml:"os"`
+	Docker      Docker      `yaml:"docker"`
+	Tailscale   Key         `yaml:"tailscale"`
+	GitHubCLI   GitHubKey   `yaml:"github_cli"`
+	Mise        Mise        `yaml:"mise"`
+	Node        string      `yaml:"node"`
+	Pnpm        string      `yaml:"pnpm"`
+	Tmux        Tmux        `yaml:"tmux"`
+	Caddy       Caddy       `yaml:"caddy"`
+	Restic      Restic      `yaml:"restic"`
+	Antigravity Antigravity `yaml:"antigravity"`
+	OpenCode    OpenCode    `yaml:"opencode"`
 	// Lima and UbuntuImage are fetched on the VM host,
 	// never on a box.
 	Lima        Lima        `yaml:"lima"`
@@ -62,6 +64,42 @@ type Caddy struct {
 type Restic struct {
 	Version string            `yaml:"version"`
 	SHA256  map[string]string `yaml:"sha256"`
+}
+
+// Antigravity pins the release build in Google's platform manifests.
+type Antigravity struct {
+	Version string            `yaml:"version"`
+	SHA512  map[string]string `yaml:"sha512"`
+}
+
+func (m *Manifest) AntigravityURL(arch string) string {
+	base := "https://storage.googleapis.com/antigravity-public/antigravity-cli/" + m.Antigravity.Version
+	if arch == "amd64" {
+		return base + "/linux-x64/cli_linux_x64.tar.gz"
+	}
+	return base + "/linux-arm/cli_linux_arm64.tar.gz"
+}
+
+// OpenCode pins the initial CLI download. Later updates belong to the user.
+type OpenCode struct {
+	Version string            `yaml:"version"`
+	SHA256  map[string]string `yaml:"sha256"`
+}
+
+func (m *Manifest) OpenCodeURL(arch string) string {
+	// Use the baseline build on amd64 so a box need not expose AVX2.
+	if arch == "amd64" {
+		arch = "x64-baseline"
+	}
+	return fmt.Sprintf("https://github.com/anomalyco/opencode/releases/download/v%s/opencode-linux-%s.tar.gz", m.OpenCode.Version, arch)
+}
+
+// SupportsOpenCode reports whether the installed CLI has the permission
+// hook API this release uses. Keep newer compatible vendor updates.
+func (m *Manifest) SupportsOpenCode(v string) bool {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "opencode ")
+	v = strings.TrimPrefix(v, "v")
+	return semverRe.MatchString(v) && strings.HasPrefix(v, "2.") && CompareReleases(v, m.OpenCode.Version) >= 0
 }
 
 // OS lists supported platforms.
@@ -143,9 +181,13 @@ func (m *Manifest) Validate() error {
 		check(shaRe.MatchString(m.Mise.SHA256[arch]), "mise.sha256."+arch+": 64 hex characters")
 	}
 	check(semverRe.MatchString(m.Caddy.Version), "caddy.version: exact x.y.z")
+	check(regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$`).MatchString(m.Antigravity.Version), "antigravity.version: exact x.y.z-build")
+	check(semverRe.MatchString(m.OpenCode.Version) && strings.HasPrefix(m.OpenCode.Version, "2."), "opencode.version: exact 2.y.z")
 	check(semverRe.MatchString(m.Restic.Version), "restic.version: exact x.y.z")
 	for _, arch := range m.OS.Arch {
 		check(sha512Re.MatchString(m.Caddy.SHA512[arch]), "caddy.sha512."+arch+": 128 hex characters")
+		check(sha512Re.MatchString(m.Antigravity.SHA512[arch]), "antigravity.sha512."+arch+": 128 hex characters")
+		check(shaRe.MatchString(m.OpenCode.SHA256[arch]), "opencode.sha256."+arch+": 64 hex characters")
 		check(shaRe.MatchString(m.Restic.SHA256[arch]), "restic.sha256."+arch+": 64 hex characters")
 	}
 	check(semverRe.MatchString(m.Lima.Version), "lima.version: exact x.y.z")

@@ -83,7 +83,7 @@ func TestAddChangesTheConfigAndApplies(t *testing.T) {
 	// With nothing named: what it has, and the command for the rest.
 	out.Reset()
 	if code := cmdAdd(context.Background(), cfg, options{}, path, apply, &out, &errOut); code != 0 ||
-		!strings.Contains(out.String(), "lab has: claude-code, codex, docker, node\n") || !strings.Contains(out.String(), "keelbox add "+path+" gh  gh, for the agent's git push") {
+		!strings.Contains(out.String(), "lab has: claude-code, codex, docker, node\n") || !strings.Contains(out.String(), "keelbox add "+path+" gh           gh, for the agent's git push") {
 		t.Errorf("exit %d\n%s", code, out.String())
 	}
 }
@@ -155,7 +155,9 @@ func TestAddArg(t *testing.T) {
 		{[]string{"acme", "claude"}, "acme", "claude-code", ""},
 		{[]string{"acme", "GitHub"}, "acme", "gh", ""},
 		{[]string{"codex"}, "", "codex", ""},
-		{[]string{"acme", "opencode"}, "", "", "opencode is not something keelbox adds. It adds: claude-code, codex, gh, docker, node"},
+		{[]string{"acme", "opencode"}, "acme", "opencode", ""},
+		{[]string{"acme", "agy"}, "acme", "antigravity", ""},
+		{[]string{"acme", "unknown"}, "", "", "unknown is not something keelbox adds. It adds: claude-code, codex, antigravity, opencode, gh, docker, node"},
 	} {
 		pos, what, err := addArg(c.in)
 		switch {
@@ -182,9 +184,12 @@ func TestAddWithAPI(t *testing.T) {
 	apply := func(*config.Config) int { applied++; return 0 }
 	var out, errOut bytes.Buffer
 	cfg, _ := config.Load(path)
-	code := cmdAdd(context.Background(), cfg, options{add: "docker", api: true}, path, apply, &out, &errOut)
-	if got, _ := os.ReadFile(path); code != 2 || applied != 0 || string(got) != off || !strings.Contains(errOut.String(), "--api is for the sign-in of an agent CLI") {
-		t.Errorf("docker --api: exit %d, applied %d\n%s", code, applied, errOut.String())
+	for _, id := range []string{"docker", "antigravity", "opencode"} {
+		errOut.Reset()
+		code := cmdAdd(context.Background(), cfg, options{add: id, api: true}, path, apply, &out, &errOut)
+		if got, _ := os.ReadFile(path); code != 2 || applied != 0 || string(got) != off || !strings.Contains(errOut.String(), "--api is for the sign-in of an agent CLI") {
+			t.Errorf("%s --api: exit %d, applied %d\n%s", id, code, applied, errOut.String())
+		}
 	}
 	// No terminal in the test: the sign-in is named, with the flag.
 	out.Reset()

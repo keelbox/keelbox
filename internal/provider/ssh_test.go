@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -280,7 +281,7 @@ func TestRunKeysOwnStage(t *testing.T) {
 	}
 	b, _ := os.ReadFile(path)
 	script := string(b)
-	if !strings.Contains(script, cleanKeyStages) || strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanKeyStages) {
+	if !strings.Contains(script, cleanStages("keys")) || strings.Contains(RemoteScript("/tmp/tmp.abc", "apply", nil, ""), cleanStages("keys")) {
 		t.Fatal("only RunKeys should clean up stale key stages")
 	}
 	if !strings.Contains(script, "/var/lib/keelbox/stage/keys.") || !strings.Contains(script, "KEELBOX_SSH_CONNECTION") || strings.Contains(script, RemoteBinary) || strings.Contains(script, "apply") {
@@ -411,7 +412,7 @@ func TestCleanKeyStages(t *testing.T) {
 			}
 		}
 	}
-	script := strings.Replace(strings.TrimPrefix(cleanKeyStages, "sudo -n "), "/var/lib/keelbox/stage", shellQuote(dir), 1)
+	script := strings.Replace(strings.TrimPrefix(cleanStages("keys"), "sudo -n "), "/var/lib/keelbox/stage", shellQuote(dir), 1)
 	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -438,5 +439,140 @@ func TestOnBoxDoesNotStageAFile(t *testing.T) {
 	if err != nil || len(files) != 0 || shipped.Notify.Channels[0].TopicFile != config.OnBox ||
 		shipped.Backup.CredentialsFile != config.OnBox || shipped.Backup.PasswordFile != config.OnBox || *f.Path != config.OnBox {
 		t.Fatalf("staging: %v %v", files, err)
+	}
+}
+
+func TestBringLimitsBoxOutput(t *testing.T) {
+	s := stagedSSH(t, "exit 0")
+	path := filepath.Join(filepath.Dir(s.Binary), "ssh")
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+  "uname -m") echo x86_64 ;;
+  "mktemp -d") echo /tmp/tmp.abc ;;
+  *__bring*) echo "Connection reset" >&2; head -c 200000 /dev/zero >&2; exit 255 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := s.RunBring(t.Context(), "lab", "agent", "projects", strings.NewReader(""))
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || len(exit.Stderr) > 4096 || !strings.HasPrefix(string(exit.Stderr), "Connection reset") {
+		t.Error(err)
+	}
+}
+
+// A RequestTTY line in the user's ssh_config would echo and alter the stream.
+func TestBringAsksForNoTerminal(t *testing.T) {
+	s := stagedSSH(t, "exit 0")
+	dir := filepath.Dir(s.Binary)
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(`#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+  "uname -m") echo x86_64 ;;
+  "mktemp -d") echo /tmp/tmp.abc ;;
+  *__bring*) printf '%s\n' "$@" >"$(dirname "$0")/bring-args"; echo received ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RunBring(t.Context(), "lab", "agent", "projects", strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "bring-args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, _, _ := strings.Cut(string(b), "\n"+s.dest()+"\n")
+	if args := strings.Split(options, "\n"); !slices.Contains(args, "-T") || slices.Contains(args, "-t") {
+		t.Errorf("%q", args)
+	}
+}
+
+func TestBringStageFailure(t *testing.T) {
+	old := uploadRetryWait
+	uploadRetryWait = 0
+	defer func() { uploadRetryWait = old }()
+	for _, step := range []string{"upload", "disconnected", "directory", "mktemp", "install"} {
+		t.Run(step, func(t *testing.T) {
+			s := stagedSSH(t, `touch "$UPLOAD/keelbox"
+if [ "$STEP" = upload ]; then echo 'write remote: Failure' >&2; exit 1; fi`)
+			upload, err := os.MkdirTemp("/tmp", "tmp.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(upload)
+			t.Setenv("STEP", step)
+			t.Setenv("UPLOAD", upload)
+			// Exercise the actual EXIT trap. Replace all privileged operations
+			// with a stand-in restricted to files in the fixture.
+			mock := `#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+ "uname -m") echo x86_64; exit ;;
+ "mktemp -d") echo "$UPLOAD"; exit ;;
+ df*) echo 'Filesystem Available'; if [ "$STEP" = upload ]; then echo "tmpfs 0"; else echo "/dev/vda1 0"; fi; exit ;;
+ *__bring*) if [ "$STEP" = disconnected ]; then exit 255; fi ;;
+ *"$UPLOAD"*) ;;
+ *) exit ;;
+esac
+as_root() {
+ case "$1" in
+  find) return 0 ;;
+  rm) rm -f "$STUB_DIR/receiver"; return ;;
+  mktemp) if [ "$STEP" != mktemp ]; then touch "$STUB_DIR/receiver"; echo "$STUB_DIR/receiver"; return; fi ;;
+  install) if [ "$2" = "-d" ] && [ "$STEP" != directory ]; then return 0; fi ;;
+ esac
+ echo "PRIVATE: No space left on device" >&2
+ return 1
+}
+script=$(printf '%s' "$last" | sed 's/sudo -n /as_root /g')
+eval "$script"
+`
+			if err := os.WriteFile(filepath.Join(filepath.Dir(s.Binary), "ssh"), []byte(mock), 0700); err != nil {
+				t.Fatal(err)
+			}
+			err = s.RunBring(t.Context(), "lab", "agent", "projects", strings.NewReader("project"))
+			path, disk := "/var/lib/keelbox/stage", "/dev/vda1"
+			if step == "upload" {
+				path, disk = "/tmp", "tmpfs"
+			}
+			if step == "disconnected" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 255 {
+					t.Errorf("lost SSH failure: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "space") || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), disk) || strings.Contains(err.Error(), "PRIVATE") {
+				t.Errorf("expected a space error at %s: %v", path, err)
+			}
+			for _, f := range []string{upload, filepath.Join(filepath.Dir(s.Binary), "receiver")} {
+				if _, err := os.Stat(f); !os.IsNotExist(err) {
+					t.Errorf("left %s behind: %v", f, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUninstallProvesFreshLogin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	stub := `#!/bin/sh
+case "$*" in
+  *ControlMaster=auto*|*ControlPersist=*) exit 1 ;;
+  *StrictHostKeyChecking=yes*ControlMaster=no*ControlPath=none*ForwardAgent=no*admin@example.test*"sudo -n id -u") echo 0 ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := &SSH{Host: "example.test", Port: 22, User: "admin", KnownHosts: filepath.Join(dir, "known_hosts"), controlDir: dir}
+	if !s.ProveLogin(t.Context()) || s.controlDir != dir {
+		t.Fatal("login probe must leave the existing connection alone")
+	}
+	s.User = "other"
+	if s.ProveLogin(t.Context()) {
+		t.Fatal("accepted a failed login")
 	}
 }

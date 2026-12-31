@@ -575,6 +575,29 @@ func TestSignInStatesRefusedHostKey(t *testing.T) {
 	}
 }
 
+func TestCopiesExplainUnreachableBoxOnce(t *testing.T) {
+	cfg := setUpBox(t)
+	stub := stubSSH(t)
+	stub.fails("admin", 255, timedOut)
+	stub.fails("agent", 255, timedOut)
+	var msg bytes.Buffer
+	check := func(cmd, user string, code int) {
+		t.Helper()
+		want := "keelbox: " + strings.Replace(offLine, "admin@", user+"@", 1) + "\n"
+		if code != 1 || msg.String() != want {
+			t.Errorf("%s exit %d: %s", cmd, code, msg.String())
+		}
+		msg.Reset()
+	}
+	ctx := t.Context()
+	check("bring", "admin", cmdBring(ctx, cfg, options{yes: true, project: t.TempDir()}, noPrompt(), io.Discard, &msg))
+	check("settings", "agent", cmdSettings(ctx, cfg, options{}, noPrompt(), io.Discard, &msg))
+	check("skills", "agent", copySkills(ctx, cfg, options{}, noPrompt(), localSkills(laptopSkills(t)), io.Discard, &msg))
+	if got := stub.calls(); got != "admin agent agent" {
+		t.Errorf("repeated attempts after connection failed: %s", got)
+	}
+}
+
 func TestConfiguredLoginAdminRefused(t *testing.T) {
 	cfg := setUpBox(t)
 	cfg.Target.SSH.User = "ubuntu"

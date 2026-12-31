@@ -271,7 +271,11 @@ func TestAccountFileLock(t *testing.T) {
 func TestCommandLocale(t *testing.T) {
 	t.Setenv("LANGUAGE", "fr")
 	t.Setenv("LC_ALL", "fr_FR.UTF-8")
-	for _, env := range [][]string{rootEnv(nil), accountArgv(User{Name: "agent"}, C("id"), "/usr/bin/id", false)} {
+	for _, env := range [][]string{
+		rootEnv(nil),
+		accountArgv(User{Name: "agent"}, C("id"), "/usr/bin/id", false),
+		ParsedCommand(t.Context(), "id").Environ(),
+	} {
 		if contains(env, "LANGUAGE=fr") || contains(env, "LC_ALL=fr_FR.UTF-8") || !contains(env, "LC_ALL=C.UTF-8") || !contains(env, "LANGUAGE=") {
 			t.Error("The caller's locale can change command output.")
 		}

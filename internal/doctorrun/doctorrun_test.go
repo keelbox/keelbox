@@ -120,10 +120,10 @@ func TestWarnings(t *testing.T) {
 	if l.Warnings != 1 || len(l.Findings) != 1 || l.Seconds != 3 || x.Files[LastPath].Mode != 0o644 {
 		t.Errorf("last %+v", l)
 	}
-	if s := Summary(x, "hourly", t0.Add(90*time.Minute)); !strings.Contains(s, "0 failures, 1 warnings") {
+	if s := Summary(x, "hourly", "acme", time.Time{}, t0.Add(90*time.Minute)); !strings.HasSuffix(s, "0 failures, 1 warning") {
 		t.Errorf("summary %q", s)
 	}
-	if s := Summary(system.NewFake(), "", t0); !strings.Contains(s, "doctor.schedule: off") {
+	if s := Summary(system.NewFake(), "", "acme", time.Time{}, t0); !strings.Contains(s, "doctor.schedule: off") {
 		t.Errorf("summary off %q", s)
 	}
 }

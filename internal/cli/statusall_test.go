@@ -58,7 +58,7 @@ func TestStatusAllTable(t *testing.T) {
 		"\nlab: unreachable: ssh timed out (is it off or asleep?); keelbox ssh lab\n",
 		"\nold: no status snapshot yet; to write one: keelbox apply old\n",
 		"stale (", "5 boxes: 2 ok, 1 stale, 1 unreachable, 1 no status.",
-		"idle: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the watch run with keelbox doctor idle\n",
+		"idle: the snapshot is over 10 minutes old. After a restart, allow two minutes for a new one. Check the box with keelbox doctor idle\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("table lacks %q:\n%s", want, got)
@@ -77,6 +77,23 @@ func TestStatusAllTable(t *testing.T) {
 	var rows []statusAllRow
 	if err := json.Unmarshal(out.Bytes(), &rows); err != nil || len(rows) != 5 || rows[2].Box != "lab" || rows[2].Reach != reachUnreachable || rows[0].Status.Release != "2026.12.0" {
 		t.Errorf("--json: %v\n%s", err, out.String())
+	}
+}
+
+func TestStatusAllDoctorBeforeApply(t *testing.T) {
+	isolate(t)
+	now := time.Now().UTC()
+	fakeStatusAll(t, map[string]statusAllRow{"lab": {Reach: reachOK, Status: &snapshot.Status{
+		Written: now, LastApply: &snapshot.Apply{Time: now},
+		Doctor: &snapshot.Doctor{Time: now.Add(-time.Hour), Failures: 1, Failing: []string{"watch/boot-marker"}},
+	}}})
+	code, out, _ := run("status", "--all")
+	if code != 1 || !strings.Contains(out, "before apply") || !strings.Contains(out, "keelbox doctor lab") || strings.Contains(out, "1 failure") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	code, out, _ = run("status", "--all", "--json")
+	if code != 1 || !strings.Contains(out, "watch/boot-marker") || !strings.Contains(out, `"failures": 1`) {
+		t.Errorf("exit %d: %s", code, out)
 	}
 }
 

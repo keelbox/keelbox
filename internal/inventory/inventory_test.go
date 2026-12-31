@@ -28,7 +28,7 @@ func TestParseUFW(t *testing.T) {
 func TestParseUFWAdded(t *testing.T) {
 	got := fmt.Sprint(ParseUFWAdded("Added user rules (see 'ufw status' for running firewall):\nufw allow 22/tcp\nufw allow 8081\nufw allow OpenSSH\n" +
 		"ufw allow from 10.0.0.0/8 to any port 445 proto tcp comment 'keelbox allow samba'\nufw allow in on tailscale0 comment 'keelbox tailnet'\nufw deny 9000/tcp\n"))
-	if want := "[22/tcp 8081/tcp 8081/udp 445/tcp]"; got != want {
+	if want := "[22/tcp 8081/tcp 8081/udp]"; got != want {
 		t.Errorf("admits %s, want %s", got, want)
 	}
 }
@@ -83,8 +83,8 @@ func TestAuthorizedKeys(t *testing.T) {
 }
 
 func TestParseRunning(t *testing.T) {
-	got := fmt.Sprint(ParseRunning("sam tmux: server\nsam claude\nsam claude\nagent codex\nroot sshd\nsam bash\n"))
-	if want := "[{agent codex 1} {sam claude 2} {sam tmux 1}]"; got != want {
+	got := fmt.Sprint(ParseRunning("sam tmux: server\nsam claude\nsam claude\nagent codex\nagent agy\nsam opencode\nroot sshd\nsam bash\n"))
+	if want := "[{agent agy 1} {agent codex 1} {sam claude 2} {sam opencode 1} {sam tmux 1}]"; got != want {
 		t.Errorf("running %s, want %s", got, want)
 	}
 }
@@ -147,7 +147,7 @@ func TestUFWAdmitsRanges(t *testing.T) {
 		port  int
 		proto string
 		want  bool
-	}{{8000, "tcp", true}, {8010, "tcp", true}, {8011, "tcp", false}, {8005, "udp", false}, {27020, "udp", true}, {53, "udp", true}, {53, "tcp", true}} {
+	}{{8000, "tcp", true}, {8010, "tcp", true}, {8011, "tcp", false}, {8005, "udp", false}, {27020, "udp", false}, {53, "udp", true}, {53, "tcp", true}} {
 		if u.Admit(c.port, c.proto) != c.want {
 			t.Errorf("%d/%s: %v, want %v (admits %v)", c.port, c.proto, !c.want, c.want, u.Admits)
 		}
@@ -204,5 +204,40 @@ func TestCollectRecognisesServices(t *testing.T) {
 	}
 	if u, c := CgroupUnit("0::/user.slice/user-1001.slice/user@1001.service/app.slice/docker-0123456789ab.scope\n"); u != "" || c != "" {
 		t.Errorf("CgroupUnit: %q %q", u, c)
+	}
+}
+
+func TestUFWPartialAdmission(t *testing.T) {
+	for _, tc := range []struct{ rules, want string }{
+		{"allow from 192.168.1.5 to any port 5432", "[]"},
+		{"allow to 192.168.1.1 port 5432", "[]"},
+		{"allow from any port 5555 to any port 5432", "[]"},
+		{"allow in on eth0 to any port 5432", "[]"},
+		{"deny from 192.168.1.0/24 to any port 5432 proto tcp\nufw allow 5431:5433", "[5431/tcp 5433/tcp 5431:5433/udp]"},
+		{"deny from 192.168.1.5 to any port 5432 proto tcp\nufw allow 5431:5433", "[5431:5433/tcp 5431:5433/udp]"},
+		{"reject 5432/udp\nufw allow 5432", "[5432/tcp]"},
+		{"allow 5432/tcp\nufw deny 5432", "[5432/tcp]"},
+		{"deny from 192.168.1.5\nufw allow 5432", "[5432/tcp 5432/udp]"},
+		{"deny from 203.0.113.9/32\nufw allow 80/tcp", "[80/tcp]"},
+		{"reject from 2001:db8::1\nufw allow 80/tcp", "[80/tcp]"},
+		{"reject from 2001:db8::1/128\nufw allow 80/tcp", "[80/tcp]"},
+		{"reject from 2001:db8::/64\nufw allow 80/tcp", "[]"},
+		{"allow from 192.168.1.5\nufw allow 5432/tcp", "[5432/tcp]"},
+	} {
+		if got := fmt.Sprint(ParseUFWAdded("ufw " + tc.rules)); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.rules, got, tc.want)
+		}
+	}
+}
+
+func TestDHCPListeners(t *testing.T) {
+	got := ParseListeners([]string{
+		`udp UNCONN 0 0 0.0.0.0%lxdbr0:67 0.0.0.0:* users:(("dnsmasq",pid=5,fd=4))`,
+		`udp UNCONN 0 0 [fe80::1%incusbr0]:547 [::]:* users:(("kea-dhcp6",pid=6,fd=5))`,
+		`udp UNCONN 0 0 0.0.0.0%eth0:68 0.0.0.0:* users:(("dhclient",pid=7,fd=6))`,
+		`udp UNCONN 0 0 [::]:546 [::]:* users:(("systemd-network",pid=8,fd=7))`,
+	}, nil)
+	if len(got) != 2 || got[0].Key() != "67/udp" || got[1].Key() != "547/udp" {
+		t.Fatalf("server sockets: %+v", got)
 	}
 }

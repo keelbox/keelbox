@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+
+	"github.com/keelbox/keelbox/internal/agentcli"
 )
 
 //go:embed example.yaml.tmpl
@@ -72,11 +74,12 @@ type Starter struct {
 	KeyFiles []string
 	Keys     []string
 
-	// Agents to install; nil means the default (all known agents).
+	// A nil list selects the default agents. An empty list installs none.
 	Agents        []string
 	RemoteControl bool
 	NoTailscale   bool
 	PublicSSH     string
+	Outbound      string
 
 	// Host settings keelbox up keeps from the machine it sets up: its own
 	// timezone and locale (default UTC and C.UTF-8), and its hostname when
@@ -84,6 +87,9 @@ type Starter struct {
 	Timezone string
 	Locale   string
 	Hostname string
+	// Basics selects the smaller set of switches for a new box. The
+	// rendered config has no preset to override later edits.
+	Basics bool
 	// NoGH leaves the GitHub CLI out (runtime.gh: false).
 	NoGH bool
 	// Allow keeps ports open to the LAN (host.firewall.allow).
@@ -162,7 +168,7 @@ func (s Starter) Render() (string, error) {
 		s.AgentName = "agent"
 	}
 	if s.Agents == nil {
-		s.Agents = KnownAgents
+		s.Agents = agentcli.Defaults()
 	}
 	if len(s.KeyFiles) == 0 && len(s.Keys) == 0 {
 		s.KeyFiles = []string{"~/.ssh/id_ed25519.pub"}
@@ -178,6 +184,13 @@ func (s Starter) Render() (string, error) {
 	}
 	if s.Locale == "" {
 		s.Locale = "C.UTF-8"
+	}
+	if s.Basics {
+		s.NoGH = true
+		s.RemoteControl = false
+		if s.AutoReboot == "" {
+			s.AutoReboot = AutoRebootNever
+		}
 	}
 	if s.AutoReboot == "" {
 		s.AutoReboot = AutoRebootNightly

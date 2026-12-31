@@ -23,13 +23,26 @@ type Host struct{}
 func (Host) Name() string                { return "host" }
 func (Host) Enabled(*config.Config) bool { return true }
 
-// BasePackages are installed on every box. Hardware diagnostics from the
-// original single-machine setup are left out: boxes are mostly VMs.
-var BasePackages = []string{
-	"ca-certificates", "curl", "gnupg", "jq", "git", "openssh-server",
-	"build-essential", "pkg-config", "unzip", "zip", "xz-utils", "zstd",
-	"tmux", "ncurses-term", "kitty-terminfo", "htop", "ripgrep", "fd-find", "ncdu",
-	"bubblewrap", "socat", "file", "python3-pil", "unattended-upgrades", "nftables", "locales", "acl",
+// BasePackages returns the packages this config provides before any
+// host.packages additions. Package requests use the same list on rebuild.
+func BasePackages(c *config.Config) []string {
+	pkgs := []string{
+		"ca-certificates", "curl", "git", "openssh-server",
+		"tmux", "ncurses-term", "kitty-terminfo", "bubblewrap", "socat",
+		"unattended-upgrades", "nftables", "locales", "acl",
+	}
+	if c.FirewallEnabled() {
+		pkgs = append(pkgs, "ufw")
+	}
+	// Each vendor repository needs gpg to check its signing key.
+	if c.DevTools() || len(vendorSites(c)) > 0 {
+		pkgs = append(pkgs, "gnupg")
+	}
+	if c.DevTools() {
+		pkgs = append(pkgs, "build-essential", "pkg-config", "jq", "unzip", "zip", "xz-utils", "zstd",
+			"htop", "ripgrep", "fd-find", "ncdu", "file", "python3-pil")
+	}
+	return pkgs
 }
 
 const (
@@ -81,12 +94,10 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 		accountCheckStep(),
 		accessCheckStep(),
 		staleDownloadsStep(),
+		needrestartStep(),
 		newSSHDStep(c.Users.Agent.Name),
 		engine.PackagesStep("packages", func(e *engine.Env) []string {
-			pkgs := slices.Clone(BasePackages)
-			if e.Cfg.FirewallEnabled() {
-				pkgs = append(pkgs, "ufw")
-			}
+			pkgs := BasePackages(e.Cfg)
 			for _, pkg := range e.Cfg.Host.Packages {
 				if pkg != "ufw" {
 					pkgs = append(pkgs, pkg)
@@ -94,6 +105,7 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 			}
 			return pkgs
 		}),
+		localSSHSocketStep(),
 		bwrapProfileStep(),
 		terminfoStep(),
 		hostnameStep(c.Host.Hostname),
@@ -106,12 +118,14 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 	if n, _ := c.SwapBytes(); n > 0 {
 		steps = append(steps, swapStep(n))
 	}
-	steps = append(steps,
-		engine.FileStep("sysctl", engine.File{Path: sysctlFile, Content: []byte(sysctlConfig), Mode: 0o644,
+	if c.DevTools() {
+		steps = append(steps, engine.FileStep("sysctl", engine.File{Path: sysctlFile, Content: []byte(sysctlConfig), Mode: 0o644,
 			OnChange: func(ctx context.Context, e *engine.Env) error {
 				_, err := e.X.Run(ctx, system.C("sysctl", "--system"))
 				return err
-			}}),
+			}}))
+	}
+	steps = append(steps,
 		engine.FileStep("unattended-upgrades-periodic", engine.File{Path: uuPeriodic, Content: []byte(periodicConfig(c.UnattendedUpgrades())), Mode: 0o644}),
 		engine.FileStep("unattended-upgrades-local", engine.File{Path: uuLocalFile, Content: []byte(unattendedConfig(c)), Mode: 0o644}),
 	)
@@ -141,10 +155,12 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 	steps = append(steps,
 		authorizedKeysDir("agent-ssh-dir", e.AgentUser()),
 		authorizedKeysStep("agent-ssh-keys", e.AgentUser(), agent.SSHAuthorizedKeys),
-		lingerStep(agent.Name),
 	)
 	steps = append(steps, agentSchedulerSteps(agent.Name)...)
 	steps = append(steps, agentLimitsSteps(e)...)
+	// Enabling linger can start the manager before it reports active.
+	// Give it the limit drop-ins at startup, even if the live check skips it.
+	steps = append(steps, lingerStep(agent.Name))
 	steps = append(steps, sshdStep(agent.Name), cloudInitKeepStep())
 	steps = append(steps, rootNotExpiredStep(), bootstrapSudoersStep())
 	if c.LockCloudUser() {
@@ -429,6 +445,11 @@ func userStep(role string, a config.Account) engine.Step {
 					return err
 				}
 				u, err = e.X.LookupUser(name)
+				if err == nil {
+					if err := noteCreated(e, u); err != nil {
+						return err
+					}
+				}
 			} else if it := accountReview(ctx, e, role, a); it != nil && it.Gate {
 				return errors.New(it.Detail + ". " + it.Hint)
 			}
@@ -458,7 +479,11 @@ func groupMemberStep(step, user, group string, want bool) engine.Step {
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			groups, err := UserGroups(ctx, e.X, user)
 			if err != nil {
-				return engine.Pending("user %s missing", user), nil
+				if _, lookupErr := e.X.LookupUser(user); !errors.Is(lookupErr, system.ErrNoUser) {
+					return engine.Status{}, err
+				}
+				// The account step creates a user without extra groups.
+				groups = nil
 			}
 			if contains(groups, group) == want {
 				return engine.Converged(), nil
@@ -520,8 +545,7 @@ func AuthorizedKeys(u system.User, keys []string) engine.Block {
 }
 
 func validateSSHD(ctx context.Context, e *engine.Env) error {
-	_ = e.X.MkdirAll("/run/sshd", 0o755, "root", "root")
-	if _, err := e.X.Run(ctx, system.C("sshd", "-t")); err != nil {
+	if err := checkSSHD(ctx, e); err != nil {
 		return err
 	}
 	eff, _, err := system.SSHSettings(ctx, e.X, e.SSHConnection)
@@ -723,6 +747,7 @@ func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	out = append(out, verifyContainer(ctx, e)...)
 	out = append(out, verifyLinkLocalAccounts(e)...)
 	out = append(out, verifyResolver(e)...)
+	out = append(out, verifyOutbound(ctx, e)...)
 	out = append(out, verifyAgentSchedulers(ctx, e)...)
 	listening := system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.socket")) ||
 		system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.service"))
@@ -740,7 +765,15 @@ func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	if e.Cfg.FirewallEnabled() {
 		s, _ := readUFW(ctx, e)
-		out = append(out, s.finding(e, "host", "firewall-active"))
+		f := s.finding(e, "host", "firewall-active")
+		if f.Level == engine.LevelOK {
+			if ufwAtBoot(ctx, e) {
+				f.Detail += ", ufw.service enabled at boot"
+			} else {
+				f = fail("host", "firewall-active", "ufw.service is not enabled at boot. Run keelbox apply "+e.Cfg.Box)
+			}
+		}
+		out = append(out, f)
 	}
 	out = append(out, verifyPublicSSH(ctx, e)...)
 	if e.Cfg.UnattendedUpgrades() {
@@ -754,7 +787,7 @@ func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		out = append(out, warn("host", "reboot-required", "an installed update needs a reboot: "+watch.RebootFix(e.Cfg)))
 	}
 	if _, sec, known := watch.PendingUpdates(ctx, e.X); known && sec > 0 {
-		out = append(out, warn("host", "security-updates", fmt.Sprintf("%d security update(s) waiting for the daily run. To install now, run %s", sec, adminCommand(e, "sudo unattended-upgrade"))))
+		out = append(out, warn("host", "security-updates", fmt.Sprintf("%s waiting for the daily run. To install now, run %s", plural(sec, "security update", "security updates"), adminCommand(e, "sudo unattended-upgrade"))))
 	}
 	out = append(out, verifySize(ctx, e)...)
 	out = append(out, verifyAgentLimits(ctx, e)...)

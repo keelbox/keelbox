@@ -33,6 +33,7 @@ const StaleAfter = 10 * time.Minute
 // Status is the snapshot. Sections a box does not have, or that nothing has
 // filled yet, are left out.
 type Status struct {
+	Network *Network  `json:"network,omitempty"`
 	Schema  int       `json:"status"`
 	Written time.Time `json:"written"`
 	Box     string    `json:"box"`
@@ -46,6 +47,9 @@ type Status struct {
 	// ReportsOff is set with reports.enabled: false, so the agent's
 	// keelbox report says so instead of filing what the box drops.
 	ReportsOff bool `json:"reports_off,omitempty"`
+	// These settings explain why the preview service has no status.
+	TailscaleOff bool `json:"tailscale_off,omitempty"`
+	PreviewsOff  bool `json:"previews_off,omitempty"`
 
 	LastApply *Apply    `json:"last_apply,omitempty"`
 	Doctor    *Doctor   `json:"doctor,omitempty"`
@@ -62,6 +66,27 @@ type Status struct {
 	// RequestsWaiting is how many package requests of the agent's wait
 	// for the owner's keelbox approve.
 	RequestsWaiting int `json:"requests_waiting,omitempty"`
+}
+
+// Network is the read-only view for the agent. Exception reasons stay in root's config.
+type Network struct {
+	Configured   string    `json:"configured,omitempty"`
+	Targets      []string  `json:"targets,omitempty"`
+	Drift        bool      `json:"drift,omitempty"`
+	Warnings     []string  `json:"warnings,omitempty"`
+	RefreshError string    `json:"refresh_error,omitempty"`
+	Outbound     string    `json:"outbound"`
+	Refused      []Refusal `json:"refused"`
+	Unavailable  bool      `json:"unavailable,omitempty"`
+}
+
+// Refusal groups sampled packets by endpoint and socket owner.
+type Refusal struct {
+	Destination string    `json:"destination"`
+	Port        int       `json:"port"`
+	Account     string    `json:"account"`
+	Count       int       `json:"count"`
+	Last        time.Time `json:"last"`
 }
 
 // Host is the machine's size: CPUs and memory in bytes.

@@ -137,7 +137,17 @@ func findAgentFiles(ctx context.Context, e *engine.Env, strict bool, paths []str
 }
 
 func agentActivity(ctx context.Context, e *engine.Env, cpu float64, strict bool) (string, error) {
-	out, err := findAgentFiles(ctx, e, strict, []string{".claude/projects", ".codex/sessions"},
+	paths := []string{".claude/projects", ".codex/sessions"}
+	if e.Cfg.HasAgent(config.AgentAntigravity) {
+		paths = append(paths, ".gemini/antigravity-cli/brain")
+	}
+	if e.Cfg.HasAgent(config.AgentOpenCode) {
+		// SQLite writes to the journal between checkpoints. Check only
+		// modification times, never the database contents.
+		const db = ".local/share/opencode/opencode.db"
+		paths = append(paths, db, db+"-wal")
+	}
+	out, err := findAgentFiles(ctx, e, strict, paths,
 		"-type", "f", "-mmin", "-"+strconv.Itoa(int(recently.Minutes())), "-print", "-quit")
 	if out != "" {
 		return "an agent conversation was written in the last " + minutes(recently), err
@@ -253,6 +263,9 @@ func raiseRebooting(e *engine.Env, why string, now time.Time) {
 func AfterReboot(c *config.Config) string {
 	switch {
 	case c.TmuxRecovery():
+		if c.HasAgent(config.AgentAntigravity) || c.HasAgent(config.AgentOpenCode) {
+			return "The tmux sessions come back. Local agent conversations can open again"
+		}
 		return "The tmux sessions and Remote Control come back by themselves, and Claude Code and Codex open their conversations again"
 	case c.Tmux():
 		return "The agent's tmux sessions are not saved (sessions.recovery is off), so what ran in them does not come back"

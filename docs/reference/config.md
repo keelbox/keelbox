@@ -4,13 +4,13 @@
 keelbox init acme.yaml --box acme --provider ssh
 ```
 
-`keelbox up` writes your answers to `~/.config/keelbox/boxes/<box>.yaml`. After editing, run `keelbox apply acme`.
+`keelbox up` writes your answers to `~/.config/keelbox/boxes/<box>.yaml`. **Just the basics** writes individual settings. To add features, edit the file and run `keelbox apply acme`.
 
 ## Rules for the whole file
 
 - `version: 1` is required. Only a change that breaks old files bumps it.
 - Errors, unknown keys included, are reported together with their key paths (exit 2).
-- A toggle left out takes its default, not `false`.
+- Omitted keys take their defaults.
 - `~/` resolves where keelbox runs. Under `sudo`, that is the home of the user who ran sudo.
 - Key files are read where keelbox runs and inlined before the config goes to the box.
 - Name secrets only by file path. Files others can read are refused: `chmod 600 FILE`.
@@ -25,7 +25,7 @@ keelbox init acme.yaml --box acme --provider ssh
 | `box` | string | none | Required. Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters. Names the cloud server, the tmux status label and, unless `host.hostname` is set, the host. On AWS at least 2 characters; on Google Cloud it starts with a letter and has at most 49. |
 | `keep_on_box` | bool | `false` | Import sets it to `true`. Keeps omitted backup paths, exclusions, primer notes and the enabled Remote Control's directory from the applied config. |
 | `channel` | string | `stable` | Only `stable` exists. |
-| `agents` | list | `[claude-code, codex]` | Each of `claude-code`, `codex`, at most once. `[]` installs no agent CLI. Each is installed by its vendor's installer into the agent's home and updates itself. |
+| `agents` | list | `[claude-code, codex]` | Choose any of `claude-code`, `codex`, `antigravity` and `opencode` once each. `[]` installs none. See [agent permissions](../guides/work-on-the-box.md#agent-permissions) and [updates](../guides/upgrades.md#the-agent-clis). |
 
 ## target
 
@@ -84,10 +84,12 @@ With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` def
 | `host.swap` | size | `2G` | Use a size such as `512M` or `2G`. `0`, `off` or `none` leaves swap alone. `/swapfile` is created only on a machine without swap. A container uses its host's swap. |
 | `host.packages` | list | none | Extra apt packages. Omission never uninstalls them. Only `host.firewall.enabled` installs `ufw`. |
 | `host.unattended_upgrades` | bool | `true` | Unattended security updates, and [updates](release.md#updates-between-applies) from the Tailscale, Docker and GitHub CLI repositories keelbox added. `false` turns them off. |
-| `host.auto_reboot` | string | `nightly` | When the box reboots for an installed update: [values below](#auto_reboot). |
+| `host.auto_reboot` | string | `nightly` | The basics use [`never`](#auto_reboot). |
 | `host.firewall.enabled` | bool | `true` | Fresh UFW admits SSH, `tailscale0` and allowed ports. Existing rules and logging stay. Restricted outbound defaults or persistent firewall packages stop apply. `false` skips UFW. |
-| `host.firewall.public_ssh` | string | `auto` | [Public access](#public_ssh) to all SSH ports. Without Tailscale, `closed` fails and `auto` and `lan` stay open. `true` and `false` read as `open` and `closed`. |
+| `host.firewall.public_ssh` | string | `auto` | [Public access](#public_ssh) to all SSH ports. Disabling Tailscale opens SSH or fails with `closed`. `true` and `false` mean `open` and `closed`. |
 | `host.firewall.allow` | list | `[]` | Non-SSH ports for the LAN or a named network. [Fields below](#allow). `up` offers listening services. |
+| `host.firewall.outbound` | string | `open` | `up` highlights [`internet-only`](../guides/limit-what-a-box-can-reach.md). It limits direct private and on-link connections, broadcast and multicast even without UFW. Root services can still connect. Only `keelbox network acme --open` lifts a live or applied limit. |
+| `host.firewall.outbound_allow` | list | `[]` | Exceptions for every account in `internet-only` mode. Give an IP address or CIDR in `to`, an optional `port` (1 to 65535, TCP and UDP) and `why` (one printable line up to 256 bytes). Omitting the port admits every protocol. |
 | `host.firewall.link_local_accounts` | list | `[]` | Accounts besides root that keep link-local addresses, a cloud's metadata service among them, on every port: [below](#link_local_accounts). |
 | `host.power.sleep` | string | `allow` | `never` masks the sleep, suspend and hibernate targets and has logind ignore the lid and idle; with a display manager running, the logind part takes effect at the next boot. Reboots and shutdowns still work. `allow` undoes only what `never` did. For [a laptop or desktop used as a box](../guides/machine-in-use.md). |
 | `host.disk.warn_percent` | int | `85` | 1 to 99, below `fail_percent`. Raises `disk-warn` when `/`, `/home` or `/var/lib/docker` is this full, and daily while it stays over. |
@@ -102,20 +104,22 @@ With `vm`, `target.ssh.host`, `port` and `host_key` are errors, `public_ssh` def
 | `auto_reboot: never` | Only `keelbox reboot` reboots it. |
 | `auto_reboot: "04:00"` | unattended-upgrades reboots at that time, whatever is running. |
 
-Idle means all of these: no one typed in a login for a few minutes and no desktop session is logged in; the agent's tmux sessions had no output and no Claude Code or Codex conversation was written for 5 minutes; no Claude Code process says it is at work; the agent uses under 10% of the CPUs; no backup runs. A connection without a terminal, such as VS Code's, also holds off the reboot. The box reboots at most once in 20 hours.
+A desktop session, recent typing or a connection without a terminal (such as VS Code's) holds off the reboot. So does a backup, a busy Claude Code process or the agent using over 10% of the CPUs. The box reboots at most once in 20 hours.
 
-After any orderly reboot, each tmux pane that ran Claude Code or Codex reopens its conversation: keelbox types `claude --resume ID` or `codex resume --last`, keeping flags such as `--model`. A pane that ran a subcommand such as `claude remote-control` or `claude attach`, or a Codex Cloud chat (`codex --cloud`), is left as it was. That holds for a reboot by the box, by `keelbox reboot`, by unattended-upgrades at a set time, by `sudo reboot` or from a cloud's console, and after the box was shut down. It needs `sessions.recovery`. A crash or a power loss gives no chance to note the conversations, and they do not reopen.
+The watch run also checks for tmux output or conversation writes in the last five minutes. It checks Claude Code projects, Codex sessions and, when selected, Antigravity's `~/.gemini/antigravity-cli/brain` and OpenCode's `~/.local/share/opencode/opencode.db` and `opencode.db-wal`. Any database write counts. A quiet task using another storage path can look idle.
+
+After an orderly reboot, `sessions.recovery` reopens local chats in their tmux panes. Claude Code uses `claude --resume ID` where possible and Codex uses `codex resume --last`. Both keep flags such as `--model`. A plain `agy` or `opencode` session reopens with `--continue`. This selects the latest conversation, so two panes can open the same one. Antigravity reopens with the current permission mode even if it started under another. Other arguments except `-c` and `--continue` leave these panes at a shell. Sign-ins, servers and Codex Cloud chats do not reopen. Recovery requires an orderly shutdown.
 
 ### public_ssh
 
 | Value | Effect |
 |---|---|
-| `public_ssh: auto` | Closes after an admin apply over Tailscale. Reopens if proof lapses. |
-| `public_ssh: lan` | As `auto`, but the private ranges keep SSH: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7`. `keelbox up` sets it on a LAN when you keep SSH there. |
-| `public_ssh: open` | Never closes it. |
+| `public_ssh: auto` | An admin apply over Tailscale closes public SSH. An apply from outside the tailnet or with lapsed proof reopens SSH to the internet, even after switching from `lan`. |
+| `public_ssh: lan` | As `auto`, but private addresses keep SSH where UFW permits it (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7`). `keelbox up` offers this on a LAN. |
+| `public_ssh: open` | Apply opens SSH. |
 | `public_ssh: closed` | After proof, stays closed through outages and public sessions. Doctor fails until closed. |
 
-Closure removes keelbox's public UFW and cloud SSH rules. sshd restricts logins by address. Even `open` and `lan` preserve UFW restrictions by address or interface. See [closing public SSH](../guides/public-ssh.md).
+Closure removes keelbox's public UFW and cloud SSH rules. sshd restricts logins by address. Your UFW restrictions apply in every mode. See [closing public SSH](../guides/public-ssh.md).
 
 ### allow
 
@@ -135,13 +139,11 @@ host:
       - {name: games, port: 27015-27030, proto: udp}
 ```
 
-Each source and port gets a UFW rule marked `keelbox allow NAME` and a [Docker guard exception](../security-model.md#unintended-public-ports). For DNAT forwards this returns matching traffic on the original port to the remaining forwarding rules. Matching owner rules stay. Removing entries removes managed rules. Requires `host.firewall.enabled: true`.
+Each source and port gets a UFW rule marked `keelbox allow NAME` and a [Docker guard exception](../security-model.md#unintended-public-ports). DNAT exceptions match the original port. Other forwarding rules still apply. Matching owner rules stay. Removing entries removes managed rules. Requires `host.firewall.enabled: true`.
 
 ### link_local_accounts
 
-keelbox refuses link-local addresses (`169.254.0.0/16`, `fe80::/10`) to every account but root. Ubuntu's own service accounts keep only their DNS, time and DHCP traffic there. The full rule: [the agent's network rule](../security-model.md#the-agents-network-rule).
-
-Name here the account of a service that must reach those addresses, such as a cloud's monitoring agent:
+To give a service access beyond the [link-local exceptions for DNS, time and DHCP](../security-model.md#the-agents-network-rule), name its account.
 
 ```yaml
 host:
@@ -151,11 +153,11 @@ host:
 
 | Rule | Detail |
 |---|---|
-| Names | As in `/etc/passwd`, at most 16. `root` is refused, as no rule limits it; so is the agent account, as naming it would undo the limit. |
-| What a name opens | Each account named can be used as a relay to those addresses, if the agent can make its service connect where the agent says. |
+| Names | Use up to 16 names from `/etc/passwd`. Exclude root and the agent. |
+| What a name opens | The agent can relay through any named service it controls. |
 | An account the box lacks | Gets no rule. `keelbox doctor` warns until the account exists or the name is removed. |
 | What stays refused | The box's own SSH port. |
-| UFW | Not a UFW setting: it applies with `host.firewall.enabled: false` too. |
+| UFW | Applies even with `host.firewall.enabled: false`. |
 
 ## users
 
@@ -171,7 +173,7 @@ host:
 | `users.agent.reuse_existing` | string | none | Separate approval at [review](../guides/machine-in-use.md). |
 | `users.agent.ssh_authorized_keys` | list | none | As for the admin. `login`, `attach`, `sessions` and `ssh` log in as the agent with one of these. |
 | `users.agent.ssh_authorized_key_files` | list | none | As for the admin. |
-| `users.agent.permissions` | string | `auto` | `auto`: `keelbox install`, run by the agent, installs Ubuntu packages through a root service that checks each request. `manual`: the same command records a request for `keelbox approve`. `full`: passwordless sudo, and the security model's limits on the agent do not hold. More in [what the agent may change](../guides/work-on-the-box.md#what-the-agent-may-change). |
+| `users.agent.permissions` | string | `auto` | `auto` checks Ubuntu packages through a root service. `manual` needs `keelbox approve`. `full` grants passwordless sudo. See [agent permissions](../guides/work-on-the-box.md#agent-permissions) for Antigravity and OpenCode prompts. |
 | `users.agent.sudo` | bool | `false` | Alias of `users.agent.permissions: full`. A value that disagrees with `permissions` is an error naming the key to remove. |
 | `users.agent.limits.cpu` | string | none | Total agent CPU share, `5%` to `100%`, as `CPUQuota` on the agent's `user-UID.slice` (75% of 4 CPUs is `CPUQuota=300%`). At 100% keelbox omits the quota. `keelbox up` proposes 75% for CPU and memory on [a machine that runs other services](../guides/machine-in-use.md). |
 | `users.agent.limits.memory` | string | `90%` | A share of RAM, `10%` to `95%`; a size of at least 256M such as `8G`; or `none`. At this ceiling (`MemoryMax`) the kernel stops the agent's largest process and the rest keep running; the same share of swap applies. The remaining RAM keeps SSH, Tailscale and the admin responsive. A ceiling you set also slows the agent's services from 90% of it (`MemoryHigh`); the default does not. `none` lifts keelbox's ceiling. `limits: {memory: none}` alone removes all keelbox limits. CPU and memory shares [follow the box's size](../guides/resize-park-resume.md#when-you-resize-the-machine-yourself). A fixed size stays fixed. |
@@ -190,11 +192,12 @@ Keys in keelbox's managed block of `authorized_keys` are replaced on each apply.
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx from Docker's apt repository. Root uses the system daemon, the agent a rootless daemon. With `false`, apply updates an enabled [guard](../security-model.md#unintended-public-ports) and doctor checks it. Both check system socket access outside `full`. |
+| `runtime.dev_tools` | bool | `true` | [Compilers and utilities](box-files.md#packages-and-services) and higher inotify limits. |
+| `runtime.docker` | bool | `true` | Docker Engine, Compose and Buildx. The agent uses rootless Docker. With `false`, Docker keeps running without keelbox updates. Apply updates an enabled [guard](../security-model.md#unintended-public-ports) and doctor checks it. Both check system socket access outside `full`. |
 | `runtime.node` | bool | `true` | mise in `/usr/local/bin`, with the release's Node and pnpm for the agent. |
 | `runtime.gh` | bool | `true` | GitHub CLI from GitHub's apt repository. |
 
-Setting a toggle to `false` leaves what is installed; keelbox stops managing it.
+Disabled tools stay installed.
 
 ## sessions
 
@@ -206,7 +209,7 @@ Setting a toggle to `false` leaves what is installed; keelbox stops managing it.
 | `sessions.watchdog` | bool | `true` | Every two minutes, restarts the agent's tmux server if it is gone and a stopped Remote Control. At most 3 restarts an hour per unit, then one alert and hourly tries. Needs `start_on_boot`. More in [after a reboot](../guides/sessions.md#after-a-reboot). |
 | `sessions.welcome` | bool | `true` | A new tmux session opens with [the welcome](../guides/sessions.md#the-welcome), once. `false` removes it; the status line stays. |
 | `sessions.remote_control.enabled` | bool | `false` | Runs `claude remote-control` as the agent's user service `keelbox-claude-remote-control.service`, for [the Claude app](../guides/remote-control.md). Needs `claude-code` in `agents`; `directory` or `spawn` without it is an error. Starts once you have signed in with `keelbox login`. |
-| `sessions.remote_control.directory` | path | `projects` | Where sessions start, relative to the agent's home, not the home itself. Letters, digits, `.`, `_`, `-` and `/`. Created if missing. `keelbox status`, doctor and `keelbox destroy` read the projects in it. |
+| `sessions.remote_control.directory` | path | `projects` | Projects directory under the agent's home. Letters, digits, `.`, `_`, `-` and `/`. Created even with Remote Control off. Sessions start here. `status`, `doctor` and `destroy` check it. |
 | `sessions.remote_control.spawn` | string | `same-dir` | `same-dir`: every session in the directory. `worktree`: each in its own git worktree; the directory must be a git repository. |
 
 ## access
@@ -221,7 +224,7 @@ Setting a toggle to `false` leaves what is installed; keelbox stops managing it.
 
 | Key | Type | Default | Rules |
 |---|---|---|---|
-| `primer.enabled` | bool | `true` | Write the primer, `/etc/keelbox/AGENTS.md`, which tells the agents what the box is. Claude Code reads it through `~/.claude/CLAUDE.md`, Codex through `~/.codex/AGENTS.md`. |
+| `primer.enabled` | bool | `true` | Write the primer, `/etc/keelbox/AGENTS.md`, which tells the agents what the box is. Claude Code reads it through `~/.claude/CLAUDE.md`, Codex through `~/.codex/AGENTS.md`, Antigravity through `~/.gemini/AGENTS.md` and OpenCode through `~/.config/opencode/AGENTS.md`. |
 | `primer.notes` | string | none | Text appended to the primer under "Box notes". Use a YAML block scalar. |
 
 ## previews
@@ -247,7 +250,7 @@ Backups are off until `backup.repository` is set; any other backup key without i
 | `backup.keep.weekly` | int | `4` | `--keep-weekly`. |
 | `backup.keep.monthly` | int | `6` | `--keep-monthly`. One rule must exceed 0. Only complete runs prune the paths backed up. |
 | `backup.paths` | list | the agent's home | Absolute, clean paths, not `/`, no commas. A path in the agent's or admin's home is read and restored as that account; any other as root. |
-| `backup.exclude` | list | `node_modules`, `.cache`, `.npm`, `.pnpm-store`, `.local/share/pnpm`, `.local/share/mise`, `.local/share/claude/versions`, `.codex/packages`, `.local/share/docker`, `.local/share/containers`, `.rustup`, `.cargo/registry`, `go/pkg/mod`, `keelbox-restore` | tar `--exclude` patterns, matched against any part of a path. The defaults leave out what apply reinstalls. Setting the list replaces the defaults: to back up the agent CLIs too, repeat it without `.local/share/claude/versions` and `.codex/packages`. A pattern cannot start with `-`. Directories with a `CACHEDIR.TAG` are always left out. |
+| `backup.exclude` | list | `node_modules`, `.cache`, `.npm`, `.pnpm-store`, `.local/share/pnpm`, `.local/share/mise`, `.local/share/claude/versions`, `.codex/packages`, `.local/share/keelbox/antigravity`, `.opencode/bin`, `.local/share/docker`, `.local/share/containers`, `.rustup`, `.cargo/registry`, `go/pkg/mod`, `keelbox-restore` | tar `--exclude` patterns, matched against any part of a path. The defaults leave out what apply reinstalls. Setting the list replaces the defaults. To include a CLI, copy the list and omit its installation directory. A pattern cannot start with `-`. Directories with a `CACHEDIR.TAG` are always left out. |
 | `backup.stale_after` | duration | `48h` | doctor fails when the last successful backup is older. At least `1h`. |
 
 ### Secrets already on the box
@@ -310,10 +313,10 @@ Pushover's priority 2, which repeats until acknowledged, is not used.
 
 | From | Kind | Level | Raised when |
 |---|---|---|---|
-| agent CLIs | `agent-done` | info | Claude Code or Codex finished a turn. |
-| agent CLIs | `agent-needs-input` | warn | Claude Code asks permission, asks a question or has waited about a minute for you. Codex asks for approval. |
-| agent CLIs | `agent-limit` | warn | Claude Code's turn ended on a rate limit, or a billing, sign-in or account error. |
-| agent CLIs | `agent-error` | info | Claude Code's turn ended on another API error. |
+| agent CLIs | `agent-done` | info | An agent finished a turn. Antigravity must also report that it is idle. Antigravity and OpenCode report only the main conversation's outcome. |
+| agent CLIs | `agent-needs-input` | warn | Claude Code asks permission, asks a question or has waited about a minute for you. Codex or OpenCode asks for approval. |
+| agent CLIs | `agent-limit` | warn | Claude Code reports a rate limit, billing, sign-in or account error. Antigravity exhausted its token budget. |
+| agent CLIs | `agent-error` | info | Claude Code, Antigravity or OpenCode stopped on an error. |
 | doctor | `doctor-failed` | urgent | A scheduled doctor check started failing. Raised once, however long it fails. |
 | doctor | `doctor-warning` | warn | A check started warning, with `doctor.notify_warnings`. |
 | doctor | `doctor-cleared` | info | A failing check passes again. |

@@ -72,7 +72,18 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 		)
 		steps = append(steps, rootlessSteps(e)...)
 	} else {
-		steps = append(steps, absentStep("docker-series-pin", dockerPin))
+		// keelbox leaves an existing Docker alone, without holding it.
+		pin := absentStep("docker-series-pin", dockerPin)
+		check := pin.Check
+		pin.Check = func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+			st, err := check(ctx, e)
+			if err == nil && !st.OK {
+				st.Detail += ". " + dockerManagementStops
+			}
+			return st, err
+		}
+		steps = append(steps, pin)
+
 		// An old guard still filters routed traffic after Docker setup is
 		// switched off. Keep it current without installing or starting Docker.
 		// An owner who disabled the unit wants it off, so leave that alone.
@@ -95,12 +106,39 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 		)
 	}
 	steps = append(steps, gitIdentitySteps(e)...)
-	steps = append(steps, shellPathStep(agent))
-	steps = append(steps, environmentDStep(agent)...)
+	steps = append(steps, projectsDirStep(agent, e.Cfg.ProjectsDir()), shellPathStep(agent, e.Cfg.Docker()))
+	steps = append(steps, environmentDStep(agent, e.Cfg.Docker())...)
 	if e.Cfg.Node() {
 		steps = append(steps, miseBinaryStep(), miseConfigStep(e, agent), miseLegacyConfigStep(agent), miseToolsStep(agent.Name))
 	}
 	return steps
+}
+
+// The agent may already keep projects on another disk or share the
+// directory with a group. Only create a missing directory.
+func projectsDirStep(u system.User, dir string) engine.Step {
+	path := u.Home + "/" + dir
+	return engine.Step{
+		Name: "agent-projects",
+		User: u.Name,
+		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+			st, err := e.FS(u.Name).Stat(path)
+			if err != nil {
+				return engine.Status{}, err
+			}
+			if !st.Exists {
+				return engine.Pending("create %s", path), nil
+			}
+			// Stat leaves the final link alone. Ask as the agent where it leads.
+			if st.IsDir || st.IsSymlink && system.Succeeds(ctx, e.X, system.As(u.Name, "test", "-d", path)) {
+				return engine.Converged(), nil
+			}
+			return engine.Status{}, fmt.Errorf("%s exists but is not a directory. Log in as %s and move it aside or repair the link, then run keelbox apply %s", path, u.Name, e.Cfg.Box)
+		},
+		Apply: func(_ context.Context, e *engine.Env) error {
+			return e.FS(u.Name).MkdirAll(path, 0o755, u.Name, u.Name)
+		},
+	}
 }
 
 // dockerConflictsStep removes packages Docker documents as conflicting,
@@ -150,10 +188,21 @@ func dockerServiceStep() engine.Step {
 	s.Apply = func(ctx context.Context, e *engine.Env) error {
 		_, _ = e.X.Run(ctx, system.C("systemctl", "reset-failed", "docker.socket", "docker.service"))
 		_, _ = e.X.Run(ctx, system.C("systemctl", "restart", "docker.socket"))
-		_, err := e.X.Run(ctx, system.C("systemctl", "enable", "--now", "docker.service"))
-		return err
+		if _, err := e.X.Run(ctx, system.C("systemctl", "enable", "--now", "docker.service")); err != nil {
+			return err
+		}
+		return refreshDockerOutbound(ctx, e)
 	}
 	return s
+}
+
+// Either apt or the service step can start a stopped daemon whose
+// custom bridges were invisible when the host module set the limits.
+func refreshDockerOutbound(ctx context.Context, e *engine.Env) error {
+	if e.Cfg.Host.Firewall.Outbound != config.InternetOnly {
+		return nil
+	}
+	return refreshAgentNet(ctx, e)
 }
 
 func dockerSource(codename, arch string) string {
@@ -242,8 +291,11 @@ func dockerPackagesStep() engine.Step {
 			if ver == "" {
 				return fmt.Errorf("no docker-ce %s.x package in the Docker repository for %s", e.M.Docker.Series, e.Facts.Codename)
 			}
-			return engine.Apt(ctx, e, "install", "-y", "--allow-downgrades",
-				"docker-ce="+ver, "docker-ce-cli="+ver, "containerd.io", "docker-buildx-plugin", "docker-compose-plugin")
+			if err := engine.Apt(ctx, e, "install", "-y", "--allow-downgrades",
+				"docker-ce="+ver, "docker-ce-cli="+ver, "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"); err != nil {
+				return err
+			}
+			return refreshDockerOutbound(ctx, e)
 		},
 	}
 }
@@ -321,17 +373,23 @@ func daemonJSONStep(name, path, owner string, onChange func(context.Context, *en
 // mise's shims and the agent's rootless Docker. Per-user, unlike a
 // system-wide /etc/environment PATH, so no user-writable directory lands on
 // the admin's PATH.
-const ShellPath = `# PATH for interactive and non-interactive shells (ssh box 'node -v').
+const shellTools = `# PATH for interactive and non-interactive shells (ssh box 'node -v').
 case ":$PATH:" in
   *":$HOME/.local/share/mise/shims:"*) ;;
   *) export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.local/share/pnpm:$PATH" ;;
 esac
-export PNPM_HOME="$HOME/.local/share/pnpm"
+export PNPM_HOME="$HOME/.local/share/pnpm"`
+
+const ShellPath = shellTools + `
 # This user's own rootless Docker daemon.
 export DOCKER_HOST="unix:///run/user/$UID/docker.sock"`
 
-func shellPathStep(u system.User) engine.Step {
-	return engine.BlockStep("agent-shell-path", engine.Block{Path: u.Home + "/.bashrc", ID: "path", Content: ShellPath, Top: true, Mode: 0o644, Owner: u.Name})
+func shellPathStep(u system.User, docker bool) engine.Step {
+	content := shellTools
+	if docker {
+		content = ShellPath
+	}
+	return engine.BlockStep("agent-shell-path", engine.Block{Path: u.Home + "/.bashrc", ID: "path", Content: content, Top: true, Mode: 0o644, Owner: u.Name})
 }
 
 // EnvironmentD is the agent's environment.d file, relative to its home. It
@@ -350,27 +408,38 @@ func agentEnvPath(u system.User) string {
 	return u.Home + "/.local/share/mise/shims:" + u.Home + "/.local/bin:" + u.Home + "/.local/share/pnpm:/usr/local/bin:/usr/bin:/bin"
 }
 
-// agentEnvironment is the environment keelbox gives the agent's user
-// services and tmux, by name, for user u.
-func agentEnvironment(u system.User, uid int) [][2]string {
-	return [][2]string{
-		{"PATH", agentEnvPath(u)},
-		{"PNPM_HOME", u.Home + "/.local/share/pnpm"},
-		{"DOCKER_HOST", fmt.Sprintf("unix:///run/user/%d/docker.sock", uid)},
-	}
-}
-
-// environmentDStep gives systemd user services (the tmux server, rootless
-// Docker, the Remote Control unit) the same PATH and DOCKER_HOST as the
-// agent's shell. The agent's user manager reads environment.d when it
-// starts and on a daemon-reload; agentEnvironmentLiveStep makes sure the
-// running one has.
-func environmentDStep(u system.User) []engine.Step {
-	content := fmt.Sprintf("# Managed by keelbox.\nPATH=%s\nPNPM_HOME=%s/.local/share/pnpm\nDOCKER_HOST=unix://${XDG_RUNTIME_DIR}/docker.sock\n",
+// environmentDStep gives systemd user services the agent shell's PATH
+// and, when managed, the rootless Docker socket.
+func environmentDStep(u system.User, docker bool) []engine.Step {
+	content := fmt.Sprintf("# Managed by keelbox.\nPATH=%s\nPNPM_HOME=%s/.local/share/pnpm\n",
 		agentEnvPath(u), u.Home)
+	if docker {
+		content += "DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/docker.sock\n"
+	}
+	file := engine.File{Path: u.Home + "/" + EnvironmentD, Content: []byte(content), Mode: 0o644, Owner: u.Name}
+	if !docker {
+		// Report this once, when we remove the setting. A reload drops what
+		// environment.d no longer sets. It keeps a value set by hand, and
+		// services already running keep the environment they started with.
+		file.OnChange = func(ctx context.Context, e *engine.Env) error {
+			set := func() bool {
+				out, err := system.Output(ctx, e.X, userctl(u.Name, "show-environment"))
+				return err == nil && envValue(out, "DOCKER_HOST") == DockerHost(e.AgentUser().UID)
+			}
+			if !set() {
+				return nil
+			}
+			if _, err := e.X.Run(ctx, userctl(u.Name, "daemon-reload")); err != nil || set() {
+				e.Printf("  note    %s's user services will lose DOCKER_HOST at the next restart of the box.\n", u.Name)
+				return nil
+			}
+			e.Printf("  note    %s's user services no longer get DOCKER_HOST. Those already running keep it until they restart.\n", u.Name)
+			return nil
+		}
+	}
 	old := u.Home + "/" + oldEnvironmentD
 	return []engine.Step{
-		engine.FileStep("agent-environment-d", engine.File{Path: u.Home + "/" + EnvironmentD, Content: []byte(content), Mode: 0o644, Owner: u.Name}),
+		engine.FileStep("agent-environment-d", file),
 		{
 			Name: "agent-environment-d-old",
 			User: u.Name,
@@ -393,13 +462,29 @@ func environmentDStep(u system.User) []engine.Step {
 // tmux server already running keeps its own: set-environment -g gives
 // sessions and windows made from now on the new one, and ends none.
 func agentEnvironmentLiveStep(u system.User) engine.Step {
+	// Set the socket where there is none and clear only the one keelbox
+	// set. A personal Docker endpoint stays either way.
+	staleTmuxDocker := func(e *engine.Env, value string) bool {
+		if e.Cfg.Docker() {
+			return value == ""
+		}
+		return value == DockerHost(e.AgentUser().UID)
+	}
 	managerStale := func(ctx context.Context, e *engine.Env) bool {
 		out, err := system.Output(ctx, e.X, userctl(u.Name, "show-environment"))
-		return err == nil && !strings.HasPrefix(envValue(out, "PATH"), agentEnvPath(u))
+		return err == nil && (!strings.HasPrefix(envValue(out, "PATH"), agentEnvPath(u)) || e.Cfg.Docker() && envValue(out, "DOCKER_HOST") == "")
 	}
-	tmuxStale := func(ctx context.Context, e *engine.Env) bool {
-		out, err := system.Output(ctx, e.X, system.As(u.Name, "tmux", "show-environment", "-g", "PATH"))
-		return err == nil && !strings.HasPrefix(envValue(out, "PATH"), agentEnvPath(u))
+	tmuxStale := func(ctx context.Context, e *engine.Env) (path, docker bool) {
+		read := func(key string) (string, error) {
+			out, err := system.Output(ctx, e.X, system.As(u.Name, "tmux", "show-environment", "-g", key))
+			return envValue(out, key), err
+		}
+		value, err := read("PATH")
+		if err != nil {
+			return false, false
+		}
+		socket, _ := read("DOCKER_HOST")
+		return !strings.HasPrefix(value, agentEnvPath(u)), staleTmuxDocker(e, socket)
 	}
 	managerUp := func(ctx context.Context, e *engine.Env) (int, bool) {
 		usr, err := e.X.LookupUser(u.Name)
@@ -410,18 +495,19 @@ func agentEnvironmentLiveStep(u system.User) engine.Step {
 	}
 	return engine.Step{
 		Name: "agent-environment-live",
+		User: u.Name,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			var stale []string
 			if _, up := managerUp(ctx, e); up && managerStale(ctx, e) {
 				stale = append(stale, "user manager")
 			}
-			if tmuxStale(ctx, e) {
+			if path, docker := tmuxStale(ctx, e); path || docker {
 				stale = append(stale, "running tmux server")
 			}
 			if len(stale) == 0 {
 				return engine.Converged(), nil
 			}
-			return engine.Pending("give %s's %s keelbox's PATH", u.Name, strings.Join(stale, " and ")), nil
+			return engine.Pending("refresh the environment of %s's %s", u.Name, strings.Join(stale, " and ")), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			uid, up := managerUp(ctx, e)
@@ -430,12 +516,24 @@ func agentEnvironmentLiveStep(u system.User) engine.Step {
 					return err
 				}
 			}
-			if tmuxStale(ctx, e) {
-				for _, kv := range agentEnvironment(u, uid) {
-					if _, err := e.X.Run(ctx, system.As(u.Name, "tmux", "set-environment", "-g", kv[0], kv[1])); err != nil {
-						return err
-					}
+			set := func(args ...string) error {
+				_, err := e.X.Run(ctx, system.As(u.Name, "tmux", append([]string{"set-environment"}, args...)...))
+				return err
+			}
+			path, docker := tmuxStale(ctx, e)
+			if path {
+				if err := set("-g", "PATH", agentEnvPath(u)); err != nil {
+					return err
 				}
+				if err := set("-g", "PNPM_HOME", u.Home+"/.local/share/pnpm"); err != nil {
+					return err
+				}
+			}
+			if docker {
+				if e.Cfg.Docker() {
+					return set("-g", "DOCKER_HOST", DockerHost(uid))
+				}
+				return set("-gu", "DOCKER_HOST")
 			}
 			return nil
 		},
@@ -779,6 +877,13 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	out = append(out, verifyGitIdentity(ctx, e))
+	// The agent needs both write and search permission to create a project.
+	u := e.AgentUser()
+	dir := u.Home + "/" + e.Cfg.ProjectsDir()
+	test := func(flag string) bool { return system.Succeeds(ctx, e.X, system.As(u.Name, "test", flag, dir)) }
+	if test("-d") && (!test("-w") || !test("-x")) {
+		out = append(out, warn("runtime", "agent-projects", fmt.Sprintf("%s cannot create projects in %s. Ask the directory owner to grant %s write and search permission, then run keelbox doctor %s", u.Name, dir, u.Name, e.Cfg.Box)))
+	}
 	return append(out, verifyProjects(e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg)))
 }
 

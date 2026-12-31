@@ -10,6 +10,7 @@ import (
 	"github.com/keelbox/keelbox/internal/agentlimits"
 	"github.com/keelbox/keelbox/internal/engine"
 	statussnap "github.com/keelbox/keelbox/internal/snapshot"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 const limitsYAML = "  agent:\n    limits: {cpu: 75%, memory: 70%}\n"
@@ -174,7 +175,7 @@ func TestAgentLimitsDoctor(t *testing.T) {
 	if f.Level != engine.LevelOK || f.Detail != "CPU 300% of 4 (75% of all); memory slows at 2.5 GB, ceiling 2.8 GB; weight 50 against system services' 100" {
 		t.Errorf("limits: %+v", f)
 	}
-	if f := find("agent-throttling"); f.Level != engine.LevelOK || !strings.Contains(f.Detail, "CPU held back in 25.0% of periods (1m1s); memory over its slow-down mark 12 times; no process stopped") {
+	if f := find("agent-throttling"); f.Level != engine.LevelOK || !strings.Contains(f.Detail, "CPU held back in 25.0% of periods (1m1s), memory over its slow-down mark 12 times. No process stopped") {
 		t.Errorf("throttling: %+v", f)
 	}
 	seedSlice(s, u.UID, "300000", "3002000000", "2")
@@ -186,7 +187,7 @@ func TestAgentLimitsDoctor(t *testing.T) {
 	if err := statussnap.Write(s, statussnap.Status{AgentUsage: &statussnap.AgentUsage{LastOOMKill: &old}}); err != nil {
 		t.Fatal(err)
 	}
-	if f := find("agent-throttling"); f.Level != engine.LevelOK || !strings.Contains(f.Detail, "the kernel stopped 2 of its processes because memory ran out, last ") {
+	if f := find("agent-throttling"); f.Level != engine.LevelOK || !strings.Contains(f.Detail, "The kernel stopped 2 of its processes because memory ran out, last ") {
 		t.Errorf("a day after: %+v", f)
 	}
 	// The drop-in is there but systemd has not read it.
@@ -212,6 +213,49 @@ func TestAgentLimitsImpact(t *testing.T) {
 		}
 	}
 	t.Errorf("no limits item:\n%s", strings.Join(describe(items), "\n"))
+}
+
+// Enabling linger queues the manager's start. It can have its environment
+// already but still be activating when the host checks the live mark.
+func TestAgentLimitsWhileManagerStarts(t *testing.T) {
+	s := newSim(t)
+	s.resize(4<<30, 2<<30, 4)
+	e := simEnv(t, s, testConfig(t, limitsYAML))
+	var loaded bool
+	s.OnFunc("systemctl daemon-reload", func(c system.Cmd) (system.Result, error) {
+		loaded = s.has(fmt.Sprintf(managerDropIn, s.Users["agent"].UID))
+		return s.run(c)
+	})
+	s.OnFunc("loginctl enable-linger agent", func(c system.Cmd) (system.Result, error) {
+		s.managerXDG = loaded
+		seedSlice(s, s.Users["agent"].UID, "max", "max", "0")
+		s.reloadAgentSlice()
+		return s.run(c)
+	})
+	// Starting the first user service waits for the manager to be ready.
+	s.OnFunc("systemctl is-active --quiet user@", func(c system.Cmd) (system.Result, error) {
+		if !s.Ran("systemctl start user@") {
+			return failed(c)
+		}
+		return s.run(c)
+	})
+	for run := 1; run <= 2; run++ {
+		res, err := applyResizeBox(t, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		high := s.sliceHigh["app.slice"]
+		if high == "" {
+			high = "max"
+		}
+		s.AddFile(agentlimits.AppDir(e.AgentUser().UID)+"/memory.high", high+"\n", 0644)
+		if f := verifyAgentLimits(t.Context(), e)[0]; f.Level != engine.LevelOK {
+			t.Errorf("After apply %d: %+v", run, f)
+		}
+		if run == 2 && len(res.Changes) != 0 {
+			t.Errorf("The second apply changed %v.", res.Changes)
+		}
+	}
 }
 
 // A user manager that started with keelbox's drop-in (after a reboot)

@@ -13,6 +13,8 @@ import (
 	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/manifest"
+	"github.com/keelbox/keelbox/internal/modules"
+	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -107,7 +109,7 @@ func TestPlanImpact(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{"keelbox plan --impact: acme", "nas-home: 0 services listening on the network", "\nCuts off\n* 445/tcp ", "  ssh          closes later",
 		"\nRestarts\n  sshd         reloads", "To keep them, add to the config:\n  host:\n    firewall:\n      public_ssh: lan\n      allow:\n        - {name: samba, port: 445}\n",
-		"* The first apply stops before changing anything until each is kept in the config or accepted: keelbox apply acme --adopt", "In all, 1 step changes; keelbox plan acme lists every step."} {
+		"* The first apply stops before changing anything until each is kept in the config or accepted: keelbox apply acme --adopt", "In all, 1 step changes. keelbox plan acme lists every change."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("report lacks %q:\n%s", want, text)
 		}
@@ -164,6 +166,80 @@ func TestImpactCarriesAppliedAllowOnlyForThisBox(t *testing.T) {
 		data, err := json.Marshal(collectImpact(t.Context(), e, nil))
 		if err != nil || strings.Contains(string(data), `"applied_allow"`) != (box == "acme") {
 			t.Errorf("The review must return only this box's applied permissions. Got %s, %v.", data, err)
+		}
+	}
+}
+
+func TestRoutingConsentAfterFirstApply(t *testing.T) {
+	r := impactReport{Box: "lab", Machine: &inventory.Inventory{}, Items: []engine.ImpactItem{
+		{Group: engine.ImpactCuts, Subject: "routing", Gate: true, Detail: "UFW can block lxdbr0."},
+	}}
+	var out bytes.Buffer
+	printImpact(&out, r, false)
+	if len(r.gated()) != 1 || !strings.Contains(out.String(), "* routing") || !strings.Contains(out.String(), "keelbox apply lab --adopt") {
+		t.Fatalf("missing review: %s", out.String())
+	}
+}
+
+func TestLANDefaultWithSingleClientBan(t *testing.T) {
+	e, _ := gateEnv(t)
+	inv := &inventory.Inventory{
+		UFW: inventory.UFW{Inbound: inventory.InboundRules(t.Context(), e.X, "ufw deny from 203.0.113.9")},
+		Listeners: []inventory.Listener{
+			{Port: 8123, Proto: "tcp", Service: "home-assistant"},
+			{Port: 8095, Proto: "tcp", Name: "app"},
+		},
+	}
+	items := modules.Host{}.Impact(t.Context(), e, engine.Inspection{Inv: inv})
+	a := &answers{impact: &impactReport{Machine: inv, Items: items}}
+	choices := lanCandidates(a)
+	if got := lanDefault(choices); got != "all" {
+		t.Errorf("The suggested LAN selection was %q.", got)
+	}
+	var out bytes.Buffer
+	w := wizard{p: prompt.New(strings.NewReader("\n\n"), &out, true), out: &out}
+	picked, err := w.askLANChoices(a, choices)
+	if err != nil || lanAnswer(picked) != "home-assistant,8095/tcp" {
+		t.Fatalf("Enter kept %q (%v).\n%s", lanAnswer(picked), err, out.String())
+	}
+}
+
+func TestRestrictedLANChoice(t *testing.T) {
+	const detail = "Only connections from 192.168.1.5 keep access."
+	a := &answers{impact: &impactReport{Items: []engine.ImpactItem{{
+		Group: engine.ImpactCuts, Subject: "5432/tcp", Keep: &config.Allow{Port: config.Port(5432)},
+		Restricted: true, Detail: detail,
+	}}}}
+	a.blocked = lanCandidates(a)
+	if len(a.blocked) != 1 || a.blocked[0].Restriction != detail {
+		t.Fatalf("missing restriction in LAN question: %+v", a.blocked)
+	}
+	if got := strings.Join(new(wizard).machineChanges(a), "\n"); !strings.Contains(got, detail) || strings.Contains(got, "Blocked from the network: 5432/tcp") {
+		t.Fatalf("missing restriction in summary: %s", got)
+	}
+	w := wizard{box: "lab", p: prompt.New(strings.NewReader(""), nil, false)}
+	if err := w.askLANPorts(a); err == nil || !strings.Contains(err.Error(), "keelbox up lab --lan-ports none") {
+		t.Fatalf("unexpected unattended suggestion: %v", err)
+	}
+	mixed := []lanChoice{
+		{Key: "samba", Service: "samba", Restriction: detail},
+		a.blocked[0],
+		{Key: "5432/udp", Ports: []string{"5432/udp"}, l: listener{Port: 5432, Proto: "udp"}},
+	}
+	for _, tc := range []struct {
+		choices     []lanChoice
+		input, want string
+	}{
+		{a.blocked, "\n", "none"},
+		{a.blocked, "5432\n", "5432/tcp"},
+		{mixed, "\n\n", "5432/udp"},
+		{mixed, "y\nall\n", "samba,5432/tcp,5432/udp"},
+	} {
+		var out bytes.Buffer
+		w := wizard{p: prompt.New(strings.NewReader(tc.input), &out, true), out: &out}
+		got, err := w.askLANChoices(a, tc.choices)
+		if err != nil || lanAnswer(got) != tc.want || !strings.Contains(out.String(), "Press Enter to open only unrestricted") {
+			t.Errorf("answer %q kept %q, want %q: %v\n%s", tc.input, lanAnswer(got), tc.want, err, out.String())
 		}
 	}
 }

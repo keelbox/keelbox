@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // Route is how the user's ssh would reach a host, as ssh -G resolves its
@@ -62,7 +63,7 @@ var sshRoute = func(ctx context.Context, user, host string, port int) (Route, er
 	if user != "" {
 		args = append(args, "-l", user) // a Match user block applies as it will
 	}
-	out, err := exec.CommandContext(ctx, "ssh", append(args, host)...).Output()
+	out, err := system.ParsedCommand(ctx, "ssh", append(args, host)...).Output()
 	if err != nil {
 		return Route{}, err
 	}
@@ -119,7 +120,7 @@ var sshKeyFetch = func(ctx context.Context, s *SSH) ([]HostKey, error) {
 	if s.User != "" {
 		dest = s.User + "@" + s.Host
 	}
-	cmd := exec.CommandContext(ctx, "ssh",
+	cmd := system.ParsedCommand(ctx, "ssh",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile="+kh,
@@ -163,7 +164,7 @@ func knownToUser(ctx context.Context, r Route, offered []HostKey) []HostKey {
 		if _, err := os.Stat(f); err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(ctx, "ssh-keygen", "-F", name, "-f", f).Output()
+		out, err := system.ParsedCommand(ctx, "ssh-keygen", "-F", name, "-f", f).Output()
 		if err != nil {
 			continue
 		}
@@ -202,7 +203,7 @@ func TailscaleJSON(ctx context.Context, command string, args ...string) []byte {
 		if err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(ctx, path, append([]string{command, "--json"}, args...)...).Output()
+		out, err := system.ParsedCommand(ctx, path, append([]string{command, "--json"}, args...)...).Output()
 		if err == nil {
 			return out
 		}
@@ -290,7 +291,7 @@ func tailnetPeer(ctx context.Context, r Route) (name, addr string, ok bool) {
 var sshReaches = func(ctx context.Context, host string, port int) error {
 	cctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "ssh",
+	cmd := system.ParsedCommand(cctx, "ssh",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=no",
 		"-o", "UserKnownHostsFile=/dev/null",

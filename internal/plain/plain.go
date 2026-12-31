@@ -15,6 +15,14 @@ import (
 	"unicode/utf8"
 )
 
+// Count prints a quantity whose plural ends in s.
+func Count(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
 // Line is s as one line: newlines and tabs become spaces, runs of spaces
 // one, and every other character that is not printable is escaped.
 func Line(s string) string {

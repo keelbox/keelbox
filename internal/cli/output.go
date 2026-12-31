@@ -10,11 +10,12 @@ import (
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
-// moduleNames are the modules an apply of cfg runs, in order.
+// moduleNames are the modules an apply of cfg runs, in order. With no
+// config, recognise every module the box's own config could enable.
 func moduleNames(cfg *config.Config) []string {
 	var out []string
 	for _, m := range modules.All() {
-		if m.Enabled(cfg) {
+		if cfg == nil || m.Enabled(cfg) {
 			out = append(out, m.Name())
 		}
 	}

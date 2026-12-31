@@ -265,6 +265,7 @@ main() {
   install_completion
   check_path
   offer_agent_skill
+  say "After the first command, keelbox checks for updates at most daily. Set KEELBOX_NO_UPDATE_CHECK=1 to turn it off."
 
   echo
   if [ "$run_up" = yes ]; then
@@ -279,7 +280,7 @@ main() {
     exec "$target" up "$@"
   fi
   say "${c_b}Next, set up a box${c_x} on a server you reach over SSH, this machine, or a new one:"
-  cmd "keelbox up"
+  cmd "$next_command up"
   echo
   remove="rm $(tilde "$target")"
   for f in $completion_files; do remove="$remove $(tilde "$f")"; done
@@ -455,8 +456,14 @@ home_path() {
 # $dir on PATH, in the rc file of the user's login shell, and offers to
 # add it there.
 check_path() {
+  next_command=keelbox
   case :$PATH: in
     *:"$dir":*) return 0 ;;
+  esac
+  # Editing the login file cannot change PATH in the calling terminal.
+  next_command=$(tilde "$target")
+  case $next_command in
+    *[!a-zA-Z0-9_./~-]*) next_command="\"$(printf '%s' "$target" | sed 's/["$\\`]/\\&/g')\"" ;;
   esac
   d=$(home_path "$dir")
   case $(basename "${SHELL:-sh}") in

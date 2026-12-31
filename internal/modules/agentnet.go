@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/system"
 )
@@ -55,6 +56,10 @@ const (
 // The table is replaced as a whole, so editing it never leaves stale rules.
 // The same input always renders the same text.
 func AgentNetRules(uids []uidRange, allowed []linkLocalUID, outside []netip.AddrPort, ports ...int) string {
+	return agentTable(uids, allowed, outside, ports, "", "", "")
+}
+
+func agentTable(uids []uidRange, allowed []linkLocalUID, outside []netip.AddrPort, ports []int, local, output, chains string) string {
 	if len(ports) == 0 {
 		ports = []int{22}
 	}
@@ -80,7 +85,7 @@ func AgentNetRules(uids []uidRange, allowed []linkLocalUID, outside []netip.Addr
 		case protoAny:
 			match = ""
 		}
-		fmt.Fprintf(&except, "\t\tmeta skuid %d %saccept comment \"%s: %s\"\n", a.uid, match, a.account, a.what)
+		fmt.Fprintf(&except, "\t\tmeta skuid %d %scounter accept comment \"%s: %s\"\n", a.uid, match, a.account, a.what)
 	}
 	return fmt.Sprintf(`#!/usr/sbin/nft -f
 # Managed by keelbox. Limits the outbound connections of every account but
@@ -93,13 +98,13 @@ table inet keelbox_agent {
 		meta skuid %[1]s counter reject comment "agent: link-local and cloud metadata"
 %[2]s		meta skuid != 0 counter reject comment "only root: link-local and cloud metadata"
 	}
-	chain output {
+%[5]s	chain output {
 		type filter hook output priority filter; policy accept;
-%[3]s		ip daddr 169.254.0.0/16 jump linklocal
-		ip6 daddr { fe80::/10, fd00:ec2::254 } jump linklocal
-	}
+%[3]s%[6]s		ip daddr 169.254.0.0/16 counter jump linklocal comment "IPv4 link-local"
+		ip6 daddr { fe80::/10, fd00:ec2::254 } counter jump linklocal comment "IPv6 link-local and metadata"
+%[4]s	}
 }
-`, nftUIDs(uids), except.String(), ssh.String())
+`, nftUIDs(uids), except.String(), ssh.String(), output, chains, local)
 }
 
 // protoICMPv6 is ICMPv6 as nftables names it after "meta l4proto".
@@ -181,6 +186,10 @@ func linkLocalUIDs(x system.Executor, agent []uidRange, named []string) ([]linkL
 	for _, n := range named {
 		accounts = append(accounts, linkLocalAccount{n, protoAny, 0, linkLocalAccountsKey})
 	}
+	return serviceUIDs(x, agent, accounts)
+}
+
+func serviceUIDs(x system.Executor, agent []uidRange, accounts []linkLocalAccount) ([]linkLocalUID, error) {
 	var out []linkLocalUID
 	for _, a := range accounts {
 		u, err := x.LookupUser(a.account)
@@ -243,60 +252,109 @@ func agentNetSteps(agent string) []engine.Step {
 	}
 }
 
-// agentNetRulesStep writes the rules for the agent's uids, for the accounts
-// of linkLocalAccounts the box has, and for the outside addresses this run
-// records: those on record and those the laptop told this run, so plan
-// shows the rules changing before the addresses file has.
-func agentNetRulesStep(agent string) engine.Step {
-	reload := func(ctx context.Context, e *engine.Env) error {
-		if !system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", agentNetName)) {
-			return nil // the service step starts it
-		}
-		_, err := e.X.Run(ctx, system.C("systemctl", "restart", agentNetName))
-		return err
+// desiredNet renders the same table for plan, apply and doctor. A box in
+// open mode needs no interface or resolver discovery.
+func desiredNet(ctx context.Context, e *engine.Env, agent string) (string, outboundNet, error) {
+	return netRules(ctx, e, agent, e.Cfg.Host.Firewall.Outbound)
+}
+
+func netRules(ctx context.Context, e *engine.Env, agent, mode string) (string, outboundNet, error) {
+	uids, err := agentUIDs(e.X, agent)
+	if err != nil {
+		return "", outboundNet{}, err
 	}
-	file := func(ctx context.Context, e *engine.Env) (engine.Step, error) {
-		uids, err := agentUIDs(e.X, agent)
-		if err != nil {
-			return engine.Step{}, err
-		}
-		allowed, err := linkLocalUIDs(e.X, uids, e.Cfg.Host.Firewall.LinkLocalAccounts)
-		if err != nil {
-			return engine.Step{}, err
-		}
-		ports, err := sshPorts(ctx, e)
-		if err != nil {
-			return engine.Step{}, err
-		}
-		p, err := wantOutsideAddrs(ctx, e)
+	f := e.Cfg.Host.Firewall
+	allowed, err := linkLocalUIDs(e.X, uids, f.LinkLocalAccounts)
+	if err != nil {
+		return "", outboundNet{}, err
+	}
+	ports, err := sshPorts(ctx, e)
+	if err != nil {
+		return "", outboundNet{}, err
+	}
+	p, err := wantOutsideAddrs(ctx, e)
+	if err != nil {
+		return "", outboundNet{}, err
+	}
+	if mode != config.InternetOnly {
+		return AgentNetRules(uids, allowed, p.want, ports...), outboundNet{}, nil
+	}
+	n, err := outboundFacts(ctx, e)
+	if err != nil {
+		return "", outboundNet{}, err
+	}
+	mdns, err := serviceUIDs(e.X, uids, []linkLocalAccount{{"avahi", "udp", 5353, "mDNS"}})
+	if err != nil {
+		return "", n, err
+	}
+	local, output, chains := n.rules(f, append(allowed, mdns...))
+	return agentTable(uids, allowed, p.want, ports, local, output, chains), n, nil
+}
+
+func agentNetRulesStep(agent string) engine.Step {
+	file := func(rules string) engine.Step {
 		return engine.FileStep("agent-net-rules", engine.File{
-			Path: agentNetRules, Content: []byte(AgentNetRules(uids, allowed, p.want, ports...)), Mode: 0o644,
-			Validate: func(ctx context.Context, e *engine.Env) error {
-				_, err := e.X.Run(ctx, system.C("nft", "--check", "-f", agentNetRules))
-				return err
-			},
-			OnChange: reload,
-		}), err
+			Path: agentNetRules, Content: []byte(rules), Mode: 0o644,
+			Validate: loadNet,
+		})
 	}
 	return engine.Step{
 		Name: "agent-net-rules",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			f, err := file(ctx, e)
+			got, liveErr := liveNet(ctx, e)
+			if removesLimit(e, got) {
+				return engine.Pending("remove the internet-only limit and allow direct connections to private networks"), nil
+			}
+			rules, _, err := desiredNet(ctx, e, agent)
 			if errors.Is(err, system.ErrNoUser) {
-				// Before the first apply: the account's own step comes first.
 				return engine.Pending("create %s", agentNetRules), nil
 			}
 			if err != nil {
 				return engine.Status{}, err
 			}
-			return f.Check(ctx, e)
+			st, err := file(rules).Check(ctx, e)
+			if err != nil || !st.OK {
+				return st, err
+			}
+			if liveErr != nil || netListing(e.X, got) != netListing(e.X, rules) {
+				return engine.Pending("reload %s", agentNetRules), nil
+			}
+			return st, nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			f, err := file(ctx, e)
+			rules, _, err := desiredNet(ctx, e, agent)
 			if err != nil {
 				return err
 			}
-			return f.Apply(ctx, e)
+			// Warn before the load. If DNS breaks, give just the recovery
+			// command, without unrelated exceptions for apt.
+			var warnings []engine.ImpactItem
+			var dnsHints []string
+			if e.Cfg.Host.Firewall.Outbound == config.InternetOnly {
+				warnings = ServiceWarnings(ctx, e)
+				for _, it := range warnings {
+					e.Printf("  warning  %s\n", it.Detail)
+					if it.Subject == "dns" {
+						dnsHints = append(dnsHints, it.Hint)
+					}
+				}
+			}
+			err = file(rules).Apply(ctx, e)
+			var restored dnsRestored
+			if errors.As(err, &restored) {
+				hint := "keelbox network " + e.Cfg.Box + " --open"
+				if len(dnsHints) == 1 {
+					hint = dnsHints[0]
+				}
+				return networkIssue(string(restored) + ".\n  " + hint)
+			}
+			if err != nil {
+				return fmt.Errorf("%w. Run keelbox apply %s", err, e.Cfg.Box)
+			}
+			for _, it := range warnings {
+				e.Printf("  warning  To allow this address, run %s\n", it.Hint)
+			}
+			return nil
 		},
 	}
 }
@@ -323,7 +381,7 @@ func refreshAgentNet(ctx context.Context, e *engine.Env) error {
 // limited the agent alone, fails here until the next apply.
 func verifyAgentNet(ctx context.Context, e *engine.Env) engine.Finding {
 	fix := "keelbox apply " + e.Cfg.Box
-	out, err := system.Output(ctx, e.X, system.C("nft", "list", "table", "inet", "keelbox_agent"))
+	out, err := liveNet(ctx, e)
 	if err != nil || !strings.Contains(out, "fib daddr type local") {
 		return fail("host", "agent-net", "network limits not loaded (systemctl status "+agentNetName+"): "+fix)
 	}
@@ -372,6 +430,14 @@ func verifyAgentNet(ctx context.Context, e *engine.Env) engine.Finding {
 		return fail("host", "agent-net", "the loaded network limits have no rule for "+strings.Join(missing, ", ")+
 			", which "+outsideAddrsPath+" records as reaching this box: "+fix)
 	}
+	rules, n, err := desiredNet(ctx, e, agent)
+	probe := n.probe
+	if err != nil || netListing(e.X, rules) != netListing(e.X, out) {
+		return fail("host", "agent-net", "The live network rules differ from the config or the connected networks. Run "+fix)
+	}
+	if probe.IsValid() && !proveOutbound(ctx, e, probe, out) {
+		return fail("host", "agent-net", "The local connection did not confirm an internet-only refusal. Run "+fix)
+	}
 	where := "an address of this box"
 	switch n := len(recorded); {
 	case n > 3:
@@ -395,6 +461,14 @@ func verifyAgentNet(ctx context.Context, e *engine.Env) engine.Finding {
 	}
 	if len(named) > 0 {
 		detail += "; every port there stays open to " + strings.Join(named, ", ") + ", named in " + linkLocalAccountsKey
+	}
+	if e.Cfg.Host.Firewall.Outbound == config.InternetOnly {
+		detail += ". Internet-only rules match for accounts and forwarded Docker traffic"
+		if probe.IsValid() {
+			detail += ". A local connection was refused"
+		} else {
+			detail += ". No suitable local address for a test"
+		}
 	}
 	return ok("host", "agent-net", detail+")")
 }

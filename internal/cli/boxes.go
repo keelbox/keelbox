@@ -101,6 +101,12 @@ func resolveConfig(cmd string, pos []string, p *prompt.Prompter) (string, error)
 		if isRegistered(arg) {
 			return boxConfigPath(arg), nil
 		}
+		if cmd == "uninstall" && boxNameRe.MatchString(arg) {
+			pending := boxConfigPath(arg) + ".uninstalling"
+			if _, err := os.Stat(pending); err == nil {
+				return pending, nil
+			}
+		}
 		if contains(pendingBoxes(), arg) {
 			return "", notSetUpYet(arg)
 		}
@@ -257,17 +263,23 @@ func listRow(name string) boxRow {
 
 // statusCell marks a box's status and paints the commands in it: a tick
 // for ready, a bang for every state that needs something done (keelbox up
-// to continue, a sign-in left), a cross for a config error, a bullet for a
+// to continue), a cross for a config error, a bullet for a
 // box without a server (parked, destroyed) or with its VM off. The words carry the meaning;
 // the mark and colour help. A command stays whole when the cell wraps.
 func statusCell(st ui.Style, s string) string {
+	// Keep the stored status wording for ls --json.
+	left, ready := strings.CutPrefix(s, stateSignInsLeft+" (")
+	if ready {
+		names, next, _ := strings.Cut(left, "): ")
+		s = "ready, sign in to " + names + ": " + next
+	}
 	if !st.Live {
 		return s
 	}
 	painted := paintCommands(st, s)
 	switch {
-	case s == stateReady:
-		return st.Tick() + " " + s
+	case s == stateReady, ready && !strings.Contains(s, "; "):
+		return st.Tick() + " " + painted
 	case strings.HasPrefix(s, stateBroken):
 		return st.Cross() + " " + painted
 	case strings.HasPrefix(s, stateParked), strings.HasPrefix(s, stateDestroyed), strings.HasPrefix(s, "VM destroyed"), strings.HasPrefix(s, stateStopped):

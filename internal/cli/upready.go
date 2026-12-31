@@ -13,14 +13,13 @@ import (
 // sentences on what the box now is, a card with the ways to start working,
 // and under it what is left to do and how to check the box.
 
-// readyKeyWidth is the key column of the card and of the rows under it:
-// "Phone over SSH".
+// readyKeyWidth is the key column of the card and of the rows under it.
 const readyKeyWidth = 14
 
 // readyMinValue is the narrowest the values beside the keys may get: the
 // width of the guide's URL, which no line breaks. A terminal with less
 // room gets the keys over their values.
-const readyMinValue = len(docsURL + "/guides/sessions")
+const readyMinValue = len(notificationsGuide)
 
 const readyPackages = "Ubuntu packages (keelbox install)"
 
@@ -205,18 +204,18 @@ func reachSentence(ss ui.Style, cfg *config.Config, st upState, reached bool) st
 	if local {
 		lead, it, itLower = "The box is this machine. ", "It", "it"
 	}
-	const open = "SSH stays open subject to your firewall rules"
+	const open = "SSH is open subject to your firewall rules"
 	lan := cfg.PublicSSHMode() == config.PublicSSHLAN
 	joined := !contains(st.Left, "tailscale")
 	switch {
 	case !cfg.Tailscale() && local:
 		return lead + "Without Tailscale its " + open + "."
 	case !cfg.Tailscale():
-		return "Without Tailscale you reach the box over SSH, which stays open subject to your firewall rules."
+		return "Without Tailscale you reach the box over SSH, which is open subject to your firewall rules."
 	case cfg.PublicSSHMode() == config.PublicSSHOpen && joined:
-		return lead + it + " is on your tailnet; " + open + " (host.firewall.public_ssh: open)."
+		return lead + it + " is on your tailnet. " + open + " (host.firewall.public_ssh: open)."
 	case cfg.PublicSSHMode() == config.PublicSSHOpen:
-		return lead + it + " is not on your tailnet yet; " + open + " (host.firewall.public_ssh: open)."
+		return lead + it + " is not on your tailnet yet. " + open + " (host.firewall.public_ssh: open)."
 	case !joined:
 		closes := "It closes after " + login + ", then " + apply
 		if local {
@@ -262,7 +261,7 @@ func startRows(ss ui.Style, cfg *config.Config, st upState) []ui.Line {
 		rows = append(rows, ui.Blank(), ui.Row("Claude app", "Remote Control: the Code tab in the Claude app, or "+
 			ss.Link(ss.Info("claude.ai/code"), "https://claude.ai/code")+". Sessions run on "+box+"."))
 	}
-	return append(append(rows, ui.Blank()), phoneRows(ss, cfg, st)...)
+	return append(rows, ui.Blank(), ui.Row("Alerts", alertHint(ss, cfg, box)))
 }
 
 // remoteControlRuns reports whether Claude Code Remote Control is on and
@@ -272,19 +271,17 @@ func remoteControlRuns(cfg *config.Config, st upState) bool {
 	return cfg.RemoteControl() && !contains(st.Left, config.AgentClaudeCode) && !contains(st.Left, "remote-control")
 }
 
-// phoneRows say how a phone's SSH app reaches the box: over the tailnet
-// once the box is on it, at its address until then. Either way the
-// phone's key goes on the box first, and the guide has the steps.
-func phoneRows(ss ui.Style, cfg *config.Config, st upState) []ui.Line {
-	guide := ui.Row("", ss.URL(docsURL+"/guides/sessions"))
-	if cfg.Tailscale() && !contains(st.Left, "tailscale") {
-		return []ui.Line{ui.Row("Phone over SSH", "add your phone's key to the box first:"), guide}
+// alertHint is the next step for notifications after up or login.
+func alertHint(ss ui.Style, cfg *config.Config, ref string) string {
+	if len(cfg.Notify.Channels) > 0 {
+		return ss.Cmd("keelbox notify test " + ref)
 	}
-	if cfg.Target.Provider == config.ProviderVM {
-		return []ui.Line{ui.Row("Phone over SSH", "once the box is on your tailnet, with your phone's key on it:"), guide}
+	// If even a stacked row is too narrow, omit the scheme from the label.
+	label := notificationsGuide
+	if ss.Cols() < len(label)+4+ui.StackIndent {
+		label = strings.TrimPrefix(label, "https://")
 	}
-	ssh := ss.Cmd(fmt.Sprintf("ssh %s@%s", cfg.Users.Agent.Name, firstNonEmpty(st.Address, cfg.Target.SSH.Host, cfg.Box)))
-	return []ui.Line{ui.Row("Phone over SSH", ssh+" from an SSH app, once your phone's key is on the box:"), guide}
+	return "The box can message your phone when an agent finishes or needs you. " + ss.Link(ss.Info(label), notificationsGuide)
 }
 
 // leftItems is what is left to do, one item a line: each sign-in skipped
@@ -333,11 +330,11 @@ func leftToDo(ss ui.Style, cfg *config.Config, name string) string {
 	login := func(what string) string { return ss.Cmd("keelbox login " + box + " " + what) }
 	switch name {
 	case "tailscale":
+		if cfg.PublicSSHMode() == config.PublicSSHOpen || cfg.Target.Provider == config.ProviderVM {
+			return "join the tailnet, to reach it from your other devices: " + login("tailscale")
+		}
 		if cfg.Target.Provider == config.ProviderLocal {
 			return "join the tailnet: " + login("tailscale") + "; public SSH closes at the next keelbox apply from a machine on the tailnet"
-		}
-		if cfg.Target.Provider == config.ProviderVM {
-			return "join the tailnet, to reach it from your other devices: " + login("tailscale")
 		}
 		return "join the tailnet: " + login("tailscale") + ", then " + ss.Cmd("keelbox apply "+box) + " (closes public SSH)"
 	case "remote-control":

@@ -20,11 +20,23 @@ import (
 // with its UID, primary GID and supplementary groups set by the kernel before
 // exec. Whatever the path resolves to, symlinks included, the operation has
 // exactly the rights that account has; root's are never used.
-func (r *Real) UserFS(name string) FS { return &realUserFS{r: r, name: name} }
+func (r *Real) UserFS(name string) FS {
+	return &realUserFS{r: r, name: name, ctx: context.Background()}
+}
 
 type realUserFS struct {
 	r    *Real
 	name string
+	ctx  context.Context
+}
+
+// WithFSContext bounds the account's child processes by the caller's
+// deadline as well as the timeout for each file operation.
+func WithFSContext(ctx context.Context, files FS) FS {
+	if u, ok := files.(*realUserFS); ok {
+		return &realUserFS{r: u.r, name: u.name, ctx: ctx}
+	}
+	return files
 }
 
 // The scripts are constants: values reach them only as positional
@@ -55,7 +67,8 @@ mkdir -p -- "$1"
 chmod -- "$2" "$1"
 if [ -n "$3" ]; then chgrp -- "$3" "$1"; fi`
 
-	symlinkScript = `exec ln -sfT -- "$2" "$1"`
+	// The account can create a file between Stat and ln. Never force it.
+	symlinkScript = `exec ln -sT -- "$2" "$1"`
 	removeScript  = `exec rm -f -- "$1"`
 )
 
@@ -132,7 +145,7 @@ func (u *realUserFS) run(op string, stdin []byte, script string, args ...string)
 // terminal), from /, with a fixed environment and a time limit.
 // args are what the log line shows, the first being the path.
 func (u *realUserFS) exec(op string, stdin []byte, prog string, argv, args []string) (string, int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), userFSTimeout)
+	ctx, cancel := context.WithTimeout(u.ctx, userFSTimeout)
 	defer cancel()
 	cmd, err := u.command(ctx, op, prog, argv, args)
 	if err != nil {
@@ -182,9 +195,27 @@ func (u *realUserFS) command(ctx context.Context, op, prog string, argv, args []
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = waitDelay
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + acct.HomeDir}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "LANGUAGE=", "HOME=" + acct.HomeDir}
 	cmd.Dir = "/"
 	return cmd, nil
+}
+
+// RunAsOwner re-executes the running binary through the same account
+// boundary as UserFS reads, streaming stdin without buffering it as root.
+func RunAsOwner(ctx context.Context, files FS, stdin io.Reader, args ...string) error {
+	u, ok := files.(*realUserFS)
+	if !ok {
+		return errNoAccount
+	}
+	cmd, err := u.command(ctx, "receive", "/proc/self/exe", args, []string{"project"})
+	if err != nil {
+		return err
+	}
+	if cmd.SysProcAttr.Credential.Uid == 0 {
+		return errNoAccount
+	}
+	cmd.Stdin = stdin
+	return cmd.Run()
 }
 
 const lockScript = `umask 077

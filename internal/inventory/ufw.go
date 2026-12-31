@@ -2,7 +2,9 @@ package inventory
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/system"
@@ -16,22 +18,30 @@ type Inbound struct {
 }
 
 func (r Inbound) TCP(port int) bool {
-	if r.Proto != "" && r.Proto != "tcp" && r.Proto != "any" {
+	return r.Matches(port, "tcp")
+}
+
+func (r Inbound) Matches(port int, proto string) bool {
+	if r.Proto != "" && r.Proto != proto && r.Proto != "any" {
 		return false
 	}
 	if r.Port == "" || r.Port == "any" {
 		return true
 	}
 	for part := range strings.SplitSeq(r.Port, ",") {
-		lo, hi, ranged := strings.Cut(part, ":")
-		if !ranged {
-			hi = lo
-		}
-		if port >= atoi(lo) && port <= atoi(hi) {
+		if lo, hi := portRange(part); port >= lo && port <= hi {
 			return true
 		}
 	}
 	return false
+}
+
+func portRange(part string) (int, int) {
+	lo, hi, ranged := strings.Cut(part, ":")
+	if !ranged {
+		hi = lo
+	}
+	return atoi(lo), atoi(hi)
 }
 
 // UFW prints short rules (22/tcp or 'Nginx Full') and long ones with
@@ -63,6 +73,13 @@ func InboundRules(ctx context.Context, x system.Executor, added string) []Inboun
 		if !strings.HasPrefix(args, "in on ") {
 			args = strings.TrimPrefix(args, "in ")
 			args = strings.TrimPrefix(strings.TrimPrefix(args, "log "), "log-all ")
+		}
+		// Some inputs put the protocol before the source.
+		if strings.HasPrefix(args, "proto ") {
+			_, args, _ = strings.Cut(args, " ")
+			var proto string
+			proto, args, _ = strings.Cut(args, " ")
+			args += " proto " + proto
 		}
 		spec := args
 		if m := longRule.FindStringSubmatch(args + " "); m != nil {
@@ -109,23 +126,89 @@ func InboundRules(ctx context.Context, x system.Executor, added string) []Inboun
 	return rules
 }
 
+// Scope describes restrictions other than the destination port and protocol.
+func (r Inbound) Scope() string {
+	var parts []string
+	if r.From != "" && r.From != "any" && r.From != "0.0.0.0/0" && r.From != "::/0" {
+		parts = append(parts, "from "+r.From)
+	}
+	if r.SourcePort != "" && r.SourcePort != "any" {
+		parts = append(parts, "source port "+r.SourcePort)
+	}
+	if r.Interface != "" {
+		parts = append(parts, "on "+r.Interface)
+	}
+	if r.To != "" && r.To != "any" && r.To != "0.0.0.0/0" && r.To != "::/0" {
+		parts = append(parts, "to "+r.To)
+	}
+	return strings.Join(parts, " ")
+}
+
+// SingleSource reports whether the rule names just one client address.
+func (r Inbound) SingleSource() bool {
+	if r.From == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(r.From); err == nil {
+		return true
+	}
+	prefix, _ := netip.ParsePrefix(r.From)
+	return prefix.IsSingleIP()
+}
+
+// A single blocked client does not make a generally allowed service
+// unreachable. A network refusal still counts, as does a blocked port
+// inside an otherwise allowed range.
 func admitted(rules []Inbound) []string {
 	var out []string
-	seen := map[string]bool{}
+	seen := map[string]*matchedPorts{"tcp": {}, "udp": {}}
 	for _, r := range rules {
-		if r.Action != "allow" && r.Action != "limit" || r.Unknown || r.Port == "" || r.Interface != "" {
+		permit := r.Action == "allow" || r.Action == "limit"
+		if permit && (r.Unknown || r.Scope() != "") {
 			continue
 		}
-		for port := range strings.SplitSeq(r.Port, ",") {
+		if !permit && r.SingleSource() {
+			continue
+		}
+		ports := r.Port
+		if ports == "" || ports == "any" {
+			ports = "1:65535"
+		}
+		for part := range strings.SplitSeq(ports, ",") {
+			first, last := portRange(part)
 			for _, proto := range []string{"tcp", "udp"} {
-				if r.Proto != "" && r.Proto != proto {
-					continue
-				}
-				if k := port + "/" + proto; !seen[k] {
-					seen[k] = true
-					out = append(out, k)
+				if r.Proto == "" || r.Proto == "any" || r.Proto == proto {
+					out = seen[proto].apply(out, first, last, proto, permit)
 				}
 			}
+		}
+	}
+	return out
+}
+
+type matchedPorts [65536]bool
+
+// Mark the first decision for each port. Emit only newly allowed ranges.
+func (seen *matchedPorts) apply(out []string, first, last int, proto string, permit bool) []string {
+	if first < 1 || last >= len(seen) {
+		return out
+	}
+	for p := first; p <= last; {
+		if seen[p] {
+			p++
+			continue
+		}
+		start := p
+		for p <= last && !seen[p] {
+			seen[p] = true
+			p++
+		}
+		if permit {
+			span := strconv.Itoa(start)
+			if p-1 > start {
+				span += ":" + strconv.Itoa(p-1)
+			}
+			out = append(out, span+"/"+proto)
 		}
 	}
 	return out

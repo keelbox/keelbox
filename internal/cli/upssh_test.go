@@ -38,6 +38,9 @@ case "$1" in
   "uname -m") step=arch ;;
   "mktemp -d") step=stage ;;
   *"plan --impact"*) step=review ;;
+  *"keelbox status "*|*"keelbox doctor "*) step=report ;;
+  *"keelbox network --open"*) exit 73 ;;
+  *"keelbox network "*) echo '{"box":"lab","outbound":"internet-only","drift":true}'; exit 0 ;;
   *"KEELBOX_DETACH=1"*) step=apply ;;
   *"is-active"*) step=state ;;
   *"MainPID"*) step=follow ;;
@@ -46,6 +49,10 @@ case "$1" in
   *"tailscale status"*) step=tailnet ;;
   *"auth status"*|*"login status"*) step=agent ;;
   *) echo "Unexpected command" >&2; exit 97 ;;
+esac
+case "$KB_REJOIN/$step" in
+  state/state) echo '1762696862 20261230-010101-abcd active'; exit 0 ;;
+  launch/apply) echo 'keelbox-run: running 20261230-010101-abcd'; exit 0 ;;
 esac
 [ ! -f "$d/signed" ] || step=last-$step
 if [ "$step" = last-state ] && [ -f "$d/launched" ]; then step=last-clock; fi
@@ -146,7 +153,7 @@ func TestUpSSHRefused(t *testing.T) {
 				t.Setenv("KB_ERROR", "always")
 			}
 			o, pos, err := parse("up", []string{"lab", "--provider", "ssh", "--host", "192.0.2.10", "--ssh-user", "ubuntu",
-				"--host-key", hostKeyFP, "--ssh-key", key, "--skip-sign-in", "--yes", "--git-name", "", "--git-email", ""}, &out)
+				"--host-key", hostKeyFP, "--ssh-key", key, "--outbound", "open", "--skip-sign-in", "--yes", "--git-name", "", "--git-email", ""}, &out)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,6 +178,13 @@ func TestUpSSHRefused(t *testing.T) {
 			}
 			if tc.step == "inspect" {
 				checkUpConnections(t, string(calls))
+				// Start a new command with no in-memory contact from up.
+				t.Setenv("KB_STEP", "last-state")
+				_ = os.Remove(filepath.Join(stub.dir, "refused"))
+				_ = os.Remove(filepath.Join(stub.dir, "launched"))
+				if code, _, msg := run("apply", "lab"); code != 0 || strings.Count(msg, "refused a new") != 1 {
+					t.Errorf("Apply immediately after up: exit %d, %s", code, msg)
+				}
 			}
 			if tc.code == 0 && (!saysSetUp(out.String(), "lab") || strings.Contains(out.String(), "not checked")) {
 				t.Errorf("Setup did not finish.\n%s", out.String())
@@ -230,5 +244,75 @@ func TestSSHRetryOnlyForTheSameAddressAndPort(t *testing.T) {
 		if waited := notices.Len() != 0; waited != (a.host == s.Host && a.port == s.Port) {
 			t.Fatalf("After connecting to %s, waited %t.", a, waited)
 		}
+	}
+	// A second check in doctor should not wait again for a port still down.
+	if _, err := s.Output(ctx, "mktemp -d"); !errors.Is(err, provider.ErrSSHRefused) || strings.Count(notices.String(), "refused a new") != 1 {
+		t.Fatalf("Repeated refusal: %v, %s", err, notices.String())
+	}
+}
+
+func TestBoxSSHRetry(t *testing.T) {
+	old := quietFor
+	quietFor = time.Millisecond
+	t.Cleanup(func() { quietFor = old })
+	for _, tc := range []struct {
+		cmd, contact, step, failure string
+		code, waits                 int
+	}{
+		{"apply", "recent", "state", "once", 0, 1},
+		{"apply", "recent", "state", "always", 1, 1},
+		{"apply", "recent", "apply", "remote", 1, 0},
+		{"apply", "none", "arch", "once", 0, 1},
+		{"doctor", "recent", "arch", "once", 0, 1},
+		{"doctor", "none", "stage", "once", 0, 1},
+		{"status", "recent", "arch", "once", 0, 1},
+		{"status", "none", "stage", "once", 0, 1},
+		{"status", "none", "arch", "always", 1, 0},
+		{"status", "expired", "arch", "always", 1, 0},
+		{"status", "future", "arch", "always", 1, 0},
+		{"status", "other port", "arch", "always", 1, 0},
+		{"status", "other host", "arch", "always", 1, 0},
+		{"status", "recent", "arch", "timeout", 1, 0},
+		{"status", "recent", "arch", "key", 1, 0},
+	} {
+		t.Run(strings.Join([]string{tc.cmd, tc.contact, tc.step, tc.failure}, "/"), func(t *testing.T) {
+			cfg := setUpBox(t)
+			register(t, config.Starter{Box: cfg.Box, Provider: viaSSH, SSHHost: cfg.Target.SSH.Host, Keys: []string{labKey}})
+			stub := stubSSH(t)
+			stub.write("ssh", upSSHStub, 0700)
+			stub.write("scp", "#!/bin/sh\nexit 0\n", 0700)
+			if tc.contact != "none" {
+				if code, out, msg := run("apply", "lab"); code != 0 {
+					t.Fatalf("First apply failed: %s %s", out, msg)
+				}
+				n, ok := loadAppliedNote(cfg.Box)
+				if !ok {
+					t.Fatal("No record of the successful apply.")
+				}
+				switch tc.contact {
+				case "expired":
+					n.At = n.At.Add(-3 * time.Minute)
+				case "future":
+					n.At = n.At.Add(time.Minute)
+				case "other port":
+					n.SSHPort++
+				case "other host":
+					n.SSHHost = "192.0.2.11"
+				}
+				n.save(cfg.Box)
+			}
+			stub.write("calls", "", 0600)
+			t.Setenv("KB_STEP", tc.step)
+			t.Setenv("KB_ERROR", tc.failure)
+			code, out, msg := run(tc.cmd, "lab")
+			calls, _ := os.ReadFile(filepath.Join(stub.dir, "calls"))
+			want := 1 + tc.waits
+			if tc.step == "state" && tc.code == 0 {
+				want++ // The second state read follows launch.
+			}
+			if code != tc.code || strings.Count(msg, "refused a new") != tc.waits || strings.Count(string(calls), " "+tc.step+" ") != want {
+				t.Errorf("Exit %d.\n%s\n%s\n%s", code, calls, out, msg)
+			}
+		})
 	}
 }

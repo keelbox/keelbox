@@ -3,18 +3,26 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/modules"
+	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/ui"
 	"github.com/keelbox/keelbox/internal/watch"
 )
 
@@ -33,7 +41,7 @@ func TestApplyRecordsSizeWithoutCountingAChange(t *testing.T) {
 	}
 	x.OK("nproc", "4")
 	out.Reset()
-	if Plan(t.Context(), e, mods, &out) != 0 || !strings.Contains(out.String(), "No changes.") {
+	if Plan(t.Context(), e, mods, options{}, &out) != 0 || !strings.Contains(out.String(), "No changes.") || strings.Contains(out.String(), "  =  ") {
 		t.Fatal(out.String())
 	}
 	if st, _ := watch.ReadState(x); st.Size == nil || st.Size.CPUs != 2 || !st.Heartbeat.IsZero() {
@@ -83,6 +91,44 @@ func TestApplyRecordsTheSizeItStartedWith(t *testing.T) {
 type appliedHost struct{ modules.Host }
 
 func (appliedHost) Steps(*engine.Env) []engine.Step { return nil }
+
+type sshStateHost struct{ modules.Host }
+
+func (h sshStateHost) Steps(e *engine.Env) []engine.Step {
+	return slices.DeleteFunc(h.Host.Steps(e), func(s engine.Step) bool { return s.Name != "public-ssh-state" })
+}
+
+func TestPublicSSHReopening(t *testing.T) {
+	e, x := localFirewallEnv(t)
+	e.SSHConnection = "192.168.1.1 50000 192.168.1.2 22"
+	e.Cfg.Users.Agent.Permissions = "full"
+	x.AddFile(modules.PublicSSHStatusPath, `{"state":"closed","ports":[22]}`, 0644)
+	x.OK("tailscale status --json", `{"BackendState":"Running","Self":{"TailscaleIPs":["100.100.1.1"]}}`)
+	x.OK("ufw status verbose", "Status: active\nDefault: deny (incoming), allow (outgoing)\n")
+	mods := []engine.Module{sshStateHost{}}
+	const fix = " To close it again, run keelbox apply acme from a computer on your tailnet."
+	const plan = "This apply reopens SSH to the internet." + fix
+	var out bytes.Buffer
+	ctx := t.Context()
+	if code := Plan(ctx, e, mods, options{}, &out); code != 0 || !strings.Contains(out.String(), plan) {
+		t.Fatalf("Plan exited %d. Got %s", code, out.String())
+	}
+	out.Reset()
+	code := PlanImpact(ctx, e, mods, false, &out)
+	first, cuts := strings.Index(out.String(), plan), strings.Index(out.String(), "Cuts off")
+	if code != 0 || first < 0 || first > cuts || strings.Contains(out.String(), "--adopt") || !firstApplyGate(ctx, e, mods, &out) {
+		t.Fatalf("Expected the reopening before the LAN advice with no gate. Got %d and %s", code, out.String())
+	}
+	out.Reset()
+	const result = "SSH is open again to the internet." + fix
+	if code := Apply(ctx, e, mods, "", &out, &out); code != 0 || !strings.Contains(out.String(), result) || strings.Contains(out.String(), "stays open") {
+		t.Fatalf("Apply exited %d. Got %s", code, out.String())
+	}
+	out.Reset()
+	if code := Apply(ctx, e, mods, "", &out, &out); code != 0 || strings.Contains(out.String(), "open again") {
+		t.Fatalf("Repeat apply exited %d. Got %s", code, out.String())
+	}
+}
 
 func TestApplyWarnsAboutSSHOverride(t *testing.T) {
 	e, _ := gateEnv(t)
@@ -156,6 +202,53 @@ func TestApplyReportsEffectiveAccess(t *testing.T) {
 	}
 }
 
+type planModule struct {
+	inUse
+	name  string
+	steps []engine.Step
+}
+
+func (m planModule) Name() string                    { return m.name }
+func (m planModule) Steps(*engine.Env) []engine.Step { return m.steps }
+
+func TestPlanShowsChangesAndErrors(t *testing.T) {
+	e, _ := gateEnv(t)
+	ok := engine.Step{Name: "present", Check: func(context.Context, *engine.Env) (engine.Status, error) {
+		return engine.Converged(), nil
+	}}
+	bad := engine.Step{Name: "unreadable", Check: func(context.Context, *engine.Env) (engine.Status, error) {
+		return engine.Status{}, errors.New("read failed")
+	}}
+	mods := []engine.Module{
+		planModule{name: "complete", steps: []engine.Step{ok}},
+		planModule{name: "mixed", steps: []engine.Step{ok, bad}},
+		inUse{},
+	}
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		code := Plan(t.Context(), e, mods, options{verbose: verbose}, &out)
+		got := out.String()
+		if code != 1 || strings.Contains(got, "\ncomplete\n") != verbose || strings.Contains(got, "  =  present") != verbose ||
+			!strings.Contains(got, "\nmixed\n") || !strings.Contains(got, "  !  unreadable") || !strings.Contains(got, "check failed: read failed") ||
+			!strings.Contains(got, "\nhost\n  +  firewall") || !strings.Contains(got, "1 to change, 2 unchanged, 1 check error.") {
+			t.Errorf("verbose %t, exit %d: %s", verbose, code, got)
+		}
+		out.Reset()
+		code = Plan(t.Context(), e, mods, options{verbose: verbose, json: true}, &out)
+		var report struct {
+			Box   string
+			Steps []struct {
+				Step, Error, Detail string
+				OK                  bool
+			}
+		}
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 1 || report.Box != "acme" || len(report.Steps) != 4 ||
+			!report.Steps[0].OK || report.Steps[1].Step != "present" || report.Steps[2].Error != "read failed" || report.Steps[3].Detail != "ufw: enable" {
+			t.Errorf("verbose %t, exit %d, %v: %s", verbose, code, err, out.String())
+		}
+	}
+}
+
 func TestLocalSudoPreservesSSHClient(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", "203.0.113.5 50000 192.0.2.10 22")
 	for _, cmd := range []string{"plan", "apply"} {
@@ -164,6 +257,187 @@ func TestLocalSudoPreservesSSHClient(t *testing.T) {
 		args := sudoCalls[len(sudoCalls)-1]
 		if !strings.Contains(strings.Join(args, " "), "--preserve-env=SSH_CONNECTION") || strings.Contains(strings.Join(args, " "), "KEELBOX_SSH_CONNECTION") {
 			t.Errorf("The local %s must keep the shell connection separate from the remote login. Got %q.", cmd, args)
+		}
+	}
+}
+
+func TestStatusAfterRollback(t *testing.T) {
+	e, _ := gateEnv(t)
+	e.Cfg.ApplyDefaults()
+	x := e.X.(*system.Fake)
+	now := time.Now().UTC()
+	for i, r := range []logbook.Record{
+		{Keelbox: "v0.8.0", Release: "2026.9.1", Result: "ok"},
+		{Keelbox: "v0.7.0", Release: "2026.8.1", Result: "ok", Changes: []engine.Change{{Module: "logbook", Step: "keelbox-binary"}}},
+		{Keelbox: "v0.9.0", Release: "2026.10.1", Result: "failed"},
+	} {
+		r.Box, r.Time = "acme", now.Add(time.Duration(i-3)*time.Minute)
+		if err := logbook.Append(x, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if Status(t.Context(), e, &out) != 0 || !strings.Contains(out.String(), "keelbox    v0.7.0, release 2026.8.1") || !strings.Contains(out.String(), ", failed, 0 changes") {
+		t.Errorf("status after rollback and failed upgrade:\n%s", out.String())
+	}
+	out.Reset()
+	var s snapshot.Status
+	if StatusJSON(t.Context(), e, &out) != 0 || json.Unmarshal(out.Bytes(), &s) != nil || s.Keelbox != "v0.7.0" || s.Release != "2026.8.1" || s.LastApply == nil || s.LastApply.Result != "failed" {
+		t.Errorf("status JSON: %s", out.String())
+	}
+	// A later failure can also come after the binary has been installed.
+	r := logbook.Record{Time: now, Box: "acme", Keelbox: "v0.9.0", Release: "2026.10.1", Result: "failed",
+		Changes: []engine.Change{{Module: "logbook", Step: "keelbox-binary"}}}
+	if err := logbook.Append(x, r); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if Status(t.Context(), e, &out) != 0 || !strings.Contains(out.String(), "keelbox    v0.9.0, release 2026.8.1") {
+		t.Errorf("failed after replacing binary: %s", out.String())
+	}
+}
+
+func TestStatusDatesScheduledDoctor(t *testing.T) {
+	e, _ := gateEnv(t)
+	e.Cfg.ApplyDefaults()
+	x := e.X.(*system.Fake)
+	now := time.Now().UTC()
+	r := logbook.Record{Time: now.Add(-time.Minute), Box: "acme", Result: "ok", Changes: []engine.Change{{Step: "firewall"}}}
+	if err := logbook.Append(x, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.Write(x, snapshot.Status{Host: &snapshot.Host{CPUs: 2, Memory: 4 << 30}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []bool{true, false} {
+		at := now
+		if stale {
+			at = now.Add(-time.Hour)
+		}
+		b, _ := json.Marshal(doctorrun.Last{Time: at, Failures: 1, Warnings: 1})
+		x.AddFile(doctorrun.LastPath, string(b), 0644)
+		var out bytes.Buffer
+		Status(t.Context(), e, &out)
+		got := out.String()
+		if strings.Contains(got, "older than the last apply") != stale || strings.Contains(got, "keelbox doctor acme") != stale || strings.Contains(got, "1 failure, 1 warning") == stale || !strings.Contains(got, ", 1 change\n") || !strings.Contains(got, "2 CPUs,") || strings.Contains(got, "watchdog") || strings.Contains(got, "watch run") {
+			t.Errorf("stale %t: %s", stale, got)
+		}
+	}
+}
+
+type findingsModule struct {
+	inUse
+	findings []engine.Finding
+}
+
+func (m findingsModule) Steps(*engine.Env) []engine.Step                      { return nil }
+func (m findingsModule) Verify(context.Context, *engine.Env) []engine.Finding { return m.findings }
+
+func TestDoctorShortRowsAndFailureRecap(t *testing.T) {
+	e, _ := gateEnv(t)
+	const fix = "ufw is inactive, so run keelbox apply acme"
+	fs := []engine.Finding{
+		{Module: "host", Check: "firewall-active", Level: engine.LevelFail, Detail: fix},
+		{Module: "host", Check: "agent-net", Level: engine.LevelOK, Detail: strings.Repeat("details ", 24) + "end"},
+		{Module: "host", Check: "io-weight", Level: engine.LevelOK, Detail: "IO weight has no effect on sda: only the bfq scheduler honours it"},
+		{Module: "watch", Check: "boot-marker", Level: engine.LevelOK, Detail: "active"},
+		{Module: "watch", Check: "event-queue", Level: engine.LevelOK, Detail: "0 queued"},
+		{Module: "agents", Check: "codex", Level: engine.LevelOK, Detail: "codex-cli 0.180.0"},
+	}
+	var out bytes.Buffer
+	report := ui.NewReport(&out, ui.Style{}, false)
+	code := Doctor(t.Context(), e, []engine.Module{findingsModule{findings: fs}}, false, report)
+	fmt.Fprintln(report, "\nsign-in")
+	report.Close()
+	got := out.String()
+	if code != 1 || strings.Count(got, fix) != 2 || strings.LastIndex(got, fix) < strings.Index(got, "sign-in") || !strings.Contains(got, "5 ok, 0 warnings, 1 failure.") {
+		t.Errorf("missing final failure: %s", got)
+	}
+	for _, word := range []string{"details", "has no effect", "boot-marker", "event-queue", "codex-cli"} {
+		if strings.Contains(got, word) {
+			t.Errorf("unexpected %s in %s", word, got)
+		}
+	}
+	out.Reset()
+	Doctor(t.Context(), e, []engine.Module{findingsModule{findings: fs}}, true, &out)
+	for _, f := range fs[1:3] {
+		if !strings.Contains(out.String(), f.Detail) {
+			t.Errorf("verbose doctor omitted %s details: %s", f.Check, out.String())
+		}
+	}
+}
+
+func TestPlanTotalsAndTerminalRows(t *testing.T) {
+	e, _ := gateEnv(t)
+	st := ui.Style{Live: true, Colour: true, UTF8: true, Width: 48}
+	var out bytes.Buffer
+	report := ui.NewReport(&out, st, false)
+	change := engine.Step{Name: "admin-sudo-group", Check: func(context.Context, *engine.Env) (engine.Status, error) {
+		return engine.Pending("add admin to the sudo group so the owner can manage this machine"), nil
+	}}
+	code := Plan(t.Context(), e, []engine.Module{planModule{name: "host", steps: []engine.Step{change}}}, options{}, report)
+	report.Close()
+	got := out.String()
+	visible := ui.Strip(got)
+	if code != 0 || strings.Count(visible, "1 to change, 0 unchanged") != 2 || strings.Index(visible, "1 to change") > strings.Index(visible, "admin-sudo-group") || !strings.Contains(got, st.Bold("host")) || !strings.Contains(got, st.Accent("+")) || !fits(got, st.Cols()) {
+		t.Errorf("plan:\n%s", got)
+	}
+}
+
+func TestRollbackSummary(t *testing.T) {
+	x := system.NewFake()
+	started := time.Now().UTC()
+	rec := logbook.Record{Time: started.Add(-time.Minute), Box: "lab", Keelbox: "v0.8.0", Result: "ok"}
+	var out bytes.Buffer
+	if err := logbook.Append(x, rec); err != nil {
+		t.Fatal(err)
+	}
+	rollbackSummary(x, "lab", started, &out)
+	if strings.Contains(out.String(), "v0.8.0") || !strings.Contains(out.String(), "keelbox ssh lab -- keelbox version") {
+		t.Errorf("used an old record: %s", out.String())
+	}
+	out.Reset()
+	rec.Time, rec.Keelbox = started.Add(time.Second), "v0.7.0"
+	if err := logbook.Append(x, rec); err != nil {
+		t.Fatal(err)
+	}
+	rollbackSummary(x, "lab", started, &out)
+	if !strings.Contains(out.String(), "lab now runs keelbox v0.7.0.") || !strings.Contains(out.String(), "agent CLIs, projects, containers, volumes and sign-ins") {
+		t.Errorf("missing version or limits: %s", out.String())
+	}
+}
+
+func TestRollbackProgressOverSSH(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux binary")
+	}
+	cfg := setUpBox(t)
+	stub := stubSSH(t)
+	stub.write("scp", "#!/bin/sh\nexit 0\n", 0755)
+	stub.write("session", `#!/bin/sh
+case "$1" in
+  'uname -m') uname -m ;;
+  'mktemp -d') echo /tmp/tmp.abc ;;
+  *rollback*) cat <<'LOG'
+keelbox apply: lab (release 2026.8.1, Ubuntu 24.04 amd64)
+
+host
+  ok  packages
+  change  hostname: set hostname
+Applied 1 change in 1s.
+lab now runs keelbox v0.7.0.
+LOG
+;;
+  *) exit 97 ;;
+esac
+`, 0755)
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		o := options{style: ui.Style{Live: true, UTF8: true, Width: 80}, verbose: verbose}
+		code, _ := runProvider(t.Context(), "rollback", cfg, o, "", cfg.Target.Provider, &out, &out)
+		screen := ui.Screen(out.String())
+		if code != 0 || strings.Contains(screen, "ok  packages") != verbose || strings.Contains(screen, "Hardening the server") == verbose || !strings.HasSuffix(screen, "lab now runs keelbox v0.7.0.\n") {
+			t.Errorf("rollback %d, verbose %t: %s", code, verbose, screen)
 		}
 	}
 }
@@ -191,7 +465,7 @@ func TestLocalSSHAfterSudo(t *testing.T) {
 		{"14 1000 dtach\n14 1 0 login", conn, true},
 		{"14 1000 abduco\n14 1 0 login", "", true},
 		{"1 1000 abduco", conn, true},
-		{"1 0 su\n14 1 0 sshd", conn, true}, // The daemon is unrelated.
+		{"1 0 su\n14 1 0 sshd", conn, true}, // unrelated daemon
 		{"14 0 su\n14 1 0 sshd-session", conn, false},
 		{"14 0 su\n14 1 0 sshd-session", "", true},
 		{"14 0 login\n14 1 0 tailscaled", conn, false},
@@ -218,15 +492,16 @@ func TestLocalSSHAfterSudo(t *testing.T) {
 		{"1 0 login", "", false},
 		{"1 0 login", conn, true},
 		{"1 0 lxd-agent", conn, true},
+		{"1 0 sshd", "127.0.0.1 50000 192.0.2.10 22", true},
+		{"1 0 sshd", "::ffff:127.0.0.1 50000 ::1 22", true},
 		{"1 0 sshd", conn, false},
 		{"1 0 sshd", "invalid 50000 192.0.2.10 22", true},
-		{"1 0 sshd", "::ffff:127.0.0.2 50000 192.0.2.10 22", true},
 		{"0 0 bash", "", false},
 		{"0 0 bash", conn, true},
 		{"11 0 bash", "", true},
-		{"11 0 login", "", true},
-		{"9 0 login", "", true},
 		{"11 0 bash", conn, true},
+		{"11 0 login", "", true}, // a cycle
+		{"9 0 login", "", true},  // a missing parent
 		{"9 0 bash", "", true},
 		{"9 0 bash", conn, true},
 		{"bad 0 bash", "", true},
@@ -240,105 +515,64 @@ func TestLocalSSHAfterSudo(t *testing.T) {
 			e.X.(*system.Fake).OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 12 0 sudo\n12 11 1000 bash\n11 %s\n", os.Getpid(), tt.parent))
 		}
 		setSSHSession(t.Context(), e)
-		if e.SSHConnection != "" || e.LocalSSHConnection != tt.peer || e.SSHClientUnknown != tt.unknown {
+		want := tt.peer
+		if tt.unknown {
+			want = ""
+		}
+		if e.SSHConnection != "" || e.LocalSSHConnection != want || e.SSHClientUnknown != tt.unknown {
 			t.Errorf("Wrong SSH admission facts for %+v. Got %q, %q and %t.", tt, e.SSHConnection, e.LocalSSHConnection, e.SSHClientUnknown)
 		}
 	}
 }
 
-const sudoShell = "50 0 keelbox\n50 40 0 sudo\n40 30 0 sudo\n30 20 1000 bash\n20 "
-
-func localSessionEnv(t *testing.T, chain, conn string) (*engine.Env, *system.Fake) {
-	t.Helper()
-	t.Setenv("SSH_CONNECTION", conn)
-	e, x := localFirewallEnv(t)
-	x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d %s\n1 0 0 systemd\n", os.Getpid(), chain))
-	setSSHSession(t.Context(), e)
-	return e, x
-}
-
 // A saved rule on an inactive firewall admits only another computer.
 // Even --adopt must stop unless the chain shows a local session.
 func TestLocalSSHAncestry(t *testing.T) {
-	const gnome = sudoShell + "10 1000 gnome-terminal-\n10 1 1000 systemd"
+	const shell = "50 0 keelbox\n50 40 0 sudo\n40 30 0 sudo\n30 20 1000 bash\n20 "
+	const desktop = shell + "10 1000 gnome-terminal-\n10 1 1000 systemd"
+	const ssh = shell + "15 1000 sshd-session\n15 10 0 sshd-session\n10 1 0 sshd"
 	for _, tt := range []struct {
-		name, chain string
-		unknown     bool
+		name, chain, conn string
+		unknown           bool
 	}{
-		{"zellij", sudoShell + "15 1000 bash\n15 1 1000 zellij", true},
-		{"dtach", sudoShell + "1 1000 dtach", true},
-		{"abduco", sudoShell + "1 1000 abduco", true},
+		{"zellij", shell + "15 1000 bash\n15 1 1000 zellij", "", true},
+		{"dtach", shell + "1 1000 dtach", "", true},
+		{"abduco", shell + "1 1000 abduco", "", true},
 		// setsid and nohup both exec the command. Its original parent has exited.
-		{"setsid nohup", sudoShell + "1 1000 bash", true},
-		{"systemd unit", "1 0 keelbox", true},
-		{"cron", "30 0 keelbox\n30 20 0 sh\n20 10 0 CRON\n10 1 0 cron", true},
-		{"tmux at console", sudoShell + "15 1000 tmux: server\n15 10 1000 bash\n10 1 0 login", true},
-		{"serial console", sudoShell + "1 0 login", false},
-		{"ttyd", sudoShell + "10 0 login\n10 1 0 ttyd", true},
-		{"telnetd", sudoShell + "10 0 login\n10 1 0 telnetd", true},
-		{"GNOME Terminal", gnome, true},
-		{"GNOME Terminal with GDM", gnome + "\n11 12 0 gdm-session-wor\n12 1 0 gdm3", true},
-		{"xrdp", sudoShell + "15 1000 xterm\n15 10 1000 xfce4-session\n10 1 0 xrdp-sesman", true},
-		{"user service", sudoShell + "1 1000 systemd", true},
-		{"root service", "10 0 keelbox\n10 1 0 systemd", true},
-		{"lxc exec VM", "30 0 keelbox\n30 20 0 sudo\n20 10 0 su\n10 1 0 lxd-agent", false},
-		{"Incus VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 incus-agent", false},
-		{"QEMU VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 qemu-ga", false},
-		{"lxc exec container", "20 0 keelbox\n20 0 0 sh", false},
-		{"container daemon", "20 0 keelbox\n20 1 0 sh", true},
-		{"non-root login", sudoShell + "1 1000 login", true},
-		{"non-root agent", sudoShell + "1 1000 lxd-agent", true},
-		{"agent under another process", sudoShell + "10 0 qemu-ga\n10 1 0 sh", true},
+		{"setsid nohup", shell + "1 1000 bash", "", true},
+		{"stale address", shell + "1 1000 new-server", "192.0.2.5 50000 192.0.2.10 22", true},
+		{"systemd unit", "1 0 keelbox", "", true},
+		{"cron", "30 0 keelbox\n30 20 0 sh\n20 10 0 CRON\n10 1 0 cron", "", true},
+		{"tmux at console", shell + "15 1000 tmux: server\n15 10 1000 bash\n10 1 0 login", "", true},
+		{"serial console", shell + "1 0 login", "", false},
+		{"ttyd", shell + "10 0 login\n10 1 0 ttyd", "", true},
+		{"telnetd", shell + "10 0 login\n10 1 0 telnetd", "", true},
+		{"GNOME Terminal", desktop, "", true},
+		{"GNOME Terminal with GDM", desktop + "\n11 12 0 gdm-session-wor\n12 1 0 gdm3", "", true},
+		{"xrdp", shell + "15 1000 xfce4-terminal\n15 10 1000 xfce4-session\n10 1 0 xrdp-sesman", "", true},
+		{"ssh localhost IPv4", ssh, "127.0.0.1 50000 127.0.0.1 22", true},
+		{"ssh localhost IPv6", ssh, "::1 50000 ::1 22", true},
+		{"user service", shell + "1 1000 systemd", "", true},
+		{"root service", "10 0 keelbox\n10 1 0 systemd", "", true},
+		{"lxc exec VM", "30 0 keelbox\n30 20 0 sudo\n20 10 0 su\n10 1 0 lxd-agent", "", false},
+		{"Incus VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 incus-agent", "", false},
+		{"QEMU VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 qemu-ga", "", false},
+		{"lxc exec container", "20 0 keelbox\n20 0 0 sh", "", false},
+		{"container daemon", "20 0 keelbox\n20 1 0 sh", "", true},
+		{"non-root login", shell + "1 1000 login", "", true},
+		{"non-root agent", shell + "1 1000 lxd-agent", "", true},
+		{"nested guest agent", shell + "10 0 qemu-ga\n10 1 0 sh", "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e, x := localSessionEnv(t, tt.chain, "")
+			t.Setenv("SSH_CONNECTION", tt.conn)
+			e, x := localFirewallEnv(t)
+			x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d %s\n1 0 0 systemd\n", os.Getpid(), tt.chain))
 			x.OK("ufw show added", "ufw allow from 192.0.2.5 to any port 22 proto tcp\n")
+			setSSHSession(t.Context(), e)
 			e.Adopt = true
 			err := modules.CheckApplyAccess(t.Context(), e)
-			if e.SSHClientUnknown != tt.unknown || (err != nil) != tt.unknown || err != nil && !strings.Contains(err.Error(), "yours is unknown") {
+			if e.LocalSSHConnection != "" || e.SSHClientUnknown != tt.unknown || (err != nil) != tt.unknown || err != nil && !strings.Contains(err.Error(), "yours is unknown") {
 				t.Fatalf("Got unknown=%t and %v for this chain:\n%s", e.SSHClientUnknown, err, tt.chain)
-			}
-		})
-	}
-}
-
-func TestLocalSSHUntrustedAddress(t *testing.T) {
-	const monitor = sudoShell + "10 1000 sshd-session\n10 1 0 sshd-session"
-	const detached = sudoShell + "1 1000 future-editor"
-	for _, tt := range []struct{ name, chain, client, server, port string }{
-		{"ssh localhost IPv4", monitor, "127.0.0.1", "127.0.0.1", "22"},
-		{"ssh localhost IPv6", monitor, "::1", "::1", "22"},
-		{"stale client", detached, "203.0.113.5", "192.0.2.10", "22"},
-		{"stale client on second port", detached, "203.0.113.5", "192.0.2.10", "2222"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			conn := tt.client + " 50000 " + tt.server + " " + tt.port
-			e, x := localSessionEnv(t, tt.chain, conn)
-			if !e.SSHClientUnknown || e.LocalSSHConnection != conn {
-				t.Fatalf("Expected an unknown client with the inherited connection. Got %t and %q.", e.SSHClientUnknown, e.LocalSSHConnection)
-			}
-			e.Adopt = true
-			if tt.client == "::1" {
-				x.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
-			}
-			if tt.port == "2222" {
-				if err := modules.CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "yours is unknown") {
-					t.Fatalf("Opening port 22 leaves the inherited port unprotected. Got %v.", err)
-				}
-			}
-			rule := "ufw allow from 192.0.2.5 to any port " + tt.port + " proto tcp\n"
-			// Even a rule for the inherited address says nothing about the current client.
-			for _, extra := range []string{"", "ufw allow from " + tt.client + " to any port " + tt.port + " proto tcp\n"} {
-				x.OK("ufw show added", extra+rule)
-				err := modules.CheckApplyAccess(t.Context(), e)
-				if err == nil || !strings.Contains(err.Error(), "yours is unknown") ||
-					strings.Contains(err.Error(), tt.client) || strings.Contains(err.Error(), "prepend allow from") {
-					t.Fatalf("Expected a stop without advice to allow one address. Got %v.", err)
-				}
-			}
-			x.OK("ufw show added", rule+"ufw allow "+tt.port+"/tcp\n")
-			if err := modules.CheckApplyAccess(t.Context(), e); err != nil {
-				t.Fatalf("An open rule on the inherited port should allow setup. Got %v.", err)
 			}
 		})
 	}
@@ -352,20 +586,117 @@ func localFirewallEnv(t *testing.T) (*engine.Env, *system.Fake) {
 	x.OK("sshd -T", "port 22\n")
 	x.OK("systemctl show -p ActiveState ssh.socket", "ActiveState=active\n")
 	x.OK("systemctl show -p Listen -p ActiveState ssh.socket", "Listen=22 (Stream)\nActiveState=active\n")
+	x.OK("ss -Hltunp", `tcp LISTEN 0 128 *:22 *:* users:(("sshd",pid=5,fd=3))`)
 	x.AddFile("/etc/default/ufw", "IPV6=yes\n", 0o644)
 	x.OK("ufw status verbose", "Status: inactive\n")
 	x.OK("ufw show added", "(None)\n")
 	return e, x
 }
 
+func TestLocalTailscaleSSHReview(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "100.80.1.2 50000 100.101.102.103 22")
+	e, x := localFirewallEnv(t)
+	x.OK("ufw show added", "ufw deny 22/tcp\n")
+	for _, monitor := range []string{"tailscaled", "dropbear", "sshd"} {
+		x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 12 0 sudo\n12 11 1000 bash\n11 1 0 %s\n", os.Getpid(), monitor))
+		setSSHSession(t.Context(), e)
+		err := modules.CheckApplyAccess(t.Context(), e)
+		var consent *modules.AccessConsent
+		if monitor == "tailscaled" {
+			if !errors.As(err, &consent) || !strings.Contains(err.Error(), "Tailscale SSH bypasses") || !strings.Contains(err.Error(), "before stopping Tailscale") {
+				t.Errorf("Review the host's SSH restriction separately from Tailscale SSH: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "sudo ufw prepend allow from 100.80.1.2") {
+			t.Errorf("%s still needs admission through UFW: %v", monitor, err)
+		}
+	}
+}
+
+func TestLocalSSHDetachedPort(t *testing.T) {
+	e, x := localFirewallEnv(t)
+	t.Setenv("SSH_CONNECTION", "203.0.113.5 50000 192.0.2.10 2222")
+	x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 1 1000 tmux: server\n", os.Getpid()))
+	x.OK("ufw status verbose", "Status: active\nDefault: deny (incoming), allow (outgoing)\n")
+	x.OK("ufw show added", "ufw allow 22/tcp\nufw allow from 203.0.113.5 to any port 2222 proto tcp comment 'keelbox allow old'\n")
+	setSSHSession(t.Context(), e)
+	e.Adopt = true
+	const reason = `This apply would remove the UFW rule "keelbox allow old" from 203.0.113.5 covering SSH on 2222/tcp.`
+	if err := modules.CheckApplyAccess(t.Context(), e); err == nil || !strings.HasPrefix(err.Error(), reason) || !strings.Contains(err.Error(), "yours is unknown") || x.Ran("ss ") {
+		t.Fatalf("The inherited port can stop a removal without trusting the stale address or probing again. Got %v.", err)
+	}
+}
+
+func detachedFirewallEnv(t *testing.T, conn string) (*engine.Env, *system.Fake) {
+	t.Helper()
+	e, x := localFirewallEnv(t)
+	t.Setenv("SSH_CONNECTION", conn)
+	x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 12 0 sudo\n12 11 1000 bash\n11 1 1000 zellij\n", os.Getpid()))
+	setSSHSession(t.Context(), e)
+	if !e.SSHClientUnknown || e.LocalSSHConnection != "" {
+		t.Fatal("The detached shell has no known client.")
+	}
+	return e, x
+}
+
+func TestLocalSSHSecondPort(t *testing.T) {
+	const (
+		dropbear = `tcp LISTEN 0 128 *:2222 *:* users:(("dropbear",pid=6,fd=3))`
+		sshd     = `tcp LISTEN 0 128 *:2222 *:* users:(("sshd",pid=7,fd=3))`
+		stale    = "192.0.2.5 50000 192.0.2.10 2222"
+	)
+	t.Setenv(envDetach, "")
+	old := lockPath
+	lockPath = filepath.Join(t.TempDir(), "apply.lock")
+	t.Cleanup(func() { lockPath = old })
+	for _, tt := range []struct {
+		name, listener, conn, rules string
+		adopt, later, open          bool
+	}{
+		{"first", dropbear, "", "", false, false, false},
+		{"first with adopt", sshd, "", "", true, false, false},
+		{"later", dropbear, "", "", false, true, false},
+		{"inherited only", "", stale, "", true, true, false},
+		{"one address", sshd, stale, "ufw allow from 192.0.2.5 to any port 2222 proto tcp", true, false, false},
+		{"refusal first", dropbear, "", "ufw deny from 192.0.2.5 to any port 2222 proto tcp\nufw allow 2222/tcp", true, false, false},
+		{"open", sshd, "", "ufw allow 2222/tcp", false, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, x := detachedFirewallEnv(t, tt.conn)
+			e.Adopt = tt.adopt
+			x.OK("ss -Hltunp", "tcp LISTEN 0 128 *:22 *:* users:((\"sshd\",pid=5,fd=3))\n"+tt.listener)
+			if tt.rules != "" {
+				x.OK("ufw show added", tt.rules+"\n")
+			}
+			if tt.later {
+				if err := logbook.Append(x, logbook.Record{Result: "ok"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.open {
+				if err := modules.CheckApplyAccess(t.Context(), e); err != nil {
+					t.Fatal(err)
+				}
+				report := collectImpact(t.Context(), e, []engine.Module{modules.Host{}})
+				if gated := report.gated(); len(gated) != 0 {
+					t.Fatalf("Open SSH should need no consent. Got %+v.", gated)
+				}
+				return
+			}
+			var out bytes.Buffer
+			code := runLocalCommand(t.Context(), "apply", e, options{}, &out, &out)
+			if got := out.String(); code != 1 || !strings.Contains(got, "yours is unknown") || !strings.Contains(got, "2222/tcp") ||
+				strings.Contains(got, "ufw prepend") || x.Ran("apt-get") || x.Ran("ufw --force") || x.Ran("ufw allow") {
+				t.Fatalf("Expected a refusal before changes. Got exit %d and %s.", code, got)
+			}
+		})
+	}
+}
+
 func TestUpLocalUnknownClientOpen(t *testing.T) {
 	for _, state := range []string{"fresh", "inactive", "open", "active"} {
 		t.Run(state, func(t *testing.T) {
 			home := isolate(t)
-			e, x := localSessionEnv(t, sudoShell+"1 1000 zellij", "")
-			if !e.SSHClientUnknown {
-				t.Fatal("The detached session should leave the client unknown.")
-			}
+			e, x := detachedFirewallEnv(t, "")
 			switch state {
 			case "fresh":
 				delete(x.Files, "/etc/default/ufw")
@@ -549,6 +880,58 @@ func TestLocalSSHUnknownIPv6(t *testing.T) {
 			err := modules.CheckApplyAccess(t.Context(), e)
 			if !e.SSHClientUnknown || (err != nil) != tt.stop || err != nil && (!strings.Contains(err.Error(), "yours is unknown") || !strings.Contains(err.Error(), "IPV6=yes")) {
 				t.Fatalf("Got unknown=%t and %v.", e.SSHClientUnknown, err)
+			}
+		})
+	}
+}
+
+func localSessionEnv(t *testing.T, chain, conn string) (*engine.Env, *system.Fake) {
+	t.Helper()
+	t.Setenv("SSH_CONNECTION", conn)
+	e, x := localFirewallEnv(t)
+	x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d %s\n1 0 0 systemd\n", os.Getpid(), chain))
+	setSSHSession(t.Context(), e)
+	return e, x
+}
+
+func TestLocalSSHUntrustedAddress(t *testing.T) {
+	const shell = "50 0 keelbox\n50 40 0 sudo\n40 30 0 sudo\n30 20 1000 bash\n20 "
+	const monitor = shell + "10 1000 sshd-session\n10 1 0 sshd-session"
+	const detached = shell + "1 1000 future-editor"
+	for _, tt := range []struct{ name, chain, client, server, port string }{
+		{"ssh localhost IPv4", monitor, "127.0.0.1", "127.0.0.1", "22"},
+		{"ssh localhost IPv6", monitor, "::1", "::1", "22"},
+		{"stale client", detached, "203.0.113.5", "192.0.2.10", "22"},
+		{"stale client on second port", detached, "203.0.113.5", "192.0.2.10", "2222"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := tt.client + " 50000 " + tt.server + " " + tt.port
+			e, x := localSessionEnv(t, tt.chain, conn)
+			if !e.SSHClientUnknown || e.LocalSSHConnection != "" || strconv.Itoa(e.InheritedSSHPort) != tt.port {
+				t.Fatalf("Expected an unknown client that keeps only the port. Got %t, %q and %d.", e.SSHClientUnknown, e.LocalSSHConnection, e.InheritedSSHPort)
+			}
+			e.Adopt = true
+			if tt.client == "::1" {
+				x.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
+			}
+			if tt.port == "2222" {
+				if err := modules.CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "yours is unknown") {
+					t.Fatalf("Opening port 22 leaves the inherited port unprotected. Got %v.", err)
+				}
+			}
+			rule := "ufw allow from 192.0.2.5 to any port " + tt.port + " proto tcp\n"
+			// Even a rule for the inherited address says nothing about the current client.
+			for _, extra := range []string{"", "ufw allow from " + tt.client + " to any port " + tt.port + " proto tcp\n"} {
+				x.OK("ufw show added", extra+rule)
+				err := modules.CheckApplyAccess(t.Context(), e)
+				if err == nil || !strings.Contains(err.Error(), "yours is unknown") ||
+					strings.Contains(err.Error(), tt.client) || strings.Contains(err.Error(), "prepend allow from") {
+					t.Fatalf("Expected a stop without advice to allow one address. Got %v.", err)
+				}
+			}
+			x.OK("ufw show added", rule+"ufw allow "+tt.port+"/tcp\n")
+			if err := modules.CheckApplyAccess(t.Context(), e); err != nil {
+				t.Fatalf("An open rule on the inherited port should allow setup. Got %v.", err)
 			}
 		})
 	}

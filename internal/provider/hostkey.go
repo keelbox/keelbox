@@ -17,6 +17,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/durable"
 	"github.com/keelbox/keelbox/internal/runlock"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // HostKey is one public host key, as a known_hosts or .pub line carries it.
@@ -244,7 +245,7 @@ func (s *SSH) TrustHost(ctx context.Context) error {
 // keyscan fetches the keys a host offers with ssh-keyscan. Tests replace
 // it.
 var keyscan = func(ctx context.Context, host string, port int) ([]HostKey, error) {
-	out, err := exec.CommandContext(ctx, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(firstPort(port)), host).Output()
+	out, err := system.ParsedCommand(ctx, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(firstPort(port)), host).Output()
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +408,7 @@ func (s *SSH) Pins(name string) ([]HostKey, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	out, err := exec.Command("ssh-keygen", "-F", name, "-f", kh).Output()
+	out, err := system.ParsedCommand(context.Background(), "ssh-keygen", "-F", name, "-f", kh).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {

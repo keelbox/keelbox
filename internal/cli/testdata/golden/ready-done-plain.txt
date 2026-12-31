@@ -9,8 +9,7 @@ Start working:
 
   Claude app      Remote Control: the Code tab in the Claude app, or claude.ai/code. Sessions run on devbox-2.
 
-  Phone over SSH  add your phone's key to the box first:
-                  https://keelbox.dev/docs/guides/sessions
+  Alerts          The box can message your phone when an agent finishes or needs you. https://keelbox.dev/docs/guides/notifications
 
   Check the box   keelbox doctor devbox-2        all boxes: keelbox ls
   Admin shell     keelbox ssh devbox-2 --admin        for anything that needs root; keelbox gives the agent no sudo

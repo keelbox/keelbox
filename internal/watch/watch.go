@@ -22,7 +22,6 @@ import (
 	"github.com/keelbox/keelbox/internal/projects"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
-	"github.com/keelbox/keelbox/internal/version"
 )
 
 // Paths and units on the box.
@@ -85,8 +84,17 @@ func writeState(x system.Executor, s State) error {
 	return x.WriteFile(StatePath, append(b, '\n'), 0o644, "root", "root")
 }
 
+// Maintenance is the work shared with apply, supplied by the modules.
+type Maintenance struct {
+	Resize  ResizeFunc
+	Network func(context.Context, *engine.Env) *snapshot.Network
+}
+
 // Run is one watch run.
-func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.Time, resize ResizeFunc) error {
+func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.Time, work *Maintenance) error {
+	if work == nil {
+		work = &Maintenance{}
+	}
 	st, _ := ReadState(e.X)
 	prev := st.Heartbeat
 	st.Heartbeat = now
@@ -106,10 +114,13 @@ func Run(ctx context.Context, e *engine.Env, senders []events.Sender, now time.T
 	}
 	before, _, _ := snapshot.Read(e.X)
 	host := snapshot.ReadHost(ctx, e.X)
-	followSize(ctx, e, &st, host, now, resize)
+	followSize(ctx, e, &st, host, now, work.Resize)
 	// Sample the slice after any reload so status shows what is in force.
 	s := collect(ctx, e, now, host)
 	s.Sessions = sessionsOf(e, obs)
+	if work.Network != nil {
+		s.Network = work.Network(ctx, e)
+	}
 	diskAlerts(e, &st, s.Disk, now)
 	memoryAlert(ctx, e, before.AgentUsage, s.AgentUsage, now)
 	s.Updates = updates(ctx, e, &st, now)
@@ -204,13 +215,14 @@ func Collect(ctx context.Context, e *engine.Env, now time.Time) snapshot.Status 
 }
 
 func collect(ctx context.Context, e *engine.Env, now time.Time, host *snapshot.Host) snapshot.Status {
-	s := snapshot.Status{Written: now, Box: e.Cfg.Box, Keelbox: version.Version, Release: e.M.Release,
-		Agent: e.Cfg.Users.Agent.Name, Host: host, ReportsOff: !e.Cfg.ReportsEnabled()}
+	s := snapshot.Status{Written: now, Box: e.Cfg.Box,
+		Agent: e.Cfg.Users.Agent.Name, Host: host, ReportsOff: !e.Cfg.ReportsEnabled(),
+		TailscaleOff: !e.Cfg.Tailscale(), PreviewsOff: e.Cfg.Tailscale() && !e.Cfg.PreviewsEnabled()}
 	recs, _ := logbook.Read(e.X)
 	if last := logbook.Last(recs, logbook.KindApply); last != nil {
 		s.LastApply = &snapshot.Apply{Time: last.Time, Result: last.Result, Keelbox: last.Keelbox}
-		s.Release = last.Release
 	}
+	s.Keelbox, s.Release = logbook.BoxVersion(recs)
 	// df fails for a path that does not exist (/var/lib/docker without
 	// Docker), and --output cannot be combined with -P.
 	args := []string{"--output=target,pcent", "--"}

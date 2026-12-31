@@ -147,8 +147,8 @@ func pickTailnetIP(ips []string) string {
 // closeOverTailnet runs after an apply that reached the box over its public
 // address. If the box is on the tailnet and this machine reaches its sshd
 // there as the admin, it applies again over the tailnet: that apply is the
-// proof the box needs to close public SSH. Otherwise public SSH stays open
-// and it says why. A failure to reach the tailnet is not an error.
+// proof the box needs to close public SSH. Otherwise it says why it could
+// not do that. A failure to reach the tailnet is not an error.
 func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o options, stdout, stderr io.Writer) (int, addr) {
 	vm := cfg.Target.Provider == config.ProviderVM
 	if !cfg.Tailscale() || !vm && cfg.PublicSSHMode() == config.PublicSSHOpen {
@@ -157,8 +157,10 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 	// Reached over the tailnet already (target.ssh.host is the tailnet
 	// name, say): that apply was the proof.
 	port := cfg.Target.SSH.Port
+	var state string
 	if !vm {
 		if st, err := boxPublicSSH(ctx, cfg, public); err == nil {
+			state = st.State
 			if st.State == "closed" {
 				return 0, public
 			}
@@ -169,7 +171,18 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		}
 	}
 	open := func(why string) (int, addr) {
-		say(stdout, o.style, o.style.Bang(), "public SSH stays open: "+why)
+		// A reopening was already reported by the apply itself.
+		if o.sshReopened != nil && !*o.sshReopened {
+			switch {
+			case !cfg.FirewallEnabled():
+				why = "SSH is open to every network your own firewall admits. " + why
+			case state == "restricted":
+				why = "SSH is open subject to your UFW rules. " + why
+			case state == "open":
+				why = "public SSH stays open. " + why
+			}
+		}
+		say(stdout, o.style, o.style.Bang(), why)
 		return 0, public
 	}
 	admin := o
@@ -190,17 +203,17 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		return 0, public
 	}
 	if err != nil {
-		return open(fmt.Sprintf("could not read the box's tailnet state: %v", err))
+		return open(fmt.Sprintf("Could not read the box's tailnet state (%v). Check tailscale status on the box, then run keelbox apply %s.", err, cfg.Box))
 	}
 	if self.BackendState != "Running" {
 		if o.upLast {
 			return 0, public // the Tailscale sign-in was skipped; Ready says so
 		}
-		next := fmt.Sprintf(" Run keelbox login %s, then keelbox apply %s.", cfg.Box, cfg.Box)
+		next := fmt.Sprintf(" Run keelbox login %s tailscale, then keelbox apply %s from a computer on your tailnet.", cfg.Box, cfg.Box)
 		if o.inUp {
-			next = " keelbox up closes it after the Tailscale sign-in."
+			next = " Sign in to Tailscale on both computers to let keelbox up close public SSH."
 		}
-		return open("the box is not on the tailnet yet." + next)
+		return open("The box is not on the tailnet yet." + next)
 	}
 	t, ok := addr{}, false
 	if h, p := cfg.TailnetHostPort(); h != "" {
@@ -209,7 +222,7 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		t, ok = addr{ip, port}, true
 	}
 	if !ok {
-		return open("the box reports no tailnet address")
+		return open("The box reports no tailnet address. Check tailscale status on the box, then run keelbox apply " + cfg.Box + ".")
 	}
 	ts := sshTarget(cfg, t, admin, stdout, stderr)
 	if err := ts.CopyPinsFrom(pinnedAs(cfg, public)); err != nil {
@@ -233,8 +246,8 @@ func closeOverTailnet(ctx context.Context, cfg *config.Config, public addr, o op
 		derr = ts.WaitReachable(ctx, 30*time.Second)
 	}
 	if derr != nil {
-		return open(fmt.Sprintf("the box is on the tailnet at %s, but this machine cannot reach its sshd there (%v).\n"+
-			"  Join this machine to the same tailnet, or set target.ssh.tailnet_host; host.firewall.public_ssh: open skips this check.", t, derr))
+		return open(fmt.Sprintf("The box is on the tailnet at %s, but this machine cannot reach its sshd there (%v).\n"+
+			"  Join this machine to the same tailnet or set target.ssh.tailnet_host, then run keelbox apply %s.", t, derr, cfg.Box))
 	}
 	if err := saveRecord(cfg, boxRecord{TailnetHost: t.host, TailnetPort: t.port, TailnetName: self.DNSName, Reached: time.Now().UTC()}); err != nil {
 		notef(stderr, "warning: could not record the tailnet address: %v", err)

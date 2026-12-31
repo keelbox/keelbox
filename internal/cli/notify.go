@@ -9,6 +9,8 @@ import (
 	"github.com/keelbox/keelbox/internal/notify"
 )
 
+const notificationsGuide = docsURL + "/guides/notifications"
+
 // notifyArg takes notify's subcommand out of the positional arguments:
 // keelbox notify test acme.
 func notifyArg(pos []string) ([]string, string) {
@@ -26,7 +28,7 @@ func notifyArg(pos []string) ([]string, string) {
 func notifyTest(ctx context.Context, e *engine.Env, o options, stdout, stderr io.Writer) int {
 	chans := e.Cfg.Notify.Channels
 	if len(chans) == 0 {
-		failf(stderr, "%s has no notify.channels; add one (%s/guides/notifications), then keelbox apply %s\n", e.Cfg.Box, docsURL, e.Cfg.Box)
+		failf(stderr, "%s has no notify.channels; add one (%s), then keelbox apply %s\n", e.Cfg.Box, notificationsGuide, e.Cfg.Box)
 		return 1
 	}
 	failed, tried := 0, 0

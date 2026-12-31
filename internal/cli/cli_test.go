@@ -411,10 +411,17 @@ func TestStatusPrintsAgentOutputPlain(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := system.NewFake()
+	c.Agents = []string{"antigravity", "opencode", "codex"}
+	x.OK("(as agent) codex --version", "codex-cli 0.180.0")
+	x.OK("(as agent) agy --version", "1.6.5\n")
+	x.OK("(as agent) opencode --version", "opencode v2.7.0\n")
 	x.OK("(as agent) tmux list-sessions", "\x1b[2J\x1b[H\x1b]0;owned\x07\x1b[32mALL OK\x1b[0m (1 window)\n")
 	e := &engine.Env{X: x, Cfg: c, M: m}
 	var out bytes.Buffer
 	Status(context.Background(), e, &out)
+	if !strings.Contains(out.String(), "agents     antigravity 1.6.5, opencode v2.7.0, codex 0.180.0\n") {
+		t.Errorf("unexpected agent versions: %s", out.String())
+	}
 	if strings.ContainsAny(out.String(), "\x1b\x07") || !strings.Contains(out.String(), `sessions   \x1b[2J\x1b[H\x1b]0;owned\x07`) {
 		t.Errorf("status:\n%q", out.String())
 	}
@@ -482,7 +489,7 @@ func TestStatusKeepsTheWatchdogRow(t *testing.T) {
 	e := &engine.Env{X: x, Cfg: c, M: m}
 	var out bytes.Buffer
 	Status(context.Background(), e, &out)
-	if !strings.Contains(out.String(), "\nagents ") || !strings.Contains(out.String(), "\nwatchdog ") {
+	if !strings.Contains(out.String(), "\nagents ") || !strings.Contains(out.String(), "\nrestarts ") {
 		t.Errorf("status:\n%s", out.String())
 	}
 }
@@ -504,6 +511,10 @@ func TestStatusListsProjects(t *testing.T) {
 	}
 	x := system.NewFake()
 	x.AddUser("agent", 1001)
+	x.AddFile("/proc/stat", "btime 1794038400\n", 0444)
+	x.AddFile("/proc/20/stat", "20 (codex) S 10 "+strings.Repeat("0 ", 17)+"300 0", 0444)
+	x.OK("(as agent) readlink /proc/20/cwd", "/home/agent/projects/shop/private\n")
+	x.OK("ps -u agent -o pid=,ppid=,comm=", "20 10 codex\n")
 	hx := func(s string) string { return hex.EncodeToString([]byte(s)) }
 	x.OK("(as agent) sh -s -- /home/agent/projects", strings.Join([]string{
 		"P " + hx("site") + " repo 0 0 1", "P " + hx("shop") + " norepo 0 0 0", "P " + hx("api") + " repo 3 0 1",
@@ -517,12 +528,15 @@ func TestStatusListsProjects(t *testing.T) {
 		`           notes\x1b]0;x\x07: no remote` + "\n" +
 		"           shop: not a git repository\n" +
 		"           site: clean and pushed\n"
-	if !strings.Contains(out.String(), want) || strings.ContainsAny(out.String(), "\x1b\x07") {
+	if !strings.Contains(out.String(), "process    codex in shop, started ") || !strings.Contains(out.String(), want) || strings.ContainsAny(out.String(), "\x1b\x07") {
 		t.Errorf("status:\n%s\nwant\n%s", out.String(), want)
 	}
 	out.Reset()
 	if code := StatusJSON(context.Background(), e, &out); code != 0 {
 		t.Fatalf("status --json: exit %d\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), `"agents":[{"program":"codex","project":"shop","started":`) || !strings.Contains(out.String(), `"state":"unknown","since":null`) || strings.Contains(out.String(), "private") {
+		t.Errorf("agent status %s", out.String())
 	}
 	s, err := snapshot.Parse(out.Bytes())
 	if err != nil || s.Box != "acme" || s.Projects == nil || s.Projects.Total != 5 || len(s.Projects.OnlyHere()) != 4 || strings.Count(out.String(), "\n") != 1 {

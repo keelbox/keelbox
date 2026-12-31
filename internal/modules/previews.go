@@ -257,7 +257,7 @@ func (Previews) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	} else if age := time.Since(st.Updated); age > 30*time.Minute {
 		out = append(out, warn(mod, "service", fmt.Sprintf("preview sync last ran %s ago, more than three 10-minute intervals ago", age.Round(time.Minute))+retry))
 	} else {
-		out = append(out, ok(mod, "service", fmt.Sprintf("%d preview(s) published", len(st.Previews))))
+		out = append(out, ok(mod, "service", plural(len(st.Previews), "preview", "previews")+" published"))
 	}
 	for _, p := range st.Problems {
 		out = append(out, warn(mod, "agent-file", p+". Correct the preview entries with keelbox ssh "+e.Cfg.Box+", then editor ~/"+previews.AgentFile))

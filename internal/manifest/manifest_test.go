@@ -79,6 +79,46 @@ func TestVMPlatforms(t *testing.T) {
 	}
 }
 
+func TestAntigravityRelease(t *testing.T) {
+	m, err := ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for arch, asset := range map[string]string{"amd64": "linux-x64/cli_linux_x64.tar.gz", "arm64": "linux-arm/cli_linux_arm64.tar.gz"} {
+		if !strings.HasSuffix(m.AntigravityURL(arch), "/"+m.Antigravity.Version+"/"+asset) {
+			t.Errorf("%s: %s", arch, m.AntigravityURL(arch))
+		}
+		bad := strings.Replace(string(stable), m.Antigravity.SHA512[arch], "bad", 1)
+		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "antigravity.sha512."+arch) {
+			t.Errorf("accepted bad checksum for %s: %v", arch, err)
+		}
+	}
+}
+
+func TestOpenCodeRelease(t *testing.T) {
+	m, err := ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"1.99.0", "2.0.0", "3.0.0", "2.999.oops", "opencode v3.0.0", "opencode v2.0.0", "other v2.999.0", "opencode v2.999.0 extra"} {
+		if m.SupportsOpenCode(v) {
+			t.Errorf("accepted incompatible OpenCode %s", v)
+		}
+	}
+	if !m.SupportsOpenCode("opencode v"+m.OpenCode.Version) || !m.SupportsOpenCode(m.OpenCode.Version) || !m.SupportsOpenCode("v2.999.9") {
+		t.Error("rejected compatible OpenCode")
+	}
+	for arch, asset := range map[string]string{"amd64": "x64-baseline", "arm64": "arm64"} {
+		if !strings.HasSuffix(m.OpenCodeURL(arch), "/v"+m.OpenCode.Version+"/opencode-linux-"+asset+".tar.gz") {
+			t.Errorf("%s: %s", arch, m.OpenCodeURL(arch))
+		}
+		bad := strings.Replace(string(stable), m.OpenCode.SHA256[arch], "bad", 1)
+		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "opencode.sha256."+arch) {
+			t.Errorf("accepted bad checksum for %s: %v", arch, err)
+		}
+	}
+}
+
 func TestGitHubCLIKeyPins(t *testing.T) {
 	m, err := ForChannel("stable")
 	if err != nil {

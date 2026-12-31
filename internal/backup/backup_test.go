@@ -173,7 +173,7 @@ subprocess /usr/sbin/runuser: tar: "./busy": file changed as we read it
 restic retry
 `)
 	var out strings.Builder
-	st.printSkipped(&out)
+	st.printSkipped(&out, "lab")
 	if st.Skipped != 10 || strings.Count(out.String(), "bad") != 3 || !strings.Contains(out.String(), "volume") || strings.ContainsAny(out.String(), "\x1b") {
 		t.Errorf("unexpected warnings: %q", out.String())
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
+	"github.com/keelbox/keelbox/internal/system"
 )
 
 // realRunner is keelbox up's runner against real machines: the same code
@@ -233,7 +234,11 @@ func (realRunner) remoteControl(ctx context.Context, cfg *config.Config, o optio
 
 func (realRunner) skills(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) {
 	home, err := skillHome()
-	if err != nil || !p.Interactive() || len(localSkills(home)) == 0 {
+	if err != nil || !p.Interactive() {
+		return
+	}
+	offerSettings(ctx, cfg, o, p, stdout, stderr, home)
+	if len(localSkills(home)) == 0 {
 		return
 	}
 	o.list, o.skill = false, ""
@@ -403,7 +408,7 @@ func keyAgentNote(ctx context.Context, k *sshKey) string {
 		return ""
 	}
 	if os.Getenv("SSH_AUTH_SOCK") != "" {
-		out, _ := exec.CommandContext(ctx, "ssh-add", "-L").Output()
+		out, _ := system.ParsedCommand(ctx, "ssh-add", "-L").Output()
 		if strings.Contains(string(out), strings.Join(strings.Fields(k.public)[:2], " ")) {
 			return ""
 		}

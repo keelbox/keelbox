@@ -29,7 +29,7 @@ func (Exec) Run(ctx context.Context, limactl, home string, args ...string) ([]by
 	cmd := exec.CommandContext(ctx, limactl, args...)
 	// A login item copies PATH from here, and Lima reads LIMA_* settings
 	// and proxies: none of the user's own reach it.
-	cmd.Env = []string{"LIMA_HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+	cmd.Env = []string{"LIMA_HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C.UTF-8", "LANGUAGE="}
 	for _, k := range []string{"HOME", "USER", "LOGNAME", "TMPDIR"} {
 		if val, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+val)

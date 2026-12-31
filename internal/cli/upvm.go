@@ -103,9 +103,13 @@ func vmRows(st ui.Style, a *answers) []ui.Line {
 	if a.starter.VM.Autostart == config.AutostartLogin {
 		runs = "now, and " + vmLoginWhen()
 	}
-	network := "the box reaches the same addresses as this computer except host loopback. That includes the internet, LAN, tailnet and the host's LAN address"
+	who := "The VM"
+	if a.starter.Outbound == config.InternetOnly {
+		who = "Root services in the VM"
+	}
+	network := who + " can reach the same addresses as this computer except host loopback. That includes the internet, LAN, tailnet and the host's LAN address"
 	if openVMs().OS == "linux" {
-		network = "over IPv4, " + network + ", plus Docker, LXD and other VM networks. Publishing on 127.0.0.1 leaves the container's own address reachable. The host firewall sees passt connections as yours"
+		network += ", plus Docker, LXD and other VM networks. Publishing on 127.0.0.1 leaves the container's own address reachable. The host firewall sees IPv4 connections through passt as yours"
 	}
 	return append(rows,
 		ui.Row("runs", runs+". It pauses while the host sleeps"),

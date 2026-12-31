@@ -37,6 +37,7 @@ func execHcloud(ctx context.Context, hcloudContext string, args ...string) (stdo
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
+	cmd.Env = append(cmd.Env, "LC_ALL=C.UTF-8", "LANGUAGE=")
 	if hcloudContext != "" {
 		cmd.Env = append(cmd.Env, "HCLOUD_CONTEXT="+hcloudContext)
 	}

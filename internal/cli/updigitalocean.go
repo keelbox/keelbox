@@ -107,7 +107,7 @@ func (w *wizard) askDORegion(a *answers, regions []digitalocean.Region) error {
 	// doctl has no region of its own to default to, and the region decides
 	// where the user's work lives: without a terminal it must be named.
 	if !w.p.Interactive() {
-		return w.needFlag("the DigitalOcean region", "--location", w.example("keelbox up "+s.Box+" --provider digitalocean --location fra1 --yes", map[string]string{"location": "fra1"}))
+		return w.needFlag("the DigitalOcean region", "--location", w.upCommand(map[string]string{"location": "fra1"}))
 	}
 	var choices []prompt.Choice
 	for _, r := range regions {

@@ -19,7 +19,7 @@ The box checks the admin connection reached its own tailnet address.
 | sshd on the box | Refuses other networks except private sources in `lan` mode. |
 | The cloud firewall, on a server keelbox created | The public rules for all SSH ports go. |
 
-Before the first tailnet login, apply explains why public SSH stays open. Join this computer to the tailnet, or set `target.ssh.tailnet_host` to an address that reaches the box, and apply again. Once closed, keelbox commands try the tailnet address first, and with MagicDNS you can run `ssh admin@acme`. For a custom port use e.g. `ssh -p 2222 admin@acme`.
+Join this computer to the tailnet or set `target.ssh.tailnet_host` to the box's tailnet address, then apply again. After closure, keelbox tries that address first. With MagicDNS, use `ssh admin@acme` or, for a custom port, `ssh -p 2222 admin@acme`.
 
 To see the state:
 
@@ -34,12 +34,12 @@ keelbox doctor acme    # public-ssh, public-ssh-firewall and public-ssh-sshd
 
 | Value | SSH closes | SSH opens again |
 |---|---|---|
-| `auto` (default) | An admin apply over Tailscale closes SSH outside the tailnet. | An apply arrives outside the tailnet, the tailnet goes down or the box loses its proven address. |
+| `auto` (default) | An admin applies over Tailscale. | An apply from outside the tailnet reopens SSH to the internet, even from your LAN after switching from `lan`. So does an apply if the tailnet goes down or the proven address changes. |
 | `lan` | Closure follows `auto`, but `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` keep SSH. | Reopening follows `auto` unless a LAN apply keeps its access. |
 | `open` | never | |
 | `closed` | An admin apply over Tailscale closes SSH outside the tailnet. Switching from `lan` in a LAN session stops. Doctor fails until SSH is closed. | a valid proof keeps SSH closed even on a run outside the tailnet or while Tailscale is down |
 
-In `lan`, both ends of the connection must be in those private ranges. Link-local addresses and a public client forwarded to a private address do not qualify. If the remaining UFW rules might block this client on this port, apply keeps public SSH open and explains why.
+In `lan`, both ends must use private addresses. Link-local addresses and a public client forwarded to a private address do not qualify. If the remaining UFW rules might block this client on this port, apply opens public SSH.
 
 `keelbox up` preselects `lan` on your LAN. Your UFW restrictions still apply in every mode. If status says `restricted by UFW`, plan and doctor show how to admit another computer. A rule without a port for loopback, a container bridge or its subnet does not count as an SSH rule. If UFW admits traffic where sshd refuses logins, doctor lists the ports. To accept logins under those rules, set `host.firewall.public_ssh: open` and run `keelbox apply acme`.
 

@@ -1,12 +1,12 @@
 # Your first box
 
-This page takes you from nothing to an AI coding agent at work on a new Hetzner cloud server. You install keelbox, answer the questions of `keelbox up`, sign in, and attach.
+Set up an AI coding agent on a new Hetzner server.
 
 ## Before you start
 
 - A computer running macOS or Linux.
 - A [Hetzner Cloud](https://console.hetzner.com) account. For AWS, DigitalOcean or Google Cloud, sign in to that cloud's CLI first: [cloud sign-ins](guides/credentials.md).
-- A Claude account for Claude Code, a ChatGPT account for Codex, or an [API key](guides/signing-in.md#with-an-api-key) for either.
+- An account for the agents you choose. See [signing in](guides/signing-in.md).
 - A GitHub account, if the agent is to push code.
 - Optionally, [Tailscale](https://tailscale.com) running on this computer.
 
@@ -16,10 +16,9 @@ The server is billed from the moment it exists until you delete it. Free instead
 
 ```sh
 curl -fsSL https://get.keelbox.dev | sh
-keelbox version
 ```
 
-The installer checks the release signature and puts keelbox in `~/.local/bin`, without sudo. If that is not on your `PATH`, it offers to add it: say yes and open a new terminal. Other ways: [install keelbox](guides/installing.md).
+The installer checks the release signature and puts keelbox in `~/.local/bin`, without sudo. If it offers to update `PATH`, accept and use `~/.local/bin/keelbox up` for the next step in this terminal. Open a new terminal for later commands. See [install keelbox](guides/installing.md).
 
 ## Run keelbox up
 
@@ -27,7 +26,7 @@ The installer checks the release signature and puts keelbox in `~/.local/bin`, w
 keelbox up
 ```
 
-It asks its questions in seven steps; Enter takes the highlighted answer. Ctrl-C stops at any question, and `keelbox up` continues later with your answers. No server is created and nothing changes on the box before your yes at step 5.
+Enter takes the highlighted answer. Ctrl-C stops at any question. Run `keelbox up` again to continue. Hetzner creates the server only after you confirm at step 5.
 
 ### Step 1: Where the box runs
 
@@ -44,11 +43,11 @@ It asks its questions in seven steps; Enter takes the highlighted answer. Ctrl-C
   ↑↓ move · 1-4 pick · Enter choose
 ```
 
-Choose A new cloud server, then Hetzner. The row number depends on whether this computer can host a VM or run as a box. Name the box: Enter takes `devbox`; this page uses `acme`.
+Choose A new cloud server, then Hetzner. The numbers vary by computer. Name the box `acme` for this example.
 
 ### Step 2: Hetzner token
 
-Follow the three steps keelbox shows: create a project in the Hetzner Console, generate an API token with Read & Write, and paste it (it is not shown). The token reaches every server in its project, so use a project for boxes only. keelbox keeps it in your OS credential store; `keelbox forget-token` removes it.
+Create a Hetzner project for boxes, generate a Read & Write API token and paste it at the prompt. It covers every server in that project. keelbox keeps it in your OS credential store. Run `keelbox forget-token` to remove it.
 
 ### Step 3: Server
 
@@ -60,12 +59,16 @@ If `~/.ssh` has no SSH key, keelbox offers to create one, and `ssh-keygen` asks 
 
 | Question | Preselected |
 |---|---|
-| Which agents? | Claude Code and Codex |
-| Install the GitHub CLI? | Yes |
+| What should keelbox set up? | **Everything** adds Docker, Node, developer tools, session recovery and previews with Tailscale. |
+| Which agents? | Claude Code and Codex. Antigravity and OpenCode are optional. |
+| Install the GitHub CLI? | Yes with Everything. |
 | Commit as your name and email? | Yes, from git on this computer |
-| How much may the agent change this box? | Auto: it installs Ubuntu packages, with no sudo. Full gives it sudo, and keelbox's limits on it no longer hold. |
+| How much may the agent change this box? | Auto lets it install Ubuntu packages without asking. Install scripts run as root. Choose Manual to require approval. |
 | Use Tailscale to reach the box? | Yes |
-| When should the box restart for an update? | Nightly, once idle |
+| What may agents reach from this box? | [The internet only](guides/limit-what-a-box-can-reach.md). Choose the local network too for direct access to other machines at home or work. |
+| When should the box restart for an update? | Nightly once idle with Everything. |
+
+**Just the basics** sets up both accounts, SSH keys, firewall, updates, agents, tmux and an hourly check. You handle restarts with `keelbox reboot acme`. The config explains how to add each extra.
 
 Tailscale is a private network between your devices, your tailnet. With it, SSH from the internet closes at the end of setup, provided this computer is on the same tailnet. Otherwise SSH stays open, with keys only.
 
@@ -73,7 +76,7 @@ The box's Tailscale key expires after 180 days unless you turn key expiry off fo
 
 ### Step 5: Review
 
-keelbox lists the server, its price with VAT, the agents and the access, then asks `Create the server (about EUR ... a month until you destroy it)?`. Enter says yes, and Hetzner bills by the hour from then. `n` stops with nothing created.
+Check the price, agents, permissions and network access. Enter confirms hourly billing. Press `n` to stop. Later, run `keelbox network acme --open` to allow local connections or `keelbox network acme --internet-only` to limit them.
 
 ### Step 6: Set up
 
@@ -92,19 +95,19 @@ keelbox runs each vendor's own sign-in on your terminal and never sees the crede
 
 A skipped sign-in is listed at the end with its command, such as `keelbox login acme codex`.
 
-After Claude Code, keelbox asks whether to turn on Remote Control, with No preselected. Yes lets anyone signed in to your Claude account start sessions on the box from [the Claude app](guides/remote-control.md).
+With Everything, keelbox offers [Remote Control](guides/remote-control.md) after Claude Code sign-in. It lets anyone signed in to your Claude account start sessions on the box.
 
-keelbox then applies once more, over the tailnet, and closes SSH from the internet.
+If the tailnet works, keelbox applies again over it and closes public SSH.
 
 ## Start working
 
-The last screen says what is installed, what is left to do, and how to reach the box. Open the agent's terminal:
+To [copy a project](guides/bring-your-project.md), run `keelbox bring acme ./shop` on your laptop. Review the files and exclusions before confirming. Then open the agent's terminal.
 
 ```sh
 keelbox attach acme
 ```
 
-Type `claude` or `codex` to start an agent. To leave, press `Ctrl-b`, let go, then press `d`: the agent keeps working on the box. `keelbox attach acme` takes you back.
+In the terminal, run `cd ~/projects/shop`, then `claude`, `codex`, `agy` or `opencode`. To leave, press `Ctrl-b`, let go, then press `d`: the agent keeps working on the box. `keelbox attach acme` takes you back.
 
 ## If it stops
 
@@ -124,6 +127,7 @@ More: [resize, park and resume](guides/resize-park-resume.md), [remove a box](gu
 
 ## Next
 
-- [Attach, leave and come back](guides/sessions.md), also from a phone.
-- [Work on the box](guides/work-on-the-box.md): git, packages and what the agent may change.
+- [Attach, leave and come back](guides/sessions.md) from your computer.
+- [Set up phone alerts or use the Claude app](guides/sessions.md#phone-alerts-and-the-claude-app).
+- [Work on the box](guides/work-on-the-box.md).
 - [Security model](security-model.md): read it before you give the agent credentials.

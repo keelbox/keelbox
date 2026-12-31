@@ -42,3 +42,16 @@ func TestMultiChoosePlain(t *testing.T) {
 		t.Errorf("no terminal: %v", err)
 	}
 }
+
+func TestMultiViewAndIndividualConsent(t *testing.T) {
+	var out strings.Builder
+	choices := []Choice{{Label: "one", View: "the first preview"}, {Label: "two", View: "withheld", Individual: true}}
+	got, err := New(strings.NewReader("v 1\na\n"), &out, true).MultiChoose("Copy which?", choices)
+	if err != nil || !reflect.DeepEqual(got, []int{0}) || strings.Count(out.String(), "the first preview") != 1 || strings.Count(out.String(), "1) one") != 1 {
+		t.Fatal(got, err, out.String())
+	}
+	got, err = New(strings.NewReader("2\n"), &out, true).MultiChoose("Copy which?", choices)
+	if err != nil || !reflect.DeepEqual(got, []int{1}) {
+		t.Fatal(got, err)
+	}
+}

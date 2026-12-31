@@ -27,7 +27,7 @@ func processGroupIDs(ctx context.Context, x system.Executor, user string) (map[s
 	// heading and exits 1. ps truncates non-final columns even with -ww.
 	// 128 covers the system scope prefixes. Leave the group list last.
 	cmd := system.C("ps", "-ww", "-u", user, "-o", "cgroup:128,supgid")
-	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Env = []string{"LC_ALL=C.UTF-8", "LANGUAGE="}
 	r, err := x.Run(ctx, cmd)
 	header, rows, _ := strings.Cut(r.Stdout, "\n")
 	if strings.Join(strings.Fields(header), " ") != "CGROUP SUPGID" {

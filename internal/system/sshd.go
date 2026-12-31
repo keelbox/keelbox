@@ -74,21 +74,29 @@ func InspectSSH(ctx context.Context, x Executor, connection string) (string, []i
 	return eff, ports, first && err == nil, err
 }
 
+// Unpacking a reinstall restores the binary before dpkg creates
+// sshd_config. The removed server's socket can still be active.
+func sshUnconfigured(ctx context.Context, x Executor) bool {
+	if st, err := x.Stat("/usr/sbin/sshd"); err != nil || !st.Exists {
+		return err == nil
+	}
+	if st, err := x.Stat("/etc/ssh/sshd_config"); err != nil || st.Exists {
+		return false
+	}
+	unpacked, err := packagesInState(ctx, x, []string{"openssh-server"}, "iU")
+	return err == nil && unpacked["openssh-server"]
+}
+
 func sshFirstStart(ctx context.Context, x Executor, configFailed bool) (bool, error) {
 	// A listening socket admits the owner's logins even while the
 	// service is idle. Also preserve a daemon started outside systemd.
-	removed := false
-	if configFailed {
-		st, err := x.Stat("/usr/sbin/sshd")
-		removed = err == nil && !st.Exists
-	}
 	var unitErr error
 	var active []string
 	for _, unit := range []string{"ssh.socket", "ssh.service"} {
 		state, err := Output(ctx, x, C("systemctl", "show", "-p", "ActiveState", unit))
 		switch {
 		case err == nil && strings.Contains(state, "ActiveState=active"):
-			if !removed {
+			if len(active) == 0 && (!configFailed || !sshUnconfigured(ctx, x)) {
 				return false, unitErr
 			}
 			// On 24.04 either unit can outlive the removed server.

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/prompt"
 )
@@ -25,13 +26,17 @@ type addable struct {
 	signIn            string   // the sign-in that follows, as keelbox login names it
 }
 
-var addables = []addable{
-	{name: config.AgentClaudeCode, title: "Claude Code", what: "Anthropic's coding agent", aliases: []string{"claude"}, agent: true, signIn: config.AgentClaudeCode},
-	{name: config.AgentCodex, title: "Codex", what: "OpenAI's coding agent", agent: true, signIn: config.AgentCodex},
-	{name: "gh", title: "the GitHub CLI", what: "gh, for the agent's git push and pull requests", aliases: []string{"github"}, key: []string{"runtime", "gh"}, signIn: "gh"},
-	{name: "docker", title: "Docker", what: "Docker Engine, rootless for the agent", key: []string{"runtime", "docker"}},
-	{name: "node", title: "Node", what: "Node LTS and pnpm, for the agent", key: []string{"runtime", "node"}},
-}
+var addables = func() []addable {
+	var out []addable
+	for _, a := range agentcli.All {
+		out = append(out, addable{name: a.ID, title: a.Title, what: a.Description, aliases: []string{a.Bin}, agent: true, signIn: a.ID})
+	}
+	return append(out, []addable{
+		{name: "gh", title: "the GitHub CLI", what: "gh, for the agent's git push and pull requests", aliases: []string{"github"}, key: []string{"runtime", "gh"}, signIn: "gh"},
+		{name: "docker", title: "Docker", what: "Docker Engine, rootless for the agent", key: []string{"runtime", "docker"}},
+		{name: "node", title: "Node", what: "Node LTS and pnpm, for the agent", key: []string{"runtime", "node"}},
+	}...)
+}()
 
 // addableNamed finds what a word on the command line names.
 func addableNamed(s string) (addable, bool) {
@@ -194,9 +199,9 @@ func cmdAdd(ctx context.Context, cfg *config.Config, o options, path string, app
 		return 0
 	}
 	a, _ := addableNamed(o.add)
-	if o.api && !a.agent {
+	if o.api && a.name != config.AgentClaudeCode && a.name != config.AgentCodex {
 		// Before anything changes: the sign-in after would refuse it.
-		failf(stderr, "--api is for the sign-in of an agent CLI, claude-code or codex, and %s has none of that kind. Without it: keelbox add %s %s\n", a.name, ref, a.name)
+		failf(stderr, "--api is for the sign-in of an agent CLI (claude-code or codex). Run keelbox add %s %s\n", ref, a.name)
 		return 2
 	}
 	signIn := func() string {

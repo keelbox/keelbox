@@ -128,7 +128,7 @@ func TestUpDigitalOceanStopsBeforeAnyChange(t *testing.T) {
 		{"not signed in", func(c *dotest.CLI) { c.SignedIn = false }, []string{"--doctl-context", "work"}, exitNeedsYou,
 			[]string{"not signed in to DigitalOcean", "no token for the doctl context work", "doctl auth init --context work", "keelbox up acme"}, false},
 		{"token refused", func(c *dotest.CLI) { c.Refused = true }, nil, exitNeedsYou, []string{"refused the token", "doctl auth init", "keelbox up acme"}, false},
-		{"no region", func(*dotest.CLI) {}, nil, 2, []string{"the DigitalOcean region", "--location", "keelbox up acme --provider digitalocean --location fra1 --yes"}, false},
+		{"no region", func(*dotest.CLI) {}, nil, 2, []string{"the DigitalOcean region", "--location", "keelbox up acme --provider digitalocean --location fra1 --outbound open --ssh-key "}, false},
 		{"unknown region", func(*dotest.CLI) {}, []string{"--location", "nyc2"}, 2, []string{"nyc2", "fra1, nyc3"}, false},
 		{"unknown size", func(*dotest.CLI) {}, []string{"--location", "fra1", "--size", "c-2"}, 2, []string{"c-2", "s-1vcpu-1gb, s-2vcpu-2gb, s-2vcpu-4gb, s-4vcpu-8gb", "doctl compute size list"}, false},
 		{"name taken", func(c *dotest.CLI) { c.AddDroplet("acme") }, []string{"--location", "fra1"}, 2, []string{"a Droplet named acme already exists", "keelbox up acme-2"}, false},

@@ -60,6 +60,11 @@ func TestSSHConfigCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
+	cmdSSHConfig(options{}, prompt.New(strings.NewReader(""), &out, false), &out, &out)
+	if b, _ := os.ReadFile(user); string(b) != "Host old\n  User me\n" || !strings.Contains(out.String(), sshConfigInclude()) {
+		t.Errorf("without a terminal: %q, %s", b, out.String())
+	}
+	out.Reset()
 	if code := cmdSSHConfig(options{}, prompt.New(strings.NewReader("n\n"), &out, true), &out, &out); code != 0 {
 		t.Fatal(out.String())
 	}
@@ -70,8 +75,11 @@ func TestSSHConfigCommand(t *testing.T) {
 		t.Fatal("no file written")
 	}
 	out.Reset()
-	if code := cmdSSHConfig(options{}, prompt.New(strings.NewReader("y\n"), &out, true), &out, &out); code != 0 {
+	if code := cmdSSHConfig(options{}, prompt.New(strings.NewReader("\n"), &out, true), &out, &out); code != 0 {
 		t.Fatal(out.String())
+	}
+	if !strings.Contains(out.String(), "\n  "+sshConfigInclude()+"\n") {
+		t.Errorf("missing Include preview: %s", out.String())
 	}
 	b, _ := os.ReadFile(user)
 	if !strings.HasPrefix(string(b), "Include "+sshConfigPath()+"\n\nHost old\n") || !includesSSHConfig(string(b)) {
@@ -101,5 +109,17 @@ func TestSSHConfigNotWrittenUnasked(t *testing.T) {
 	refreshSSHConfig("up")
 	if _, err := os.Stat(sshConfigPath()); err == nil {
 		t.Error("written without keelbox ssh-config")
+	}
+}
+
+func TestSSHConfigUsesAddressFromUpWithoutTailnet(t *testing.T) {
+	isolate(t)
+	register(t, config.StarterFor("lab", "hetzner"))
+	if err := saveUpState("lab", upState{Via: viaHetzner, Stage: stageReady, Address: "192.0.2.14"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sshConfigText(); !strings.Contains(got, "Host lab.keelbox\n  HostName 192.0.2.14\n  Port 22\n  User agent\n") ||
+		!strings.Contains(got, "StrictHostKeyChecking yes") {
+		t.Errorf("no pinned SSH route to lab:\n%s", got)
 	}
 }

@@ -86,6 +86,8 @@ func stillValid(cfg *config.Config, signedOut bool, stdout io.Writer) {
 	signIn("gh", "GitHub", "GitHub", cfg.GH(), "revoke the agent's token at https://github.com/settings/personal-access-tokens or GitHub CLI at https://github.com/settings/applications")
 	signIn(config.AgentClaudeCode, "Claude", "Claude", cfg.HasAgent(config.AgentClaudeCode), "revoke the box's sign-in in your Claude account settings")
 	signIn(config.AgentCodex, "OpenAI", "Codex", cfg.HasAgent(config.AgentCodex), "revoke the box's sign-in in your ChatGPT or OpenAI account settings")
+	signIn(config.AgentAntigravity, "Google", "Antigravity", cfg.HasAgent(config.AgentAntigravity), "review access in your Google account and revoke the box's sign-in")
+	signIn(config.AgentOpenCode, "OpenCode", "OpenCode", cfg.HasAgent(config.AgentOpenCode), "revoke access with each provider you connected")
 	fmt.Fprintln(stdout, "  Other      revoke any other sign-ins, tokens, API keys and deploy keys you gave the agent")
 	fmt.Fprintf(stdout, "More: %s/guides/removing-a-box#what-stays-elsewhere\n", docsURL)
 }

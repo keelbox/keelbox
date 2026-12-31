@@ -116,6 +116,14 @@ func TestRebootWaitsForQuiet(t *testing.T) {
 		"conversation": {setup: func(b *box) {
 			b.OK("(as agent) find /home/agent/.claude/projects /home/agent/.codex/sessions -type f -mmin -5", "/home/agent/.claude/projects/app/1.jsonl\n")
 		}, want: "agent conversation was written"},
+		"antigravity": {setup: func(b *box) {
+			b.e.Cfg.Agents = []string{"antigravity"}
+			b.OK("(as agent) find /home/agent/.claude/projects /home/agent/.codex/sessions /home/agent/.gemini/antigravity-cli/brain", "/home/agent/.gemini/antigravity-cli/brain/chat/logs/transcript.jsonl")
+		}, want: "conversation was written"},
+		"opencode": {setup: func(b *box) {
+			b.e.Cfg.Agents = []string{"opencode"}
+			b.OK("(as agent) find /home/agent/.claude/projects /home/agent/.codex/sessions /home/agent/.local/share/opencode/opencode.db /home/agent/.local/share/opencode/opencode.db-wal", "/home/agent/.local/share/opencode/opencode.db-wal")
+		}, want: "conversation was written"},
 		"partial search": {setup: func(b *box) {
 			b.On("(as agent) find /home/agent/.claude/projects", system.Result{ExitCode: 1, Stdout: "/home/agent/.codex/sessions/app.jsonl\n"})
 		}, want: "agent conversation was written"},

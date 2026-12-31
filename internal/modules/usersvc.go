@@ -48,6 +48,7 @@ func startUserManager(ctx context.Context, e *engine.Env, u system.User) error {
 func userUnitFile(step string, u system.User, unit, content string) engine.Step {
 	return engine.FileStep(step, engine.File{
 		Path: u.Home + "/.config/systemd/user/" + unit, Content: []byte(content), Mode: 0o644, Owner: u.Name,
+		Shared: unit == rootlessUnit, // Docker's own setup tool writes the same path.
 		OnChange: func(ctx context.Context, e *engine.Env) error {
 			return restartUserUnit(ctx, e, u, unit, true)
 		},

@@ -7,6 +7,7 @@ A map of the code for someone about to change it. Read [how keelbox works](../co
 ```text
 cmd/keelbox            main: calls cli.Main
 internal/cli           commands, flags, output; local and ssh dispatch, and the cloud interface for hetzner, aws, digitalocean and gcp
+internal/settings      personal settings, compared on each computer and merged as the agent
 internal/config        the YAML schema, defaults, validation, example.yaml.tmpl
 internal/manifest      stable.yaml, the release manifest embedded in the binary
 internal/engine        Env, Step, Module; Plan, Apply, Doctor, Impact; step helpers
@@ -18,6 +19,7 @@ internal/events        event kinds, the root event queue, the agent's events fil
 internal/installs      the agent's package requests: the checks, the deny-list, root's record of them
 internal/snapshot      the status snapshot the watch run writes
 internal/watch         the watch run
+internal/bring         the local project snapshot and the receiver running as the agent
 internal/projects      the agent's projects and their git state, read as the agent
 internal/runlock       the apply lock and the day-two lock
 internal/runs          a detached apply's run log on the box: records, summary, the scripts that follow it
@@ -80,11 +82,12 @@ type Step struct {
 	Apply func(ctx context.Context, e *Env) error           // must make Check pass
 	Soft  bool                                              // failure does not stop the run
 	User  string                                            // non-root account it acts for
+	AgentCLI string                                         // CLI that depends on this step
 }
 ```
 
 - `Env` carries the Executor (`X`), the config with defaults applied, the manifest (`M`), facts about the machine (`Facts`: Ubuntu version, codename, architecture, the `SUDO_USER`), the progress writer, the running binary (`Self`) and `--adopt`.
-- `engine.Apply` runs Check, then Apply when pending, then Check again. A step that errors or does not converge stops the run, unless it is `Soft` or has a `User`: then the failure is recorded, that account's later steps are skipped, and the rest of the box applies (exit 1, logbook `partial`; [ADR 0017](../adr/0017-account-scoped-failures.md)). An Apply may return `engine.Defer(...)` to stay pending without failing.
+- `engine.Apply` runs Check, then Apply when pending, then Check again. A failed step stops the run unless `Soft`, `AgentCLI` or `User` is set. Soft failures skip nothing. A CLI setting failure skips that CLI's later steps as the agent ([ADR 0126](../adr/0126-agent-setup.md)). Other account failures skip that account's later steps ([ADR 0017](../adr/0017-account-scoped-failures.md)). Each failure still gives exit 1 and a `partial` logbook entry. An Apply may return `engine.Defer(...)` to stay pending without failing.
 - `engine.Plan` runs every Check. `engine.Impact` runs Plan and asks each module that implements the optional `Impacter` what its pending steps would do to the `inventory` of a machine in use; `plan --impact` prints it, and the first apply stops on the items marked `Gate` ([ADR 0038](../adr/0038-adoption-impact.md)). A step that can cut off, replace or restart something on such a machine adds its item there.
 - `engine.Doctor` reports pending checks as `warn`, or `FAIL` for `Status.Failure`. Steps marked `VerifiedSeparately` rely on the module findings. A failed `GuardsModule` step stops plan and doctor from running agent binaries, even for version checks. In `auto` and `manual`, apply checks sudo grants, privileged groups and the system Docker socket before adding agent keys, before installing agents and at the end ([ADR 0143](../adr/0143-existing-accounts.md)).
 - `Steps` is called when the run starts. It has no context and must not do I/O beyond reading cheap facts; do the work inside Check and Apply.
@@ -148,6 +151,10 @@ A `Cmd`'s arguments and environment appear in `--verbose` output and in errors, 
 
 `TestApplyConvergesAndIsIdempotent` applies every module to a fresh sim, checks nothing is still pending, applies again and requires zero changes, then requires doctor to find no failure. A step whose Check and Apply disagree fails it. When you add a command a step runs, teach the sim to answer it.
 
+[Live status](../adr/0146-live-agent-status.md) adds process details from `internal/watch` to a single box's response. The saved snapshot and `status --all` omit them. Hook events identify the process by program, PID and start ticks.
+
+[Uninstall](../adr/0145-uninstall.md) reads the file and block definitions from steps. Add each managed path to `removalRules` in `internal/modules/uninstall.go`. `TestUninstallRulesCoverApply` checks the table against the steps and the files left by a simulated apply.
+
 ## Day-two runs
 
 Between applies keelbox runs short root commands from systemd units, never a daemon ([ADR 0030](../adr/0030-day-two-runs.md)). [`internal/modules/rootunit.go`](../../internal/modules/rootunit.go) renders every such unit: `rootService` (with `DayTwo` set: an `ExecCondition` on `keelbox has-command`, no start limit, CPU and I/O weight, a time limit), `rootTimer` and `rootPath`, and `serviceStep`, `timerSteps` and `pathSteps` install them. A day-two command is an internal command (`internalCommands` in `internal/cli/daytwo.go`, not in help) dispatched from `runLocal` to `dayTwo`, which takes the locks in `internal/runlock` and skips while an apply runs.
@@ -159,6 +166,8 @@ Between applies keelbox runs short root commands from systemd units, never a dae
 - An action a run takes is a logbook record with a `kind`, written with `logbook.Action` ([ADR 0031](../adr/0031-logbook-kinds.md)).
 
 ## Agent CLI policy
+
+[The agent table](../../internal/agentcli/agentcli.go) gives each CLI its config name, command, default selection, installer, primer directory, update and sign-in commands. An empty status command means only the interactive login can report success. [User settings](../../internal/modules/agentdefaults.go) run as the agent and can be changed by it.
 
 A feature that needs a setting the agent cannot change adds one `policySource` to `policySources` in [`internal/modules/agentpolicy.go`](../../internal/modules/agentpolicy.go) and calls the `AgentPolicy` builder: `AddEnv` and `SetClaude` for Claude Code's managed settings, `SetCodex` for Codex requirements (booleans), `AddHook` for either CLI's managed hooks. The `agent-policy` module alone renders and writes the files ([ADR 0033](../adr/0033-agent-policy-files.md)); never write them from a feature's own steps.
 

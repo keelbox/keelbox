@@ -433,12 +433,18 @@ func TestRejoinFollowsARunningRun(t *testing.T) {
 func TestRejoinReportsARunLeftOnceThenApplies(t *testing.T) {
 	b := newFakeRunBox()
 	tf := newTestFollower(t, b, "", false)
+	tf.f.o.sshReopened = new(bool)
 	b.start()
+	const result = "SSH is open again subject to your UFW rules. To close it again, run keelbox apply acme from a computer on your tailnet."
+	b.add(runs.Record{Kind: runs.KindOut, Text: result})
 	b.finish()
 	saveRunNote("acme", runID)
 	code, done := tf.f.rejoin(context.Background(), true)
 	if !done || code != 0 || !regexp.MustCompile(`keelbox: setup on acme finished (just now|\d+ s ago): 3 steps, 2 changed, ok`).MatchString(tf.out.String()) {
 		t.Errorf("done %v, exit %d:\n%s", done, code, tf.out)
+	}
+	if !*tf.f.o.sshReopened || !strings.Contains(tf.out.String(), result) || !strings.Contains(adminConfirmed(tf.out.String(), "admin", ui.Style{}), result) {
+		t.Errorf("Reopening lost on resume or in the admin summary: %s", tf.out)
 	}
 	if _, done := tf.f.rejoin(context.Background(), true); done {
 		t.Error("a run's result was reported twice")

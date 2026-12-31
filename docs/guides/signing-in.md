@@ -1,11 +1,11 @@
 # Sign in
 
 ```sh
-keelbox login acme          # every sign-in not done yet
-keelbox login acme codex    # one of tailscale, claude-code, codex, gh
+keelbox login acme          # the configured sign-ins
+keelbox login acme codex    # just Codex
 ```
 
-`keelbox up` runs these sign-ins as its last step; `keelbox login` does any you skipped. Each is the vendor's own sign-in on your terminal, and keelbox never sees the credentials. For each, choose "Sign in now", "Skip for now" or "I have signed in", which checks again.
+`keelbox up` ends with sign-in. Each vendor takes the terminal and keelbox never sees your credentials. Skip to sign in later. "I have signed in" checks again where the vendor has a status command.
 
 ## What each sign-in asks
 
@@ -14,6 +14,8 @@ keelbox login acme codex    # one of tailscale, claude-code, codex, gh
 | Tailscale | Open the link and approve the machine. |
 | Claude Code | Open the link, sign in, and paste the code it gives you into the terminal. |
 | Codex | Turn on device code sign-in first: in ChatGPT's security settings for a personal account; for a workspace, its admin turns it on in the workspace's permissions ([OpenAI's guide](https://learn.chatgpt.com/docs/auth)). Then open the link and type the code Codex shows into the browser. A code from an earlier attempt fails. |
+| Antigravity | Follow the link from `agy login --no-browser`. keelbox checks `agy login --status`. |
+| OpenCode | Choose a provider in `opencode auth login` unless already connected. Only the login exit code counts. Scripts continue without checking. Check connections with `opencode auth list` on the box. |
 | GitHub | Paste a fine-grained token (preselected), or sign in in the browser with the code gh shows. |
 
 Tailscale signs in as the admin, your account with sudo; the others sign in as the agent.
@@ -33,7 +35,7 @@ Both bill by use, with no plan. For Codex, paste the key; Codex keeps it in `~/.
 
 A skipped sign-in does not stop `keelbox up`: it is listed under "Left to do" with its command, such as `keelbox login acme gh`.
 
-A sign-in that fails is reported, the rest go on, and keelbox exits 1. `--force` runs every sign-in again. `keelbox login` reports whether each CLI is signed in, never which account.
+A sign-in that fails is reported, the rest go on, and keelbox exits 1. `--force` runs every sign-in again. Only the vendor shows which account you used.
 
 ## What to give the agent
 
@@ -58,6 +60,6 @@ With [the Claude app](remote-control.md) on, stop it first, in the same `keelbox
 
 ## Signing out
 
-For an agent CLI or GitHub, run `keelbox ssh acme`, then `claude auth logout`, `codex logout` or `gh auth logout`.
+For an agent CLI or GitHub, run `keelbox ssh acme`, then `claude auth logout`, `codex logout`, `agy logout`, `opencode auth logout` or `gh auth logout`.
 
 For Tailscale, run `keelbox ssh acme --admin`, then `sudo tailscale logout`, and remove the machine in the Tailscale admin console.

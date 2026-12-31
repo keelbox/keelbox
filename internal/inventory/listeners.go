@@ -50,7 +50,7 @@ var processRe = regexp.MustCompile(`users:\(\("([^"]+)"(?:,pid=(\d+))?`)
 
 // ParseListeners reads ss -Hltun(p) lines and keeps the services the
 // firewall would block: bound beyond loopback, link-local and the tailnet,
-// and not SSH or a port UFW already admits (DHCP, mDNS) or Tailscale's own.
+// and not SSH or a port UFW already admits (DHCP replies, mDNS) or Tailscale's own.
 // containers maps "8080/tcp" to the system Docker container publishing it.
 func ParseListeners(lines []string, containers map[string]string, ssh ...int) []Listener {
 	if len(ssh) == 0 {
@@ -64,12 +64,20 @@ func ParseListeners(lines []string, containers map[string]string, ssh ...int) []
 			continue
 		}
 		host, port, ok := splitHostPort(f[4])
-		if !ok || !blockable(host) {
+		if !ok {
 			continue
 		}
 		p, err := strconv.Atoi(port)
 		if err != nil || (f[0] == "tcp" && slices.Contains(ssh, p)) || ignoredPort(f[0], p) {
 			continue
+		}
+		// DHCPv6 servers can listen on a link-local address or the
+		// DHCP multicast group. Guests need to reach those sockets too.
+		if !blockable(host) {
+			addr, err := netip.ParseAddr(host)
+			if f[0] != "udp" || p != 547 || err != nil || !addr.Is6() || !addr.IsLinkLocalUnicast() && !addr.IsMulticast() {
+				continue
+			}
 		}
 		ln := Listener{Port: p, Proto: f[0], Container: containers[portKey(p, f[0])]}
 		if m := processRe.FindStringSubmatch(l); m != nil {
@@ -144,7 +152,7 @@ func ignoredPort(proto string, p int) bool {
 		return false
 	}
 	switch p {
-	case 67, 68, 546, 547, 5353, 41641:
+	case 68, 546, 5353, 41641:
 		return true
 	}
 	return false

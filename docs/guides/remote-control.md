@@ -2,12 +2,9 @@
 
 Claude Code's Remote Control lets the Claude app, or claude.ai/code, start and continue Claude Code sessions on the box. keelbox runs it as a service of the agent account. It is off until you turn it on, and needs a claude.ai plan (not an API key) and `claude-code` in the config's `agents`.
 
-Turning it on means:
+When you turn it on, anyone signed in to your Claude account can run commands on the box as the agent. Claude Code connects out over HTTPS. Session content passes through Anthropic, which [stores the transcript](https://code.claude.com/docs/en/remote-control) while connected, including tool activity.
 
-- anyone signed in to your Claude account can run commands on the box as the agent;
-- session content passes through Anthropic's servers;
-- the box opens no port: Claude Code connects out over HTTPS;
-- a session in a repository inside the folder, when you have not trusted that repository, runs its hooks and `.mcp.json` servers without asking: [repositories in the folder](#repositories-in-the-folder).
+A session in an untrusted [repository inside the folder](#repositories-in-the-folder) runs its hooks and `.mcp.json` servers without asking.
 
 ## Turn it on
 
@@ -34,7 +31,9 @@ Sessions start in `~/projects`; `directory` and `spawn` change that: [config](..
 
 ## Use it
 
-Open the Code tab in the Claude app, or claude.ai/code, and start a session: pick the box as the computer, then the folder Remote Control runs in (`~/projects` unless `directory` says otherwise) or one inside it.
+Open the Code tab in the Claude app or go to claude.ai/code. Pick the box as the computer, then the folder Remote Control runs in (`~/projects` unless `directory` says otherwise) or one inside it.
+
+The app starts its own Claude Code sessions. It does not show your terminal session.
 
 ## Repositories in the folder
 

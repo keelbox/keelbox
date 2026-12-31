@@ -43,7 +43,7 @@ This installs the same release binary and its shell completion, checked against 
 | A `PATH` line, if `~/.local/bin` is not on your `PATH` | your login shell's file, under a comment starting `# keelbox` |
 | keelbox's skill for Claude Code and Codex, if you say yes | `~/.claude/skills/keelbox`, rules in `~/.claude/settings.json`, `~/.codex/skills/keelbox`, `~/.codex/rules/keelbox.rules` |
 
-Completion is written for each installed shell; for zsh, the installer also prints the `fpath` line to add before `compinit` in `~/.zshrc`. It asks before adding the `PATH` line: open a new terminal afterwards.
+Completion is written for each installed shell; for zsh, the installer also prints the `fpath` line to add before `compinit` in `~/.zshrc`. The installer asks before adding the `PATH` line. If this terminal still needs it, the last setup command uses the path to the binary, usually `~/.local/bin/keelbox up`.
 
 To update, run the installer again, or `keelbox self-update` for the binary alone.
 

@@ -39,7 +39,7 @@ func TestGitHubGateOnABoxNeverSetUp(t *testing.T) {
 		{name: "IPv6 only", curl: true, probe: refused, routes: "", code: 1, probed: true,
 			wantText: []string{"acme reaches the internet over IPv6 only", "Give the server IPv4 internet access"}},
 		{name: "private IPv4 without NAT", curl: true, probe: system.Result{ExitCode: 28, Stderr: "Warning: Transient problem: timeout\ncurl: (28) Connection timed out after 10002 milliseconds"}, routes: route, code: 1, probed: true,
-			wantText: []string{"acme cannot reach github.com (curl: (28) Connection timed out after 10002 milliseconds)"}},
+			wantText: []string{"acme cannot reach github.com (curl: (28) Connection timed out after 10002 milliseconds)", "company proxy", "https_proxy", "transparent proxy"}},
 		{name: "ip fails", curl: true, probe: refused, ipFails: true, code: 1, probed: true,
 			wantText: []string{"acme cannot reach github.com (curl: (7) Failed to connect"}},
 		{name: "no curl", curl: false, probe: refused, routes: "", probed: false},

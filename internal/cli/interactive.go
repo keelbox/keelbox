@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/keelbox/keelbox/internal/ui"
 	"io"
 	"net/netip"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/modules"
@@ -24,6 +24,7 @@ import (
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/runlock"
 	"github.com/keelbox/keelbox/internal/system"
+	"github.com/keelbox/keelbox/internal/ui"
 )
 
 // shell runs commands on the box as one account: over SSH from a laptop, or
@@ -42,7 +43,7 @@ func missingAgentKey(cfg *config.Config) bool {
 }
 
 // boxShell reaches the box as user. ssh logs in as user directly: agent
-// sessions should look exactly like the user's own SSH from a phone.
+// sessions should look exactly like the user's own SSH login.
 func boxShell(ctx context.Context, cfg *config.Config, o options, user string, stdout, stderr io.Writer) (*shell, error) {
 	if user == cfg.Users.Agent.Name && missingAgentKey(cfg) {
 		return nil, errNoAgentKey
@@ -182,10 +183,16 @@ func (s *shell) succeeds(ctx context.Context, remote string) (bool, error) {
 // gets. -1 is a check that did not run to its end. Over SSH, 255 is also
 // ssh's own failure, so a check run this way must not use 255 as an answer.
 func (s *shell) exitCode(ctx context.Context, remote string) int {
+	code, _ := s.checkExit(ctx, remote)
+	return code
+}
+
+// checkExit keeps the SSH error for callers that need to explain a failed check.
+func (s *shell) checkExit(ctx context.Context, remote string) (int, error) {
 	var err error
 	if s.ssh != nil {
 		if err = s.ssh.TrustHost(ctx); err != nil {
-			return -1
+			return -1, err
 		}
 		_, err = s.ssh.Output(ctx, remote+" >/dev/null 2>&1")
 	} else {
@@ -194,11 +201,25 @@ func (s *shell) exitCode(ctx context.Context, remote string) int {
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0
+		return 0, nil
 	case errors.As(err, &exit):
-		return exit.ExitCode()
+		return exit.ExitCode(), err
 	}
-	return -1
+	return -1, err
+}
+
+// connectionError distinguishes a failed SSH connection from a command
+// that ran on the box and reported its own error.
+func (s *shell) connectionError(ctx context.Context, cfg *config.Config, err error) error {
+	var key *provider.HostKeyError
+	if err == nil || s.ssh == nil || !sshFailed(err, s.ssh) && !errors.As(err, &key) && !errors.Is(err, provider.ErrHostKeyUnconfirmed) {
+		return nil
+	}
+	why := s.why(ctx, cfg, err)
+	if strings.Contains(why.Error(), "exit status 255") {
+		return fmt.Errorf("could not connect to %s. Check the connection with keelbox ssh %s", cfg.Box, boxRef(cfg, s.configFile))
+	}
+	return why
 }
 
 // why words the reason a check on the box could not run.
@@ -213,7 +234,7 @@ func (s *shell) output(ctx context.Context, remote string) (string, error) {
 		}
 		return s.ssh.Output(ctx, remote)
 	}
-	out, err := s.local(ctx, remote).Output()
+	out, err := s.local(ctx, "export LC_ALL=C.UTF-8 LANGUAGE=; "+remote).Output()
 	return string(out), err
 }
 
@@ -290,19 +311,22 @@ func signIns(cfg *config.Config) []signIn {
 			admin:  true,
 		})
 	}
-	if cfg.HasAgent(config.AgentClaudeCode) {
-		detail := "API billing, in place of a Claude plan"
-		if cfg.RemoteControl() {
-			detail += "; Remote Control needs a plan"
+	for _, a := range agentcli.All {
+		if !cfg.HasAgent(a.ID) {
+			continue
 		}
-		out = append(out, signIn{name: config.AgentClaudeCode, status: "claude auth status", login: "claude auth login",
-			api: apiSignIn{login: "claude auth login --console", shown: "claude auth login --console",
-				label: "Use a Console account", detail: detail}})
-	}
-	if cfg.HasAgent(config.AgentCodex) {
-		out = append(out, signIn{name: config.AgentCodex, status: "codex login status", login: "codex login --device-auth",
-			api: apiSignIn{login: codexKeyLogin, shown: "codex login --with-api-key",
-				label: "Use an API key", detail: "an OpenAI API key, in place of a ChatGPT account", hint: codexKeyHint}})
+		si := signIn{name: a.ID, login: a.Login, status: a.Status}
+		switch a.ID {
+		case config.AgentClaudeCode:
+			detail := "API billing through the Anthropic Console"
+			if cfg.RemoteControl() {
+				detail += ". Remote Control needs a Claude account"
+			}
+			si.api = apiSignIn{login: "claude auth login --console", shown: "claude auth login --console", label: "Use a Console account", detail: detail}
+		case config.AgentCodex:
+			si.api = apiSignIn{login: codexKeyLogin, shown: "codex login --with-api-key", label: "Use an API key", detail: "an OpenAI API key, in place of a ChatGPT account", hint: codexKeyHint}
+		}
+		out = append(out, si)
 	}
 	if cfg.GH() {
 		out = append(out, signIn{name: "gh", status: "gh auth status",
@@ -345,13 +369,12 @@ const ghCodeHint = "gh shows a one-time code and a link. Open the link in a brow
 
 // signInTitle is how messages name a sign-in.
 func signInTitle(name string) string {
+	if a, ok := agentcli.Lookup(name); ok {
+		return a.Title
+	}
 	switch name {
 	case "tailscale":
 		return "Tailscale"
-	case config.AgentClaudeCode:
-		return "Claude Code"
-	case config.AgentCodex:
-		return "Codex"
 	case "gh":
 		return "GitHub"
 	}
@@ -360,13 +383,12 @@ func signInTitle(name string) string {
 
 // signInPurpose says what a sign-in is for, before the user chooses.
 func signInPurpose(cfg *config.Config, name string) string {
+	if a, ok := agentcli.Lookup(name); ok {
+		return a.Purpose
+	}
 	switch name {
 	case "tailscale":
 		return "joins " + cfg.Box + " to your tailnet, so you reach it privately; public SSH closes after"
-	case config.AgentClaudeCode:
-		return "your Claude account, for Claude Code"
-	case config.AgentCodex:
-		return "your ChatGPT account or an OpenAI API key, for Codex"
 	case "gh":
 		return "GitHub access for the agent, for git push and pull requests; a token for some repositories keeps the rest out of its reach"
 	}
@@ -375,13 +397,13 @@ func signInPurpose(cfg *config.Config, name string) string {
 
 // signInName reads a sign-in named on the command line.
 func signInName(s string) (string, bool) {
-	switch strings.ToLower(s) {
+	s = strings.ToLower(s)
+	if a, ok := agentcli.Lookup(s); ok {
+		return a.ID, true
+	}
+	switch s {
 	case "tailscale":
 		return "tailscale", true
-	case "claude", config.AgentClaudeCode:
-		return config.AgentClaudeCode, true
-	case config.AgentCodex:
-		return config.AgentCodex, true
 	case "gh", "github":
 		return "gh", true
 	}
@@ -439,6 +461,9 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 			st.unchecked = a.err
 		case down != nil:
 			st.unchecked = down
+		case si.status == "":
+			// OpenCode lists connections but exits zero for an empty list too.
+			// Only the interactive login tells us whether it succeeded.
 		default:
 			ok, err := a.sh.succeeds(ctx, si.status)
 			if err != nil {
@@ -626,10 +651,9 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 				if st.name == "gh" {
 					now = prompt.Choice{Key: "now", Label: "Sign in with GitHub in a browser", Detail: "every repository your account can reach"}
 				}
-				choices := []prompt.Choice{
-					now,
-					{Key: "skip", Label: "Skip for now", Detail: "later: keelbox login " + cfg.Box + " " + st.name},
-					{Key: "done", Label: "I have signed in", Detail: "check again"},
+				choices := []prompt.Choice{now}
+				if st.status != "" {
+					choices = append(choices, prompt.Choice{Key: "done", Label: "I have signed in", Detail: "check again"})
 				}
 				if st.api.login != "" {
 					api := prompt.Choice{Key: "api", Label: st.api.label, Detail: st.api.detail}
@@ -639,6 +663,7 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 						choices = append(choices, api)
 					}
 				}
+				choices = append(choices, prompt.Choice{Key: "skip", Label: "Skip for now", Detail: "later: keelbox login " + cfg.Box + " " + st.name})
 				i, err := p.Choose(question, choices, 0)
 				key := ""
 				if err == nil {
@@ -680,6 +705,8 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 				login, shown, hints = st.api.login, st.api.shown, []string{st.api.hint}
 			case useAPI:
 				login, shown = st.api.login, st.api.shown
+			case st.name == config.AgentOpenCode:
+				hints = []string{"Choose a provider and follow its instructions. OpenCode reports success for this login only. To see your connections later, run opencode auth list on the box."}
 			case st.name == config.AgentCodex:
 				hints = []string{codexCodeHint}
 			case st.name == "gh":
@@ -714,7 +741,11 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 					notef(stderr, "%s did not finish; run it on the box as %s", st.after, st.sh.user)
 				}
 			}
-			ok, cerr := st.sh.succeeds(ctx, st.status)
+			ok := true
+			var cerr error
+			if st.status != "" {
+				ok, cerr = st.sh.succeeds(ctx, st.status)
+			}
 			if cerr != nil {
 				// The sign-in ran; whether it took is not known.
 				notChecked(st.name, st.sh.why(ctx, cfg, cerr))
@@ -774,14 +805,15 @@ func signInAll(ctx context.Context, cfg *config.Config, o options, only string, 
 // keelbox can add ends with the command that adds it.
 func noSuchSignIn(cfg *config.Config, o options, only string) error {
 	ref := boxRef(cfg, o.configFile)
-	switch only {
-	case config.AgentClaudeCode, config.AgentCodex:
+	if _, ok := agentcli.Lookup(only); ok {
 		api := ""
 		if o.api {
 			api = " --api"
 		}
 		return fmt.Errorf("%s has no %s sign-in: its config does not list %s under agents. Add it, which installs it and then signs in: keelbox add %s %s%s",
 			cfg.Box, only, only, ref, only, api)
+	}
+	switch only {
 	case "gh":
 		return fmt.Errorf("%s has no gh sign-in: its config has runtime.gh off. Add it, which installs it and then signs in: keelbox add %s gh", cfg.Box, ref)
 	case "tailscale":
@@ -803,6 +835,9 @@ func noSuchSignIn(cfg *config.Config, o options, only string) error {
 // here: the sign-in step says how to add it, which is what is missing, and
 // not that it has no API route.
 func apiSignInRefusal(cfg *config.Config, only, ref string) string {
+	if only == config.AgentAntigravity || only == config.AgentOpenCode {
+		return fmt.Sprintf("%s uses its own sign-in without --api. Run keelbox login %s %s", signInTitle(only), ref, only)
+	}
 	var with []string
 	has := only == ""
 	for _, si := range signIns(cfg) {
@@ -829,7 +864,7 @@ func apiSignInRefusal(cfg *config.Config, only, ref string) string {
 // cmdLogin is keelbox login [box] [sign-in].
 func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, stdout, stderr io.Writer) int {
 	if !prompt.IsTerminal(os.Stdin) {
-		failf(stderr, "login needs a terminal: each sign-in asks you to open a link and paste a code")
+		failf(stderr, "login needs a terminal. Open one and run keelbox login %s", boxRef(cfg, o.configFile))
 		return 2
 	}
 	ref := boxRef(cfg, o.configFile)
@@ -860,7 +895,7 @@ func cmdLogin(ctx context.Context, cfg *config.Config, o options, only string, s
 		return 1
 	}
 	if cfg.Tmux() && len(res.skipped) == 0 {
-		fmt.Fprintf(stdout, "\nStart work: keelbox attach %s (or from a phone: ssh %s@%s, then tmux new -A -s main)\n", ref, cfg.Users.Agent.Name, cfg.Access.Tailscale.Hostname)
+		fmt.Fprintf(stdout, "\nStart work: keelbox attach %s\nAlerts: %s\n", ref, alertHint(ui.Style{}, cfg, ref))
 	}
 	return 0
 }

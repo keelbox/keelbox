@@ -50,7 +50,7 @@ var boxFields = map[string]string{
 	"config.target.digitalocean":     "region size image tags",
 	"config.target.gcp":              "project zone machine_type disk_gb labels",
 	"config.host":                    "hostname timezone locale swap packages unattended_upgrades auto_reboot firewall power disk",
-	"config.host.firewall":           "enabled public_ssh allow link_local_accounts",
+	"config.host.firewall":           "enabled public_ssh allow link_local_accounts outbound outbound_allow",
 	"config.host.firewall.allow":     "name service port proto from",
 	"config.host.power":              "sleep",
 	"config.host.disk":               "warn_percent fail_percent",
@@ -59,7 +59,7 @@ var boxFields = map[string]string{
 	"config.users.agent":             "name ssh_authorized_keys sudo permissions limits git",
 	"config.users.agent.limits":      "cpu memory cpu_weight io_weight",
 	"config.users.agent.git":         "name email",
-	"config.runtime":                 "docker node gh",
+	"config.runtime":                 "dev_tools docker node gh",
 	"config.sessions":                "tmux recovery start_on_boot watchdog welcome remote_control",
 	"config.sessions.remote_control": "enabled spawn",
 	"config.access":                  "tailscale",
@@ -72,6 +72,8 @@ var boxFields = map[string]string{
 	"config.notify.channels":         "name type level server chat_id format",
 	"config.doctor":                  "schedule notify_warnings",
 	"config.reports":                 "enabled",
+
+	"config.host.firewall.outbound_allow": "to port why",
 }
 
 var boxSecrets = map[string]string{

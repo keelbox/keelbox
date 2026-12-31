@@ -45,7 +45,7 @@ func TestShots(t *testing.T) {
 	done()
 	b.WriteString(st.Section("Access"))
 	b.WriteString("  " + st.Tick() + " admin logs in with your key and uses sudo" + st.Sep() + "0 changes\n")
-	say(&b, st, st.Bang(), "public SSH stays open: the box is not on the tailnet yet. keelbox up closes it after the Tailscale sign-in.")
+	say(&b, st, st.Bang(), "public SSH stays open. The box is not on the tailnet yet. Sign in to Tailscale on both computers to let keelbox up close public SSH.")
 	save("owner-apply", &b)
 
 	// The re-apply after sign-in, with Remote Control's first run still to

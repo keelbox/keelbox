@@ -42,6 +42,7 @@ var userPages = []page{
 	{path: "guides/faq.md", title: "Common questions", words: 1250},
 	// Other ways to set up
 	{path: "guides/adopting-a-box.md", title: "A server you already have", words: 900},
+	{path: "guides/spare-laptop.md", title: "Use a spare laptop", words: 300},
 	{path: "guides/mac-vm.md", title: "A box in a VM on Linux or macOS", words: 875},
 	{path: "guides/machine-in-use.md", title: "A machine already in use, at home or this one", words: 900},
 	{path: "guides/credentials.md", title: "Cloud sign-ins and permissions", words: 800},
@@ -50,6 +51,7 @@ var userPages = []page{
 	{path: "guides/signing-in.md", title: "Sign in", words: 530},
 	{path: "guides/sessions.md", title: "Attach, leave and come back", words: 600},
 	{path: "guides/remote-control.md", title: "The Claude app", words: 500},
+	{path: "guides/bring-your-project.md", title: "Bring your project to a box", words: 600},
 	{path: "guides/work-on-the-box.md", title: "Work on the box: git, packages, root", words: 700},
 	{path: "guides/previews.md", title: "Preview a dev server", words: 450},
 	{path: "guides/agents-here.md", title: "Your computer's agents and your boxes", words: 450},
@@ -60,18 +62,19 @@ var userPages = []page{
 	{path: "guides/notifications.md", title: "Notifications", words: 350},
 	{path: "guides/reports.md", title: "Reports", words: 400},
 	{path: "guides/resize-park-resume.md", title: "Change size or pause billing: resize, park and resume", words: 800},
+	{path: "guides/limit-what-a-box-can-reach.md", title: "Limit what a box can reach", words: 475},
 	{path: "guides/public-ssh.md", title: "Closing public SSH, and getting back in when locked out", words: 500, until: "Getting back in"},
-	{path: "guides/removing-a-box.md", title: "Remove a box", words: 750},
+	{path: "guides/removing-a-box.md", title: "Remove a box", words: 1000},
 	// Understand
 	{path: "concepts/how-it-works.md", title: "How keelbox works", words: 400},
 	{path: "security-model.md", title: "Security model: what keelbox enforces and what it does not stop", words: 1000, until: "In detail"},
 	// Reference: a ceiling, so that what the help text or the schema
 	// already says is not written out again beside it.
-	{path: "reference/cli.md", title: "Commands and flags", words: 4300},
+	{path: "reference/cli.md", title: "Commands and flags", words: 4500},
 	{path: "reference/config.md", title: "Config file", words: 4700},
 	{path: "reference/services.md", title: "Known services", words: 900},
 	{path: "reference/release.md", title: "Releases and the release manifest", words: 1400},
-	{path: "reference/box-files.md", title: "Files keelbox manages on a box", words: 4400},
+	{path: "reference/box-files.md", title: "Files keelbox manages on a box", words: 4600},
 	{path: "reference/clouds.md", title: "The four clouds", words: 1500},
 }
 
@@ -281,7 +284,7 @@ func TestUnknownSSHClientPolicy(t *testing.T) {
 	doc := read(t, docsDir+"/security-model.md")
 	_, rest, _ := strings.Cut(doc, "Local `SSH_CONNECTION`")
 	policy, _, _ := strings.Cut(rest, "\n\n")
-	for _, want := range []string{"unknown", "stops", "review", "--adopt"} {
+	for _, want := range []string{"unknown", "stops", "review", "--adopt", "tailscaled", "dropbear", "could admit ssh", "8080"} {
 		if !strings.Contains(strings.ToLower(policy), want) {
 			t.Errorf("The SSH policy must explain when setup stops despite consent. Missing %q.", want)
 		}
@@ -292,7 +295,7 @@ func TestUnknownSSHClientTroubleshooting(t *testing.T) {
 	doc := read(t, docsDir+"/guides/troubleshooting.md")
 	_, rest, _ := strings.Cut(doc, "### UFW cannot confirm SSH access")
 	entry, _, _ := strings.Cut(rest, "\n### ")
-	for _, want := range []string{"su -", "console", "host.firewall.enabled: false", "become", "sudo --preserve-env=SSH_CONNECTION"} {
+	for _, want := range []string{"su -", "console", "host.firewall.enabled: false", "become", "sudo --preserve-env=SSH_CONNECTION", "OpenSSH", "keelbox apply acme"} {
 		if !strings.Contains(entry, want) {
 			t.Errorf("The UFW entry must cover missing client details. Missing %q.", want)
 		}
@@ -479,5 +482,83 @@ func TestPrintedDocsLinksResolve(t *testing.T) {
 			sort.Strings(files)
 			t.Errorf("docs/%s.md#%s (%s): %s", r.page, r.anchor, files[0], why)
 		}
+	}
+}
+
+func TestFirstRunAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{root + "/README.md", []string{"seven steps", "minutes", "Git identity", "permissions", "orderly reboot", "tmux layout", "running programs", "does not copy your code", "guides/bring-your-project.md", "The full setup gives it its own Docker too."}},
+		{docsDir + "/guides/machine-in-use.md", []string{"system Docker containers on bridge networks", "past UFW"}},
+		{docsDir + "/guides/previews.md", []string{"keelbox ssh-config", "ssh -N -L 3000:127.0.0.1:3000 acme.keelbox"}},
+		{docsDir + "/guides/removing-a-box.md", []string{"Include", "~/.ssh/config", "~/.config/keelbox/ssh_config", "90-cloud-init-users", "keelbox init nas.yaml --box nas --provider ssh", "keelbox uninstall nas.yaml"}},
+		{root + "/internal/cli/agentskill.md", []string{"Bring your project to a box", "keelbox bring", "untracked", "--dry-run", ".env", "database", "git status"}},
+	} {
+		doc := read(t, tc.file)
+		for _, want := range tc.want {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s lacks %q", tc.file, want)
+			}
+		}
+	}
+}
+
+// Every path in a reference table's first column needs an explicit place
+// in the removal checklist. A parent directory never covers a new file.
+func TestRemovalChecklistCoversBoxFiles(t *testing.T) {
+	ref := read(t, docsDir+"/reference/box-files.md")
+	guide := read(t, docsDir+"/guides/removing-a-box.md")
+	_, checklist, ok := strings.Cut(guide, "## Keep the machine, undo keelbox")
+	if !ok {
+		t.Fatal("missing removal checklist")
+	}
+	listed := map[string]bool{}
+	for field := range strings.FieldsSeq(checklist) {
+		listed[strings.Trim(field, "`.,")] = true
+	}
+	// sshd needs its runtime directory even after keelbox is removed.
+	if listed["/run/sshd/"] {
+		t.Error("leave /run/sshd/ in place")
+	}
+	listed["/run/sshd/"] = true
+	for line := range strings.SplitSeq(ref, "\n") {
+		row, ok := strings.CutPrefix(line, "|")
+		if !ok {
+			continue
+		}
+		cell, _, _ := strings.Cut(row, "|")
+		for field := range strings.FieldsSeq(cell) {
+			path := strings.Trim(field, "`.,")
+			if (strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~/")) && !listed[path] {
+				t.Errorf("removing-a-box.md misses %s", path)
+			}
+		}
+	}
+}
+
+func TestInternetOnlyLimits(t *testing.T) {
+	model := read(t, docsDir+"/security-model.md")
+	if strings.Contains(model, "The SSH and metadata checks apply only to host sockets") ||
+		!strings.Contains(model, "forward hook refuses link-local") {
+		t.Error("explain the link-local limit on system Docker traffic")
+	}
+	for name, doc := range map[string]string{"security model": model, "ADR 0124": read(t, docsDir+"/adr/0124-internet-only-recovery.md")} {
+		for _, term := range []string{"getent ahosts archive.ubuntu.com.", "`_apt`", "`daemon`", "outbound-dns", "open mode", "OUT=", "--outbound"} {
+			if !strings.Contains(doc, term) {
+				t.Errorf("missing %s in %s", term, name)
+			}
+		}
+	}
+	_, limits, _ := strings.Cut(model, "What the rule leaves open")
+	limits, _, _ = strings.Cut(limits, "## What keelbox defends against")
+	for _, term := range []string{"tailscale nc", "operator", "subnet route", "NFS", "CIFS", "public address", "_apt", "another home network", "168.63.129.16", "NAT64", "64:ff9b::/96"} {
+		if !strings.Contains(limits, term) {
+			t.Errorf("explain %s in the network limits", term)
+		}
+	}
+	if !strings.Contains(read(t, docsDir+"/guides/limit-what-a-box-can-reach.md"), "mDNS") {
+		t.Error("explain mDNS in the guide")
 	}
 }

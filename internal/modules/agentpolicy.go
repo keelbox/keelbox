@@ -223,7 +223,8 @@ func (p *AgentPolicy) render(c *config.Config) (policyFiles, error) {
 	return f, nil
 }
 
-func jsonFile(v any) []byte {
+func jsonFile(v map[string]any) []byte {
+	v["_comment"] = "Managed by keelbox."
 	b, _ := json.MarshalIndent(v, "", "  ") // maps of strings: cannot fail
 	return append(b, '\n')
 }
@@ -353,12 +354,19 @@ func (m AgentPolicyModule) policy(e *engine.Env) (*AgentPolicy, policyFiles, err
 
 func (m AgentPolicyModule) Steps(e *engine.Env) []engine.Step {
 	_, files, err := m.policy(e)
-	ours := func([]byte) bool { return true }
-	return []engine.Step{
-		policyFileStep("claude-managed-settings", claudeSettingsFile, files.claudeSettings, ours, err),
-		policyFileStep("claude-managed-hooks", claudeHooksFile, files.claudeHooks, ours, err),
-		policyFileStep("codex-requirements", CodexRequirements, files.codex, codexOurs, err),
+	if err != nil {
+		// A broken policy source invalidates the whole render.
+		return []engine.Step{{Name: "render-policy", Check: func(context.Context, *engine.Env) (engine.Status, error) {
+			return engine.Status{}, err
+		}}}
 	}
+	ours := func([]byte) bool { return true }
+	steps := []engine.Step{
+		forCLI(PolicyClaude, policyFileStep("claude-managed-settings", claudeSettingsFile, files.claudeSettings, ours)),
+		forCLI(PolicyClaude, policyFileStep("claude-managed-hooks", claudeHooksFile, files.claudeHooks, ours)),
+		forCLI(PolicyCodex, policyFileStep("codex-requirements", CodexRequirements, files.codex, codexOurs)),
+	}
+	return append(steps, agentDefaults(e)...)
 }
 
 func codexOurs(data []byte) bool { return bytes.HasPrefix(data, []byte(codexMarker)) }
@@ -366,7 +374,7 @@ func codexOurs(data []byte) bool { return bytes.HasPrefix(data, []byte(codexMark
 // policyFileStep converges one policy file to want, or to absent when want
 // is nil. A file keelbox does not own (ours is false) is left as it is, and
 // doctor says what that leaves unset.
-func policyFileStep(name, p string, want []byte, ours func([]byte) bool, buildErr error) engine.Step {
+func policyFileStep(name, p string, want []byte, ours func([]byte) bool) engine.Step {
 	state := func(e *engine.Env) (exists, owned bool, cur []byte, err error) {
 		st, err := e.X.Stat(p)
 		if err != nil || !st.Exists {
@@ -379,12 +387,9 @@ func policyFileStep(name, p string, want []byte, ours func([]byte) bool, buildEr
 		return true, err == nil && ours(cur), cur, err
 	}
 	file := engine.File{Path: p, Content: want, Mode: 0o644}
-	return engine.Step{
+	return engine.Step{File: &file,
 		Name: name,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			if buildErr != nil {
-				return engine.Status{}, buildErr
-			}
 			exists, owned, _, err := state(e)
 			switch {
 			case err != nil:

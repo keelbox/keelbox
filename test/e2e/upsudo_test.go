@@ -52,7 +52,7 @@ func upPasswordSudo(t *testing.T) {
 		{`Go ahead\?.*\[Y/n\]`, "\r"},
 		{sudoPrompt, password + "\n"},
 	}
-	out, code := h.onTerminal(t, steps, nil, nil, "up", box, "--provider", "ssh", "--host", ip, "--ssh-user", "sam", "--host-key", fpr,
+	out, code := h.onTerminal(t, steps, nil, nil, "up", box, "--setup", "everything", "--outbound", "open", "--provider", "ssh", "--host", ip, "--ssh-user", "sam", "--host-key", fpr,
 		"--ssh-key", keyPath, "--agents", "none", "--gh=false", "--tailscale=false", "--git-name", "kb-e2e", "--git-email", "kb-e2e@example.com", "--agent-permissions", "auto", "--auto-reboot", "nightly")
 	if code != 0 || !isSetUp(out, box) {
 		t.Fatalf("up with password sudo did not reach Ready (exit %d):\n%s", code, out)

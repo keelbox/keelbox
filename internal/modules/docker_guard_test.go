@@ -246,7 +246,18 @@ while IFS= read -r line; do printf '%s\n' "$line"; done > "$0.$FAIL"`)
 		t.Error("failed IPv4 restore skipped IPv6")
 	}
 	// Only a chain created by the guard may be removed, and never flush it.
-	run("remove", "remove")
+	// Uninstall feeds the current script to sh, even on 0.7.0.
+	cmd = exec.Command("/bin/sh", "-s", "--", "remove")
+	cmd.Env = []string{"PATH=" + dir, "FAIL=remove"}
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("uninstall: %v\n%s", err, out)
+	}
+	for _, file := range []string{cache, filepath.Join(dir, filepath.Base(dockerMarker4)), filepath.Join(dir, filepath.Base(dockerMarker6))} {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("guard remove left %s: %v", file, err)
+		}
+	}
 	run("again", "remove")
 	for _, ipt := range []string{"iptables", "ip6tables"} {
 		got, _ := os.ReadFile(filepath.Join(dir, ipt+".remove"))
@@ -288,6 +299,7 @@ func TestDoctorDockerGuard(t *testing.T) {
 	s.Fail("systemctl is-enabled --quiet " + dockerGuardName)
 	doctorRow(t, engine.Doctor(t.Context(), e, All()), "runtime", guard, engine.LevelWarn, "enable", "keelbox apply testbox")
 	s.OK("systemctl is-enabled --quiet "+dockerGuardName, "")
+	s.Fail("docker -H " + inventory.DockerSocket + " network ls")
 	s.AddFile("/var/lib/keelbox/docker-bridges", "# Managed by keelbox.\nlxdbr7\n", 0600)
 	doctorRow(t, verifyDocker(t.Context(), e), "runtime", guard, engine.LevelFail, "lxdbr7")
 	delete(s.Files, "/var/lib/keelbox/docker-bridges")
@@ -371,6 +383,7 @@ func TestDockerGuardNativeRules(t *testing.T) {
 				t.Errorf("%s %s misdiagnosed: %+v", ipt, chain, f)
 			}
 			// The service needs just KEELBOX-DOCKER to spot a missing bridge.
+			s.Fail("docker -H " + inventory.DockerSocket + " network ls")
 			s.AddFile(dockerBridges, "enp9\n", 0600)
 			if ipt == "ip6tables" {
 				s.OK("iptables -w 10 -S KEELBOX-DOCKER", simDockerGuard+"-A KEELBOX-DOCKER -o enp9 -m conntrack --ctstate NEW -j DROP\n")
@@ -390,6 +403,7 @@ func TestDockerGuardNativeRules(t *testing.T) {
 func TestDockerGuardServiceMissingChain(t *testing.T) {
 	s := newSim(t)
 	e := applied(t, s, "auto")
+	s.Fail("docker -H " + inventory.DockerSocket + " network ls")
 	s.AddFile(dockerBridges, "enp9\n", 0600)
 	s.OK("iptables -w 10 -S KEELBOX-DOCKER", simDockerGuard+"-A KEELBOX-DOCKER -o enp9 -m conntrack --ctstate NEW -j DROP\n")
 	s.Fail("ip6tables -w 10 -S KEELBOX-DOCKER")
@@ -538,4 +552,43 @@ func TestDockerGuardBeforeAdoptionRestart(t *testing.T) {
 		}
 	}
 	t.Fatal("expected a restart for daemon.json")
+}
+
+func TestDoctorForwardAccept(t *testing.T) {
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		for _, tc := range []struct {
+			rule  string
+			level engine.Level
+		}{
+			{"-j ACCEPT", engine.LevelFail},
+			{`-m comment --comment "router rule" -j ACCEPT`, engine.LevelFail},
+			{"-i wg0 -j ACCEPT", engine.LevelWarn},
+			{"-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT", engine.LevelOK},
+			{"-i wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", engine.LevelOK},
+			{"-m state --state RELATED,ESTABLISHED -j ACCEPT", engine.LevelOK},
+			{"-m state --state ESTABLISHED,RELATED -j ACCEPT", engine.LevelOK},
+			{"-m state --state ESTABLISHED,RELATED,NEW -j ACCEPT", engine.LevelWarn},
+			{"-m conntrack ! --ctstate RELATED,ESTABLISHED -j ACCEPT", engine.LevelWarn},
+			{`-i wg0 -m comment --comment "allow -m state --state ESTABLISHED,RELATED here" -j ACCEPT`, engine.LevelWarn},
+			{"-j ts-forward", engine.LevelOK},
+			{"-j owner-log", engine.LevelOK},
+			{`-m comment --comment "old -j ACCEPT" -j LOG`, engine.LevelOK},
+		} {
+			s := newSim(t)
+			e := applied(t, s, "auto")
+			rule := "-A FORWARD " + tc.rule
+			s.OK(ipt+" -w 10 -S FORWARD", "-P FORWARD ACCEPT\n"+rule+"\n-A FORWARD -j DOCKER-USER\n-A FORWARD -j ACCEPT\n")
+			s.OK(ipt+" -w 10 -S owner-log", "-A owner-log -j RETURN")
+			var want []string
+			if tc.level != engine.LevelOK {
+				want = []string{ipt, rule, "after DOCKER-USER", "sudo systemctl restart docker.service"}
+			}
+			doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", tc.level, want...)
+		}
+	}
+	s := newSim(t)
+	e := applied(t, s, "auto")
+	s.OK("iptables -w 10 -S FORWARD", "-A FORWARD -i wg0 -j ACCEPT\n"+simForward)
+	s.OK("ip6tables -w 10 -S FORWARD", "-A FORWARD -j ACCEPT\n"+simForward)
+	doctorRow(t, verifyDocker(t.Context(), e), "runtime", "docker-inbound-guard", engine.LevelFail, "ip6tables")
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/agentlimits"
+	"github.com/keelbox/keelbox/internal/doctorrun"
 	"github.com/keelbox/keelbox/internal/installs"
 	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/plain"
@@ -32,10 +33,10 @@ var agentCommands = map[string]bool{
 
 // laptopCommands reach a box from somewhere else.
 var laptopCommands = map[string]bool{
-	"ssh": true, "attach": true, "login": true, "up": true, "create": true, "destroy": true,
+	"ssh": true, "attach": true, "bring": true, "login": true, "up": true, "create": true, "destroy": true,
 	"resize": true, "pool": true, "park": true, "resume": true, "start": true, "stop": true, "add": true, "update": true,
 	"forget": true, "forget-token": true, "self-update": true, "reports": true,
-	"ls": true, "boxes": true, "sessions": true, "notify": true,
+	"ls": true, "boxes": true, "sessions": true, "settings": true, "notify": true,
 	// The owner's side of the agent's package requests: the agent does
 	// not approve its own.
 	"keys": true, "invite": true, "join": true, "requests": true, "approve": true, "deny": true,
@@ -91,6 +92,8 @@ func asAgentOnBox(cmd string, o options, stdout, stderr io.Writer) (code int, do
 		box = "this box"
 	}
 	switch {
+	case cmd == "network":
+		return agentNetwork(box, o, stdout, stderr), true
 	case cmd == "status" && !o.all:
 		return agentStatus(stdout, stderr), true
 	case agentCommands[cmd] || internalCommands[cmd]:
@@ -109,6 +112,7 @@ func asAgentOnBox(cmd string, o options, stdout, stderr io.Writer) (code int, do
 func agentHelp(box string) string {
 	return "On " + box + ", as the agent, you can run:\n" +
 		"  keelbox status          the box's health as root last saw it, without sudo\n" +
+		"  keelbox network         read recent network refusals without sudo\n" +
 		"  keelbox expose PORT     publish a dev server on the tailnet (--list, --remove NAME)\n" +
 		"  keelbox install NAME    ask root's install service for an Ubuntu package (--why TEXT, --status)\n" +
 		"  keelbox report TITLE    save a keelbox problem as a draft for the owner, after the user said yes\n" +
@@ -127,7 +131,7 @@ func agentStatus(stdout, stderr io.Writer) int {
 	s, err := readSnapshot()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		failf(stderr, "no status snapshot yet (%s); the watch run writes one every two minutes once keelbox apply has run.\n", snapshotPath)
+		failf(stderr, "no status snapshot yet (%s); keelbox writes one every two minutes after the first apply.\n", snapshotPath)
 		return 1
 	case err != nil:
 		fail(stderr, err)
@@ -136,15 +140,15 @@ func agentStatus(stdout, stderr io.Writer) int {
 	now := time.Now()
 	row := func(k, v string) { fmt.Fprintf(stdout, "%-10s %s\n", k, plain.Line(v)) }
 	row("box", s.Box)
-	row("keelbox", fmt.Sprintf("%s, release %s", s.Keelbox, s.Release))
+	row("keelbox", boxVersion(s.Keelbox, s.Release))
 	age := now.Sub(s.Written).Round(time.Second)
-	note := fmt.Sprintf("%s ago, by root's watch run", age)
+	note := fmt.Sprintf("%s ago, at the last automatic check", age)
 	if s.Stale(now) {
-		note += "; stale: the watch run has not written it for a while"
+		note += ". This report is stale"
 	}
 	row("as of", note)
 	if h := s.Host; h != nil {
-		v := fmt.Sprintf("%d CPU, %s memory", h.CPUs, agentlimits.Size(h.Memory))
+		v := fmt.Sprintf("%s, %s memory", plural(h.CPUs, "CPU", "CPUs"), agentlimits.Size(h.Memory))
 		if h.MemoryAvailable > 0 {
 			v += fmt.Sprintf(", %s available", agentlimits.Size(h.MemoryAvailable))
 		}
@@ -164,15 +168,21 @@ func agentStatus(stdout, stderr io.Writer) int {
 		}
 		row("agent", v)
 	} else if u := s.AgentUsage; u != nil && u.Memory >= 0 && u.MemoryMax > 0 {
-		row("agent", fmt.Sprintf("%s of %s memory limit at last watch run", agentlimits.Size(u.Memory), agentlimits.Size(u.MemoryMax)))
+		row("agent", fmt.Sprintf("%s of %s memory limit at the last check", agentlimits.Size(u.Memory), agentlimits.Size(u.MemoryMax)))
 	}
 	if s.Updates != nil {
 		row("updates", updatesCell(s.Updates))
 	}
 	if d := s.Doctor; d != nil {
-		v := fmt.Sprintf("%d failures, %d warnings (%s ago)", d.Failures, d.Warnings, now.Sub(d.Time).Round(time.Minute))
-		if len(d.Failing) > 0 {
-			v += ": " + strings.Join(d.Failing, ", ")
+		v := fmt.Sprintf("%s (%s ago)", doctorrun.Counts(d.Failures, d.Warnings), now.Sub(d.Time).Round(time.Minute))
+		if s.LastApply != nil && d.Time.Before(s.LastApply.Time) {
+			v = doctorrun.OlderReport(s.Box)
+		} else if len(d.Failing) > 0 {
+			var names []string
+			for _, id := range d.Failing {
+				names = append(names, doctorrun.CheckName(id))
+			}
+			v += ": " + strings.Join(names, ", ")
 		}
 		row("doctor", v)
 	}
@@ -255,7 +265,7 @@ var agentVersions = func(ctx context.Context) []string {
 			continue
 		}
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		v, err := exec.CommandContext(c, path, "--version").Output()
+		v, err := system.ParsedCommand(c, path, "--version").Output()
 		cancel()
 		line, _, _ := strings.Cut(strings.TrimSpace(string(v)), "\n")
 		if err != nil || line == "" {

@@ -63,6 +63,7 @@ type Keep struct {
 var DefaultBackupExclude = []string{
 	"node_modules", ".cache", ".npm", ".pnpm-store", ".local/share/pnpm",
 	".local/share/mise", ".local/share/claude/versions", ".codex/packages",
+	".local/share/keelbox/antigravity", ".opencode/bin",
 	".local/share/docker", ".local/share/containers",
 	".rustup", ".cargo/registry", "go/pkg/mod", "keelbox-restore",
 }

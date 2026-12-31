@@ -27,6 +27,24 @@ func problems(t *testing.T, y string) []string {
 	return ce.Problems
 }
 
+func TestStarterOnlyWritesOutboundAnswer(t *testing.T) {
+	for _, answer := range []string{"", OutboundOpen, InternetOnly} {
+		s := StarterFor("acme", "ssh")
+		s.Outbound = answer
+		text, err := s.Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer == "" {
+			if !strings.Contains(text, "    # outbound: open") || strings.Contains(text, "\n    outbound:") {
+				t.Error("a starter without an answer must leave outbound commented out")
+			}
+		} else if !strings.Contains(text, "\n    outbound: "+answer) {
+			t.Errorf("missing answer %q", answer)
+		}
+	}
+}
+
 func TestExampleIsValid(t *testing.T) {
 	for _, box := range []string{"", "demo-1"} {
 		c, err := Parse([]byte(Example(box)), "example")
@@ -52,9 +70,8 @@ func TestStarterForEveryProvider(t *testing.T) {
 		if strings.Contains(out, "<no value>") || strings.Contains(out, "{{") {
 			t.Errorf("%s: unrendered template:\n%s", p, out)
 		}
-		// The agents comment says how the CLIs are installed: the vendors'
-		// own installers, in the agent's home.
-		if !strings.Contains(out, "# Each vendor's own installer puts its CLI in the agent's home") {
+		// Keep the distinction between the installers and the checked archive.
+		if !strings.Contains(out, "Each CLI installs in the agent's home") || !strings.Contains(out, "installer or a checked Antigravity or OpenCode release") {
 			t.Errorf("%s: the agents comment does not say how the CLIs are installed:\n%s", p, out)
 		}
 	}
@@ -95,6 +112,35 @@ func TestStarterWithChoices(t *testing.T) {
 	}
 	if _, err := (Starter{Box: "Bad_Box"}).Render(); err == nil {
 		t.Error("bad box rendered")
+	}
+}
+
+func TestBasicsSwitches(t *testing.T) {
+	s := StarterFor("acme", ProviderSSH)
+	s.Basics = true
+	out, err := s.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"keelbox apply acme", "keelbox add acme docker", "keelbox add acme node", "keelbox add acme gh",
+		"Set swap to 2G", "Set to true for compilers", "Set to true to save and restore tmux sessions",
+		"Set to true to start tmux at boot", "start_on_boot to true", "Set to true to show tips",
+		"With Claude Code, set to true", "Set to true to write AGENTS.md", "Set to true to let agents file reports",
+		"Enable Tailscale and set this to true", "To start backups, uncomment", "To get alerts, uncomment",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing guidance %q", want)
+		}
+	}
+	// Enable one tool without reapplying a preset or pulling in the rest.
+	out = strings.Replace(out, "node: false", "node: true", 1)
+	c, err := Parse([]byte(out), "acme.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Node() || c.DevTools() || c.Docker() || c.GH() || c.PreviewsEnabled() {
+		t.Fatal("expected Node alone")
 	}
 }
 
@@ -142,6 +188,7 @@ func TestDefaults(t *testing.T) {
 		"hostname from box": c.Host.Hostname == "acme",
 		"utc":               c.Host.Timezone == "UTC",
 		"firewall on":       c.FirewallEnabled() && c.PublicSSHMode() == PublicSSHAuto,
+		"developer tools":   c.DevTools(),
 		"agent no sudo":     !c.AgentSudo(),
 		"both agents":       c.HasAgent(AgentClaudeCode) && c.HasAgent(AgentCodex),
 		"tmux recovery":     c.TmuxRecovery() && c.TmuxStartOnBoot(),
@@ -469,6 +516,7 @@ func TestRemoteControlConfig(t *testing.T) {
 	for y, want := range map[string]string{
 		"sessions:\n  remote_control:\n    directory: x\n":                          "enabled",
 		"sessions:\n  remote_control:\n    enabled: true\n    directory: .\n":       "directory",
+		"sessions:\n  remote_control:\n    enabled: false\n    directory: ../x\n":   "directory",
 		"sessions:\n  remote_control:\n    enabled: true\n    directory: /srv\n":    "directory",
 		"sessions:\n  remote_control:\n    enabled: true\n    directory: ../x\n":    "directory",
 		"sessions:\n  remote_control:\n    enabled: true\n    directory: \"a b\"\n": "directory",
@@ -484,7 +532,7 @@ func TestRemoteControlConfig(t *testing.T) {
 func TestDefaultBackupLeavesOutReinstallableTools(t *testing.T) {
 	c, _ := Parse([]byte(minimal("")), "t")
 	got := strings.Join(c.BackupExclude(), " ")
-	for _, d := range []string{".local/share/claude/versions", ".codex/packages", ".local/share/mise", ".local/share/pnpm", "node_modules"} {
+	for _, d := range []string{".local/share/claude/versions", ".codex/packages", ".local/share/keelbox/antigravity", ".opencode/bin", ".local/share/mise", ".local/share/pnpm", "node_modules"} {
 		if !strings.Contains(got, d) {
 			t.Errorf("default exclude lacks %s: %s", d, got)
 		}

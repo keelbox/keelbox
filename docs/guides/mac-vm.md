@@ -9,9 +9,9 @@ keelbox runs Ubuntu 24.04 locally without a cloud account or bill.
 
 ## What you need
 
-Allow at least two CPUs, 8 GB of memory and about 20 GB of free disk. The disk file grows to your chosen limit.
+Allow at least two CPUs, 8 GB RAM and about 20 GB free disk space. The disk grows to your limit.
 
-Macs need Apple silicon and macOS 13 or later. Nothing else to install.
+Macs need only Apple silicon and macOS 13 or later.
 
 On Linux use the native amd64 or arm64 build, glibc 2.34 or later and a regular account with read and write access to `/dev/kvm`. You need QEMU 7.2 or later, its image tools, UEFI firmware, OpenSSH, passt and an upstream IPv4 nameserver.
 
@@ -44,7 +44,7 @@ keelbox start devbox
 
 `stop` keeps the disk and allows five minutes for shutdown. `keelbox ls`, `status` and `ssh` leave stopped VMs off. So does `attach`, unless you [share memory across boxes](#share-memory-across-boxes).
 
-If the Linux host disk fills, QEMU pauses and SSH hangs. Free some space. QEMU stays paused, so Ubuntu cannot shut down. `keelbox stop devbox` takes over three minutes. Lima then cuts power to the VM, risking loss of writes in progress. Restart with `keelbox start devbox`.
+If the Linux host disk fills, QEMU pauses and SSH hangs. Free space, then run `keelbox stop devbox`. QEMU stays paused. After more than three minutes Lima cuts power, risking lost writes. Restart with `keelbox start devbox`.
 
 For automatic starts set `target.vm.autostart: login` (default `"off"`) and run `keelbox start devbox`. Your last box selection stays unchanged. macOS uses a login item.
 
@@ -58,7 +58,7 @@ The VM and agent pause while the host sleeps. For overnight work keep the comput
 
 ## Reach it from other devices
 
-Say yes to Tailscale to reach the box from [a phone](sessions.md) or another computer. Only this computer manages the VM.
+Choose Tailscale to [attach from another computer](sessions.md#from-a-second-computer). Only the host manages the VM. [Phone alerts and the Claude app](sessions.md#phone-alerts-and-the-claude-app) work without Tailscale.
 
 ## Your files
 
@@ -74,9 +74,9 @@ A running box restarts. The disk only grows.
 
 ## Network
 
-The guest reaches the same addresses as the host except host loopback. This includes the internet, LAN, tailnet and the host's LAN address. On a Mac it can reach Remote Login or file sharing there.
+With `open`, the guest reaches the internet, LAN, tailnet and the host's LAN address, including Mac Remote Login or file sharing. Host loopback stays separate. Use [internet-only](limit-what-a-box-can-reach.md) to limit access.
 
-On Linux, passt connects over IPv4 as your user. The host firewall cannot distinguish these connections from your own. Docker, LXD and other VM networks are reachable. Publishing a port on `127.0.0.1` leaves the container's own address reachable. Stop private services, require a password or use a separate machine.
+On Linux, passt connects over IPv4 as your user. The host firewall cannot distinguish these connections from your own. Root services can still reach Docker, LXD and other VM networks. Publishing a port on `127.0.0.1` leaves the container's own address reachable. Stop private services, require a password or use a separate machine.
 
 The Linux guest keeps its initial DNS resolver. After changing networks, run `keelbox stop devbox && keelbox start devbox`.
 
@@ -105,8 +105,10 @@ An 8 GiB budget fits two 4 GiB VMs. With a budget, `attach` wakes stopped VMs. D
 
 Running VMs, pending starts and VMs set to start at login count, even after `forget`. To release a login reservation, set `target.vm.autostart: "off"`, run `keelbox start devbox`, then `keelbox stop devbox`.
 
-While the VM runs, choose an idle interval of 2 to 1440 minutes. Activity or a missed two-minute check resets it. On Mac VMs predating idle shutdown, use `stop` or move your work to a new VM.
+While running, the VM accepts idle intervals of 2 to 1440 minutes. Activity or a missed two-minute check resets the timer. On Mac VMs predating idle shutdown, use `stop` or migrate to a new VM.
 
 SSH commands, open agents, Remote Control, containers, backups and package installs keep the VM awake. So do jobs in agent or admin sessions, including `sudo` and background jobs in detached tmux panes.
+
+A running `opencode serve` keeps the VM awake. Stop it on the box with `opencode service stop`.
 
 Other system services, cron jobs and timers can go unnoticed. Shutdown ends them. Run `keelbox pool awake devbox` before unattended work. `pool off` ends only the budget and wake on attach.

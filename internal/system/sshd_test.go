@@ -55,6 +55,27 @@ func TestSSHSettingsInterruptedInstall(t *testing.T) {
 	}
 }
 
+func TestSSHSettingsUnpackedWithSocket(t *testing.T) {
+	x := NewFake()
+	x.AddFile("/usr/sbin/sshd", "", 0755)
+	x.On("sshd -T", Result{ExitCode: 1, Stderr: "/etc/ssh/sshd_config: No such file or directory\n"})
+	x.OK("systemctl show -p ActiveState ssh.socket", "ActiveState=active\n")
+	x.OK("systemctl show -p ActiveState ssh.service", "ActiveState=inactive\n")
+	x.OK("dpkg-query", "openssh-server iU \n")
+	const stop = "sudo systemctl stop ssh.socket"
+	if _, _, err := SSHSettings(t.Context(), x, ""); err == nil || !strings.Contains(err.Error(), stop) || strings.Contains(err.Error(), "sudo sshd -T") {
+		t.Fatalf("Missing config after unpack: %v", err)
+	}
+	if _, _, err := SSHSettings(t.Context(), x, "203.0.113.5 50000 192.0.2.1 22"); err == nil || strings.Contains(err.Error(), stop) {
+		t.Errorf("Remote connection: %v", err)
+	}
+	x.AddFile("/etc/ssh/sshd_config", "Nope yes\n", 0644)
+	x.On("sshd -T", Result{ExitCode: 1, Stderr: "/etc/ssh/sshd_config line 1: Bad configuration option: Nope\n"})
+	if _, _, err := SSHSettings(t.Context(), x, ""); err == nil || !strings.Contains(err.Error(), "sudo sshd -T") || strings.Contains(err.Error(), stop) {
+		t.Errorf("Broken config after unpack: %v", err)
+	}
+}
+
 func TestSSHSettingsRemovedServer(t *testing.T) {
 	const stop = "sudo systemctl stop "
 	for _, unit := range []string{"ssh.socket", "ssh.service", "ssh.service ssh.socket"} {

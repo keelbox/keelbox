@@ -196,7 +196,7 @@ func TestNoteAtShutdown(t *testing.T) {
 	ctx := context.Background()
 
 	b := setup(t, "", "stopping")
-	if got := NoteAtShutdown(ctx, b.e, night); !strings.HasPrefix(got, "1 conversation(s) noted") {
+	if got := NoteAtShutdown(ctx, b.e, night); !strings.HasPrefix(got, "1 conversation noted") {
 		t.Errorf("said %q", got)
 	}
 	r, ok := readResume(t, b)
@@ -330,5 +330,41 @@ func TestShellLine(t *testing.T) {
 	got := shellLine([]string{"claude", "--model", "it's", "--add-dir", "/a b", "--x=y"})
 	if want := `claude --model 'it'\''s' --add-dir '/a b' --x=y`; got != want {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestOptionalAgentConversations(t *testing.T) {
+	b := rebootBox(t, "")
+	if cmd := resumeCommand(b.e, agentProc{args: []string{"opencode"}}); cmd != nil {
+		t.Fatalf("reopening an unconfigured agent: %v", cmd)
+	}
+	b.e.Cfg.Agents = []string{"antigravity", "opencode"}
+	for input, want := range map[string]string{
+		"agy":    "agy --continue",
+		"agy -c": "agy --continue",
+		`/home/agent/.local/share/keelbox/antigravity/agy --settings {"toolPermission":"request-review","agentMode":"accept-edits"} --continue`: "agy --continue",
+		`agy --settings {"toolPermission":"strict","agentMode":""}`:                                                                             "agy --continue",
+		`agy --settings {"toolPermission":"always-proceed","agentMode":"accept-edits"} -c`:                                                      "agy --continue",
+		`agy --settings {"toolPermission":"strict"}`:                                                                                            "",
+		`agy --settings {"toolPermission":"strict","agentMode":""} login`:                                                                       "",
+		"agy login --no-browser":               "",
+		"agy --remote-agent":                   "",
+		"agy --conversation another":           "",
+		"agy server start":                     "",
+		"agy --print hello":                    "",
+		"agy --settings file --remote-control": "",
+		"opencode":                             "opencode --continue",
+		"opencode --continue":                  "opencode --continue",
+		"opencode run hi":                      "",
+		"opencode auth login":                  "",
+		"opencode --server http://localhost":   "",
+		"opencode service start":               "",
+		"opencode --session other":             "",
+		"opencode --auto":                      "",
+	} {
+		got := resumeCommand(b.e, agentProc{args: strings.Fields(input)})
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q -> %q, want %q", input, got, want)
+		}
 	}
 }

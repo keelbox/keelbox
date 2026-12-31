@@ -517,3 +517,21 @@ func TestDoctorReportsMissingConfigAndBlockedCopy(t *testing.T) {
 		t.Fatalf("missing config warning %v, failed copy finding %v", missing, blocked)
 	}
 }
+
+func TestLiveEnvironmentKeepsAPersonalDockerHost(t *testing.T) {
+	const own = "ssh://build.example"
+	for _, yaml := range []string{"", "runtime:\n  docker: false\n"} {
+		s := newSim(t)
+		e := simEnv(t, s, testConfig(t, yaml))
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+		s.tmuxEnv = map[string]string{"PATH": agentEnvPath(e.AgentUser()), "DOCKER_HOST": own}
+		if _, err := engine.Apply(t.Context(), e, All()); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.tmuxEnv["DOCKER_HOST"]; got != own {
+			t.Errorf("%q: DOCKER_HOST is %q, want %q", yaml, got, own)
+		}
+	}
+}

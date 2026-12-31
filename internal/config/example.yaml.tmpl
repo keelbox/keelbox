@@ -4,6 +4,12 @@
 # Preview without changing:   keelbox plan {{.Box}}
 # Converge the box:           keelbox apply {{.Box}}
 # Then sign in and work:      keelbox login {{.Box}}, keelbox attach {{.Box}}
+{{- if .Basics}}
+#
+# You chose Just the basics. To add a feature, follow its comment below
+# and run keelbox apply {{.Box}}. You can also run keelbox add {{.Box}} docker,
+# keelbox add {{.Box}} node or keelbox add {{.Box}} gh.
+{{- end}}
 version: 1
 
 # Box name: lowercase letters, digits and hyphens. Used as the hostname,
@@ -146,19 +152,27 @@ host:
 {{- end}}
   timezone: {{q .Timezone}}
   locale: {{q .Locale}}
+{{- if .Basics}}
+  swap: 0                              # Set swap to 2G to add a swap file if needed.
+{{- else}}
   swap: 2G                             # 0 leaves swap alone; existing swap is never replaced
+{{- end}}
   # packages: [postgresql-client]      # extra apt packages
   unattended_upgrades: true            # security updates, installed automatically
   # When the box restarts for an update that needs it: nightly between 01:00
   # and 06:00 once idle, weekly the same on Sunday night, never (you run
   # keelbox reboot {{.Box}}), or a time like "04:00", idle or not. After any
-  # orderly reboot, Claude Code and Codex conversations in tmux open again.
+  # orderly reboot, tmux can reopen chats if recovery is on.
   auto_reboot: {{q .AutoReboot}}
   firewall:
     enabled: true                      # UFW keeps your rules. Fresh defaults admit SSH, tailscale0 and allow
     {{pad 35 (print "public_ssh: " .PublicSSH)}}# auto closes SSH after an admin apply over Tailscale.
                                        # lan also accepts LAN logins. open skips closure.
                                        # closed keeps it closed. Your UFW restrictions still apply.
+    # internet-only limits direct access to private addresses for all accounts except root.
+    {{if .Outbound}}outbound: {{.Outbound}}{{else}}# outbound: open{{end}}
+    # outbound_allow:
+    #   - {to: 192.168.1.5, port: 443, why: Local git server}
 {{- if .Allow}}
     allow:                             # kept open to the LAN; existing UFW restrictions still apply
     {{- range .Allow}}
@@ -192,13 +206,15 @@ users:
     reuse_existing: {{q .ReuseAdmin}}
 {{- end}}
 {{- template "keys" .}}
-  # Agent: runs the agents, its own rootless Docker and your projects.
-  # permissions sets what it may change on the box:
-  #   auto    installs Ubuntu packages itself with keelbox install, which a
-  #           root service checks; no sudo (the default)
+  # The agent runs your projects and any rootless Docker daemon.
+  # With auto or manual, keelbox checks for sudo and Docker group access.
+  #   auto    By default, the agent can install Ubuntu packages that pass
+  #           keelbox's checks without asking. Install scripts run as root.
   #   manual  asks first; you approve with keelbox approve {{.Box}}
   #   full    sudo: it can change anything, and none of keelbox's limits on
   #           the agent then hold
+  # For agy and opencode, manual also asks on each tool check. With auto,
+  # expect command prompts. With full, the CLI can allow commands directly.
   agent:
     name: {{q .AgentName}}
 {{- if .ReuseAgent}}
@@ -230,17 +246,33 @@ users:
 {{- end}}
 
 runtime:
+{{- if .Basics}}
+  dev_tools: false                     # Set to true for compilers, utilities and higher file watch limits.
+  docker: false                        # Set to true for Docker Engine and rootless Docker.
+  node: false                          # Set to true for mise, Node and pnpm.
+  gh: false                            # Set to true for the GitHub CLI.
+{{- else}}
+  # dev_tools: true                    # Compilers, utilities and higher file watch limits.
   docker: true                         # Docker Engine from Docker's apt repo; rootless for the agent
   node: true                           # Node LTS and pnpm via mise, for the agent user
   {{pad 37 (print "gh: " (not .NoGH))}}# GitHub CLI; sign the agent in with its own scoped account or token
+{{- end}}
 
-# Each vendor's own installer puts its CLI in the agent's home, where it
-# updates as on any computer (claude update, codex update). You sign in
-# yourself after apply; keelbox never sees or stores agent credentials.
+# Choose claude-code, codex, antigravity (agy) or opencode. The last two
+# are off by default. Each CLI installs in the agent's home, from a vendor
+# installer or a checked Antigravity or OpenCode release. Sign in yourself after apply.
 agents: [{{join .Agents}}]
 
 sessions:
   tmux: true
+{{- if .Basics}}
+  recovery: false                      # Set to true to save and restore tmux sessions.
+  start_on_boot: false                 # Set to true to start tmux at boot.
+  watchdog: false                      # Set this and start_on_boot to true to restart tmux if it stops.
+  welcome: false                       # Set to true to show tips in new sessions.
+  remote_control:
+    enabled: false                     # With Claude Code, set to true and run keelbox login {{.Box}}.
+{{- else}}
   recovery: true                       # save and restore tmux sessions
   start_on_boot: true                  # start the tmux server at boot
   welcome: true                        # a new session starts with a few lines: where you are, how to leave
@@ -248,6 +280,7 @@ sessions:
     {{pad 35 (print "enabled: " .RemoteControl)}}# true: Claude Code Remote Control as a service, after keelbox login
     # directory: projects              # in the agent's home; sessions start here
     # spawn: same-dir                  # or worktree
+{{- end}}
 
 access:
   tailscale:
@@ -256,20 +289,32 @@ access:
     # hostname: {{.Box}}
 
 primer:
+{{- if .Basics}}
+  enabled: false                       # Set to true to write AGENTS.md for the agents.
+
+reports:
+  enabled: false                       # Set to true to let agents file reports for you to review.
+{{- else}}
   enabled: true                        # writes AGENTS.md for every agent on the box
   # notes: |
   #   Project-specific rules for agents on this box.
+{{- end}}
 
 # Previews: `keelbox expose PORT`, run by the agent on the box, publishes
 # 127.0.0.1:PORT at https://<box>.<tailnet>.ts.net:<port>/ on the tailnet
 # only. Needs Tailscale, with HTTPS certificates on in its admin console.
 previews:
+{{- if .Basics}}
+  enabled: false                       # Enable Tailscale and set this to true for previews.
+{{- else}}
   {{pad 37 (print "enabled: " (not .NoTailscale))}}# default: on when tailscale is enabled
+{{- end}}
   ports: 8401-8499                     # HTTPS ports previews get, on tailnet addresses only
 
 # Backups with restic to S3-compatible storage (B2, R2, S3, MinIO). Off
 # until repository is set. Secrets by path only, mode 600; keep a copy of
 # the password off the box, or the backups cannot be read.
+# To start backups, uncomment this block and fill in the repository and file paths.
 # backup:
 #   repository: s3:https://s3.eu-central-003.backblazeb2.com/my-bucket/{{.Box}}
 #   credentials_file: ~/.config/keelbox/backup-s3.credentials   # [default] aws_access_key_id / aws_secret_access_key
@@ -280,9 +325,10 @@ previews:
 #   # exclude: [node_modules, .cache]  # replaces the default exclusions
 #   stale_after: 48h                   # doctor fails when the last good backup is older
 
-# Notifications: when an agent is done, needs you or hits a limit, and when
-# a scheduled doctor check starts failing. Off until a channel is set.
+# Notifications are off until you add a channel. Get alerts when an agent
+# finishes or needs you, or a scheduled doctor check starts failing.
 # Secrets by path only, mode 600. https://keelbox.dev/docs/guides/notifications
+# To get alerts, uncomment this block and fill in your channel details.
 # notify:
 #   channels:
 #     - {name: phone, type: ntfy, topic_file: ~/.config/keelbox/ntfy.topic}

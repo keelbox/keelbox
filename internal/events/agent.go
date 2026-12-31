@@ -53,14 +53,16 @@ const (
 // again by root before it becomes an event; nothing else in the line is
 // kept.
 type AgentLine struct {
-	V       int       `json:"v"`
-	Time    time.Time `json:"time"`
-	CLI     string    `json:"cli"`
-	Kind    string    `json:"kind"`
-	Session string    `json:"session"`
-	Project string    `json:"project,omitempty"`
-	Reason  string    `json:"reason,omitempty"`
-	Text    string    `json:"text,omitempty"`
+	PID        int       `json:"pid,omitempty"`
+	StartTicks int64     `json:"start_ticks,omitempty"`
+	V          int       `json:"v"`
+	Time       time.Time `json:"time"`
+	CLI        string    `json:"cli"`
+	Kind       string    `json:"kind"`
+	Session    string    `json:"session"`
+	Project    string    `json:"project,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	Text       string    `json:"text,omitempty"`
 	// A keelbox report's fields (Kind ReportKind, Session its ID).
 	Title  string `json:"title,omitempty"`
 	Area   string `json:"area,omitempty"`
@@ -254,7 +256,11 @@ func ReadAgent(x system.Executor, agent system.User, box string, now time.Time) 
 		line := rest[:i]
 		rest = rest[i+1:]
 		cur.Offset += int64(i + 1)
-		if l, last, err := reportLine(line, now, cur.Last); err == nil {
+		l, last, err := reportLine(line, now, cur.Last)
+		if l.Kind == WorkingKind || l.Kind == IdleKind {
+			continue // Live status only. Never enqueue or advance the last alert time.
+		}
+		if err == nil {
 			if len(r.Reports) < syncMaxEvents {
 				cur.Last = last
 				r.Reports = append(r.Reports, l)

@@ -204,7 +204,7 @@ func aptKeyStep(name, url, dest, current string, allowed ...string) engine.Step 
 
 // aptSourceStep writes an apt source file and marks package lists stale.
 func aptSourceStep(name, path, content string) engine.Step {
-	return engine.FileStep(name, engine.File{Path: path, Content: []byte(content), Mode: 0o644,
+	return engine.FileStep(name, engine.File{Path: path, Content: []byte(content), Mode: 0o644, Shared: true,
 		OnChange: func(ctx context.Context, e *engine.Env) error {
 			e.AptStale = true
 			return nil

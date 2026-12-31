@@ -87,7 +87,7 @@ func sudoPolicy(ctx context.Context, e *engine.Env, subjects []sudoSubject) engi
 		}
 		seen[st.ID] = true
 		cmd := system.C(bin, "-n", "-l", "-U", user)
-		cmd.Env = []string{"LC_ALL=C"}
+		cmd.Env = []string{"LC_ALL=C.UTF-8", "LANGUAGE="}
 		cmd.Timeout = 15 * time.Second
 		r, err := e.X.Run(ctx, cmd)
 		name := bin

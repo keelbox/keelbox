@@ -558,7 +558,7 @@ func requestArg(pos []string) ([]string, string) {
 // rebuilt from its config would not have.
 func unlistedPackages(ctx context.Context, e *engine.Env) (still, unlisted []string) {
 	still = installs.StillInstalled(ctx, e)
-	return still, installs.Unlisted(still, modules.BasePackages, e.Cfg)
+	return still, installs.Unlisted(still, modules.BasePackages(e.Cfg), e.Cfg)
 }
 
 // packagesHint is the YAML that keeps them, as host.packages should read.

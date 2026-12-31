@@ -5,10 +5,11 @@
 #   exact     mise, node, pnpm, tmux plugins: apply converges to these.
 #   series    docker: apply installs the newest package in this major series.
 #   exact     caddy, restic: release binaries checked against these checksums.
+#   initial   antigravity, opencode: first install only. The CLIs update themselves.
 #   exact     lima, ubuntu_image: fetched on the computer running the VM.
 manifest: 1
 channel: stable
-release: "2026.12.6"
+release: "2026.12.8"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -83,3 +84,18 @@ ubuntu_image:
   sha256:
     amd64: ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
     arm64: ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7
+
+# Google's Linux platform manifests give the version, build and SHA-512.
+antigravity:
+  version: 1.6.5-6320729260687360
+  sha512:
+    amd64: 3b9749fb83e1b10b22aa168449467d417b216a1dac595d574453f86c7f8022c46004381f9d5bf8898b44dd5bbc6cbacc9abc3c4b338dbcafb02f4962f36bb1f8
+    arm64: e9133262ff02b247489eca683d912334033875cc86e59300fcaa237b84696d7b66de345a69abdec01fa15a7fd4876abbd4d87347f06a8128ff891e89c664984e
+
+# First install only. SHA-256 digests published with the Linux release
+# assets (x64-baseline, arm64) at https://github.com/anomalyco/opencode/releases/tag/v2.7.0.
+opencode:
+  version: 2.7.0
+  sha256:
+    amd64: da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60
+    arm64: 15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a

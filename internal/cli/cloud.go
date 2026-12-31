@@ -385,7 +385,7 @@ func runCloud(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		}
 		cl, err = openCloud(ctx, cfg, o, ask, stdout)
 	default:
-		cl, srv, public, err = cloudTarget(ctx, cfg, o, cmd != "apply" && cmd != "doctor", stdout)
+		cl, srv, public, err = cloudTarget(ctx, cfg, o, cmd != "apply" && cmd != "doctor", o.promptOutput(stdout, stderr))
 		if srv != nil {
 			o.publicIP = srv.ip
 		}
@@ -780,7 +780,7 @@ func createRefusedFix(cfg *config.Config, o options, r *cloudRefusal) string {
 	if path == "" {
 		path = boxConfigPath(cfg.Box)
 	}
-	return r.configFix(path, "keelbox create "+ref, "A box on another cloud: "+otherCloudCommand(cfg.Box+"-2", otherClouds(cfg.Target.Provider)[0].via))
+	return r.configFix(path, "keelbox create "+ref, "A box on another cloud: "+otherCloudCommand(cfg.Box+"-2", otherClouds(cfg.Target.Provider)[0].via)+" --outbound "+cfg.Host.Firewall.Outbound)
 }
 
 // targetChanged reads the box's config again, once keelbox create holds

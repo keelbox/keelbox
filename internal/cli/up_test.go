@@ -245,24 +245,41 @@ func withLaptopGit(t *testing.T, name, email string) {
 // up runs keelbox up with scripted input: interactive when input is not nil.
 func upWith(t *testing.T, r upRunner, input *string, args ...string) (int, string) {
 	t.Helper()
+	// Most scripts exercise other questions. Answer these two by flag
+	// for a new box. Tests of the choices use upWithChoices directly.
+	if len(args) < 2 || strings.HasPrefix(args[1], "-") || !isKnown(args[1]) {
+		if input != nil && !contains(args, "--setup") {
+			args = append(args, "--setup", "everything")
+		}
+		if !contains(args, "--outbound") {
+			args = append(args, "--outbound", "open")
+		}
+	}
+	return upWithChoices(t, r, input, args...)
+}
+
+func upWithChoices(t *testing.T, r upRunner, input *string, args ...string) (int, string) {
+	t.Helper()
 	// The default answer to "where" must not depend on the test machine.
 	defer func(f func() bool) { localLikely = f }(localLikely)
 	localLikely = func() bool { return false }
 	// Nor the rows it offers: scripts number them as on Linux.
 	defer func(s string) { hostOS = s }(hostOS)
 	hostOS = "linux"
+	// Only add answers for a new box. On resume these flags trigger a warning.
+	newBox := len(args) < 2 || strings.HasPrefix(args[1], "-") || !isKnown(args[1])
 	// The git identity question is skipped, as --git-name "" skips it,
 	// unless the test is about it (withLaptopGit).
-	if !gitSet {
+	if newBox && !gitSet {
 		args = append(args, "--git-name", "", "--git-email", "")
 	}
 	// Nor is the permissions question asked, as --agent-permissions ""
 	// leaves it at the default, unless the test is about it.
-	if !permissionsAsked && !contains(args, "--agent-permissions") {
+	if newBox && !permissionsAsked && !contains(args, "--agent-permissions") {
 		args = append(args, "--agent-permissions", "")
 	}
 	// Nor the reboots question, unless the test is about it.
-	if !rebootsAsked && !contains(args, "--auto-reboot") {
+	if newBox && !rebootsAsked && !contains(args, "--auto-reboot") {
 		args = append(args, "--auto-reboot", "")
 	}
 	o, pos, err := parse(args[0], args[1:], io.Discard)
@@ -376,7 +393,7 @@ func TestUpHetznerInteractive(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Where should the box run?", "3) A new cloud server", "Which cloud?", "1) Hetzner", "cx23   2 vCPU (shared), 4 GB, 40 GB disk, EUR 3.79/month",
-		"EUR 3.79 a month or EUR 0.0060 an hour", "\nacme is set up", "Start working:", "keelbox attach acme", "add your phone's key to the box first", "Claude app      Remote Control",
+		"EUR 3.79 a month or EUR 0.0060 an hour", "\nacme is set up", "Start working:", "keelbox attach acme", "The box can message your phone", "Claude app      Remote Control",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q", want)
@@ -449,6 +466,21 @@ func TestUpNonInteractiveNeedsInputs(t *testing.T) {
 	}
 }
 
+func TestUpScriptDoesNotWaitForOpenCode(t *testing.T) {
+	key := laptopKey(t, isolate(t))
+	r := &fakeRunner{}
+	code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "opencode", "--gh=false", "--tailscale=false", "--ssh-key", key, "--yes")
+	if code != 0 || !strings.Contains(out, "keelbox ssh lab -- opencode auth list") || strings.Contains(strings.Join(r.calls, " "), "login lab") {
+		t.Fatalf("exit %d, calls %v\n%s", code, r.calls, out)
+	}
+	if _, st := loadBox(t, "lab"); st.Stage != stageReady || strings.Join(st.Left, " ") != "opencode" {
+		t.Errorf("stage %s, sign-ins left %v", st.Stage, st.Left)
+	}
+	if _, summary, _ := strings.Cut(out, "Left to do"); !strings.Contains(summary, "sign in to OpenCode: keelbox login lab opencode") {
+		t.Errorf("missing OpenCode in the final summary:\n%s", out)
+	}
+}
+
 func TestUpSSHStopsAtSignInAndResumes(t *testing.T) {
 	home := isolate(t)
 	key := laptopKey(t, home)
@@ -490,8 +522,8 @@ func TestUpSSHStopsAtSignInAndResumes(t *testing.T) {
 	if code != 0 || strings.Join(r.calls, "; ") != "signed-in?; login lab; apply lab as admin" || !saysSetUp(out, "lab") {
 		t.Errorf("finish: %d %v\n%s", code, r.calls, out)
 	}
-	if !strings.Contains(out, "ssh agent@10.0.0.5") {
-		t.Errorf("no public phone address without Tailscale:\n%s", out)
+	if strings.Contains(out, "ssh agent@10.0.0.5") || !strings.Contains(out, "https://keelbox.dev/docs/guides/notifications") {
+		t.Errorf("expected the alerts guide without Tailscale:\n%s", out)
 	}
 }
 
@@ -499,7 +531,7 @@ func TestUpCloudInit(t *testing.T) {
 	home := isolate(t)
 	laptopKey(t, home)
 	r := &fakeRunner{}
-	code, out := upWith(t, r, nil, "up", "web", "--provider", "cloud-init", "--yes")
+	code, out := upWith(t, r, nil, "up", "web", "--provider", "cloud-init", "--yes", "--outbound", "internet-only")
 	if code != exitNeedsYou || !strings.Contains(out, "#cloud-config") || !strings.Contains(out, "keelbox up web --host") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -512,7 +544,7 @@ func TestUpCloudInit(t *testing.T) {
 	if code, out, _ := run("ls"); !strings.Contains(out, "web") || !strings.Contains(out, "waiting for the server") {
 		t.Errorf("ls: %d %s", code, out)
 	}
-	code, out = upWith(t, r, nil, "up", "web", "--host", "198.51.100.9")
+	code, out = upWith(t, r, nil, "up", "web", "--host", "198.51.100.9", "--outbound", "internet-only")
 	if code != exitNeedsYou {
 		t.Fatalf("with host: exit %d\n%s", code, out)
 	}
@@ -641,7 +673,7 @@ func TestUpNoSSHKey(t *testing.T) {
 		t.Errorf("%d %s", code, out)
 	}
 	// The example repeats the flags given, so it runs as printed.
-	if !strings.Contains(out, "for example: keelbox up lab --provider ssh --host 10.0.0.5 --ssh-key ~/.ssh/id_ed25519 --yes\n") {
+	if !strings.Contains(out, "for example: keelbox up lab --provider ssh --host 10.0.0.5 --outbound open --ssh-key ~/.ssh/id_ed25519 --yes\n") {
 		t.Errorf("the example drops the flags given:\n%s", out)
 	}
 }
@@ -692,7 +724,7 @@ func TestUpThisMachineKeepsChosenPortsOpen(t *testing.T) {
 		"SSH takes keys only. Password and root logins stop.",
 		"Blocked from the network: 53/tcp, 3000/tcp, 8096/tcp, 9100/tcp.",
 		"Your account sam keeps its password and sudo.",
-		"No keelbox command undoes this.",
+		"To take keelbox off again, run keelbox uninstall ",
 		"Other services run here (Plex Media Server, Samba file sharing, 4 other services). Agents can take all the CPU and 90% of the memory unless limited further (users.agent.limits in the config).",
 		"Limit the agent to 75% of CPU and memory, so the other services keep the rest? [Y/n]",
 		"limits      the agent gets at most 75% of CPU and memory",
@@ -720,7 +752,7 @@ func TestUpThisMachineWithoutATerminal(t *testing.T) {
 	// Listening services and no answer for them: stop before any change.
 	r := &fakeRunner{probe: homeServer}
 	code, out := upWith(t, r, nil, "up", "nas", "--provider", "local", "--yes")
-	if code != 2 || !strings.Contains(out, "the firewall would block plex, samba, 53/tcp, 3000/tcp, 8096/tcp, 9100/tcp") || !strings.Contains(out, "keelbox up nas --lan-ports all") || len(r.calls) != 0 {
+	if code != 2 || !strings.Contains(out, "the firewall would block plex, samba, 53/tcp, 3000/tcp, 8096/tcp, 9100/tcp") || !strings.Contains(out, "keelbox up nas --provider local --lan-ports all --outbound open --yes") || len(r.calls) != 0 {
 		t.Errorf("%d %v\n%s", code, r.calls, out)
 	}
 	code, out = upWith(t, r, nil, "up", "nas", "--provider", "local", "--yes", "--lan-ports", "8096")
@@ -734,7 +766,7 @@ func TestUpThisMachineWithoutATerminal(t *testing.T) {
 	isolate(t)
 	r = &fakeRunner{noSudo: true}
 	code, out = upWith(t, r, nil, "up", "lab", "--provider", "local", "--yes")
-	if code != 2 || !strings.Contains(out, `sudo "$(command -v keelbox)" up lab --provider local --yes`) {
+	if code != 2 || !strings.Contains(out, `sudo "$(command -v keelbox)" up lab --provider local --outbound open --yes`) {
 		t.Errorf("no sudo: %d\n%s", code, out)
 	}
 	// Not Ubuntu: said before anything else is asked.
@@ -845,7 +877,7 @@ func TestUpInterrupted(t *testing.T) {
 	ctx, cancel = context.WithCancel(context.Background())
 	r := &fakeRunner{applyCode: exitInterrupted}
 	r.onApply = cancel
-	o, pos, _ = parse("up", []string{"lab", "--provider", "ssh", "--host", "10.0.0.5", "--yes"}, io.Discard)
+	o, pos, _ = parse("up", []string{"lab", "--provider", "ssh", "--host", "10.0.0.5", "--outbound", "open", "--yes"}, io.Discard)
 	out.Reset()
 	code := cmdUp(ctx, o, pos, prompt.New(strings.NewReader(""), &out, false), r, &out, &out)
 	if code != exitInterrupted || !strings.Contains(out.String(), "Continue: keelbox up lab") {
@@ -1213,5 +1245,97 @@ func TestUpWhichCloud(t *testing.T) {
 	code, out := upWith(t, &fakeRunner{}, script("3", "aws", "acme"), "up")
 	if code != exitNeedsYou || !strings.Contains(out, aws.InstallURL) || !strings.Contains(out, "keelbox up acme") {
 		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestOptionalAgentChoices(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"", "claude-code,codex"},
+		{"4", "none"},
+		{"5", "antigravity"},
+		{"6", "opencode"},
+		{"7\n2 3 4", "codex,antigravity,opencode"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			home := isolate(t)
+			key := laptopKey(t, home)
+			code, out := upWith(t, &fakeRunner{}, script(tc.input), "up", "lab", "--provider", "ssh", "--host", "203.0.113.7", "--ssh-user", "root", "--host-key=", "--ssh-key", key, "--tailscale=false", "--gh=false", "--yes", "--skip-sign-in", "--remote-control=false")
+			if code != 0 || !strings.Contains(out, "Google Antigravity") || !strings.Contains(out, "OpenCode") {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			cfg, _ := loadBox(t, "lab")
+			if agentsFlag(cfg.Agents) != tc.want {
+				t.Errorf("got %v", cfg.Agents)
+			}
+		})
+	}
+	for _, complete := range []string{bashCompletion(), zshCompletion(), fishCompletion()} {
+		if !strings.Contains(complete, "antigravity opencode") {
+			t.Error("missing completions")
+		}
+	}
+	if got, err := parseAgents("agy,opencode"); err != nil || agentsFlag(got) != "antigravity,opencode" {
+		t.Fatalf("agents flag: %v %v", got, err)
+	}
+	if _, err := parseAgents("antigravity,agy"); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+}
+
+func TestUpUnsupportedBeforeSudo(t *testing.T) {
+	old := localPlatform
+	t.Cleanup(func() { localPlatform = old })
+	for probe, want := range map[string]string{
+		"os=ubuntu 24.04\nkernel=4.4.0-19041-Microsoft":            "WSL",
+		"os=ubuntu 26.04\nkernel=6.6.87.2-microsoft-standard-WSL2": "WSL",
+		"os=debian 13":    "debian 13",
+		"os=ubuntu 22.04": "Ubuntu 22.04",
+	} {
+		t.Run(want, func(t *testing.T) {
+			isolate(t)
+			localPlatform = func() machineFacts { return parseProbe(probe) }
+			for _, c := range whereChoices() {
+				if c.Key == viaLocal {
+					t.Error("offered this machine")
+				}
+			}
+			r := &fakeRunner{}
+			code, out := upWith(t, r, nil, "up", "lab", "--provider", "local", "--yes")
+			if code != 2 || !strings.Contains(out, want) || !strings.Contains(out, "VM") || !strings.Contains(out, "keelbox up lab --provider ssh") ||
+				len(r.looks)+len(r.calls) != 0 || isRegistered("lab") {
+				t.Errorf("exit %d, looks %v, calls %v\n%s", code, r.looks, r.calls, out)
+			}
+			register(t, config.Starter{Box: "lab", Provider: config.ProviderLocal, Keys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}})
+			code, out = upWith(t, r, nil, "up", "lab", "--yes")
+			if code != 2 || !strings.Contains(out, want) || len(r.looks)+len(r.calls) != 0 {
+				t.Errorf("resumed: %d, looks %v, calls %v\n%s", code, r.looks, r.calls, out)
+			}
+		})
+	}
+}
+
+func TestUpExaminesServerBeforeReview(t *testing.T) {
+	for extra, want := range map[string]string{
+		"kernel=5.15.90-microsoft-standard-WSL2":    "WSL",
+		"memory_kib=2097152":                        "2.0 GB memory, below the 2 CPUs and 4 GB",
+		"memory_kib=8388608\nmemory_max=2147483648": "2.0 GB memory, below the 2 CPUs and 4 GB",
+		"memory_kib=3993600":                        "",
+		"memory_kib=invalid":                        "",
+	} {
+		t.Run(extra, func(t *testing.T) {
+			key := laptopKey(t, isolate(t))
+			r := &fakeRunner{probe: ubuntuProbe + extra}
+			code, out := upWith(t, r, nil, "up", "lab", "--provider", "ssh", "--host", "10.0.0.5", "--ssh-user", "ubuntu", "--agents", "none", "--ssh-key", key, "--gh=false", "--skip-sign-in", "--yes")
+			if want == "WSL" {
+				if code != 2 || !strings.Contains(out, want) || !strings.Contains(out, "VM") || len(r.calls) != 0 || len(r.looks) != 1 || isRegistered("lab") {
+					t.Errorf("exit %d, looks %v, calls %v\n%s", code, r.looks, r.calls, out)
+				}
+				return
+			}
+			_, review, ok := strings.Cut(out, "About to set up lab")
+			if code != 0 || !ok || !strings.Contains(review, want) || (want == "" && strings.Contains(review, "below the")) {
+				t.Errorf("exit %d\n%s", code, out)
+			}
+		})
 	}
 }

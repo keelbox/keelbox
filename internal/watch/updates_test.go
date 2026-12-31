@@ -23,7 +23,7 @@ func TestUpdatesPending(t *testing.T) {
 	if s.Security != 12 || s.RebootRequired != nil {
 		t.Fatalf("snapshot %+v", s)
 	}
-	if q := queued(t, b); len(q) != 1 || q[0].Kind != "updates-pending" || q[0].Fields["security"] != "12" || !strings.Contains(q[0].Fields["detail"], "sudo unattended-upgrade") {
+	if q := queued(t, b); len(q) != 1 || q[0].Kind != "updates-pending" || q[0].Fields["security"] != "12" || !strings.Contains(q[0].Fields["detail"], "12 security updates waiting") || !strings.Contains(q[0].Fields["detail"], "sudo unattended-upgrade") {
 		t.Fatalf("events %+v", q)
 	}
 	updates(ctx, b.e, &st, at(2))

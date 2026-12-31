@@ -58,6 +58,12 @@ func appliedCopy(e *engine.Env) []byte {
 		}
 	}
 	if previous, err := old.Marshal(); err == nil && bytes.Equal(previous, data) {
+		// An explicit default still prevents rollback to a release that
+		// predates the network command.
+		mode, allow, _, _ := config.RollbackKeys(raw)
+		if mode && old.Host.Firewall.Outbound == config.OutboundOpen || allow && len(old.Host.Firewall.OutboundAllow) == 0 {
+			return formatted
+		}
 		return raw
 	}
 	return formatted

@@ -36,7 +36,7 @@ type upState struct {
 	// part-way is told from one not started.
 	Applying bool `json:"applying,omitempty"`
 	// Left are the sign-ins skipped or not finished at the sign-in step,
-	// by name (tailscale, claude-code, codex, gh); keelbox login removes
+	// by sign-in name; keelbox login removes
 	// the ones it signs in.
 	Left []string `json:"left,omitempty"`
 	// Adopt is set when the owner accepted, at the go-ahead, what the

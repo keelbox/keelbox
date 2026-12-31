@@ -16,7 +16,7 @@ func TestCompletionScripts(t *testing.T) {
 		if code != 0 || errs != "" {
 			t.Fatalf("%s: %d %s", sh, code, errs)
 		}
-		for _, want := range []string{"keelbox", "attach", "ssh-user", "__boxes"} {
+		for _, want := range []string{"keelbox", "attach", "ssh-user", "__boxes", "bring", "dry-run", "include", "branch"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s completion lacks %q", sh, want)
 			}
@@ -73,6 +73,11 @@ func TestBashCompletionCompletes(t *testing.T) {
 	}
 	if got := complete("keelbox", "attach", "''"); !strings.Contains(got, "devbox") || !strings.Contains(got, "--session") {
 		t.Errorf("box names and flags: %q", got)
+	}
+	for _, c := range commands {
+		if got := complete("keelbox", c.name, "''"); strings.Contains(strings.ToLower(c.args), "box") && c.name != "pool" && !strings.Contains(got, "devbox") {
+			t.Errorf("%s %s: no box names in %q", c.name, c.args, got)
+		}
 	}
 	if got := complete("keelbox", "up", "--provider", "''"); got != "ssh local vm hetzner aws digitalocean gcp cloud-init" {
 		t.Errorf("--provider values: %q", got)

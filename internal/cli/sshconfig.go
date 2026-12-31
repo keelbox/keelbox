@@ -46,12 +46,17 @@ func sshQuote(s string) string {
 }
 
 // sshConfigText is the file's content for the boxes registered here.
-func sshConfigText() string {
+func sshConfigText() string { return sshConfigExcept("") }
+
+func sshConfigExcept(skip string) string {
 	var b strings.Builder
 	b.WriteString("# Managed by keelbox: keelbox ssh-config writes it, and commands that\n" +
 		"# move a box write it again, so changes made here do not last.\n" +
 		"# Each box is BOX.keelbox, as its agent account: ssh acme.keelbox\n")
 	for _, box := range registeredBoxes() {
+		if box == skip {
+			continue
+		}
 		cfg, err := loadConfig(boxConfigPath(box))
 		if err != nil {
 			fmt.Fprintf(&b, "\n# %s: its config does not load; keelbox doctor %s says why\n", box, box)
@@ -97,8 +102,9 @@ func sshConfigText() string {
 
 // sshConfigAddr is where the file sends ssh for a box, from what this
 // computer knows without asking anything: the tailnet address, which stays
-// the same when a box is parked and resumed, else the configured host. A
-// VM on this computer is at its loopback port.
+// the same when a box is parked and resumed, else the configured host
+// or the address saved by up and refreshed by resume. A VM on this
+// computer is at its loopback port.
 func sshConfigAddr(cfg *config.Config) (addr, bool) {
 	if r, _ := vmOf(cfg); r != nil {
 		return publicAddr(cfg, ""), true
@@ -112,6 +118,9 @@ func sshConfigAddr(cfg *config.Config) (addr, bool) {
 		}
 	}
 	if isCloud(cfg.Target.Provider) {
+		if st, ok := loadUpState(cfg); ok && st.Via == cfg.Target.Provider && st.Address != "" {
+			return publicAddr(cfg, st.Address), true
+		}
 		return importedAddress(cfg)
 	}
 	if cfg.Target.Provider == config.ProviderSSH && cfg.Target.SSH.Host != "" {
@@ -192,7 +201,8 @@ func cmdSSHConfig(o options, p *prompt.Prompter, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "For ssh to read it, add this as the first line of %s:\n  %s\n", tildePath(user), line)
 		return 0
 	}
-	ok, err := p.Confirm(fmt.Sprintf("Add %q as the first line of %s?", line, tildePath(user)), false)
+	fmt.Fprintf(stdout, "  %s\n", line)
+	ok, err := p.Confirm(fmt.Sprintf("Add this as the first line of %s?", tildePath(user)), true)
 	if err != nil || !ok {
 		fmt.Fprintf(stdout, "Left %s as it is. For ssh to read the file, add this as its first line:\n  %s\n", tildePath(user), line)
 		return 0

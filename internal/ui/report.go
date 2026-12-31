@@ -8,21 +8,22 @@ import (
 	"sync"
 )
 
-// Report styles the text keelbox doctor and keelbox status print, on the
+// Report styles the text plan, doctor and status print, on the
 // box or here, as it passes to a terminal: marks for ok, warn and FAIL,
 // module names as headings, keys dimmed. It adds style around the lines it
 // recognises and passes every other line unchanged, so a box on another
 // keelbox version still reads; the text itself is the box's, already made
 // plain (internal/plain) where an account on the box could have written it.
 type Report struct {
-	mu      sync.Mutex
-	out     io.Writer
-	st      Style
-	status  bool
-	partial []byte
+	mu       sync.Mutex
+	out      io.Writer
+	st       Style
+	status   bool
+	partial  []byte
+	failures []string
 }
 
-// NewReport styles doctor output (status false) or status output to out.
+// NewReport styles plan or doctor output (status false) or status output to out.
 func NewReport(out io.Writer, st Style, status bool) *Report {
 	return &Report{out: out, st: st, status: status}
 }
@@ -38,6 +39,9 @@ func (r *Report) Write(b []byte) (int, error) {
 		}
 		line := string(r.partial[:i])
 		r.partial = r.partial[i+1:]
+		if !r.status && strings.HasPrefix(line, "  FAIL  ") {
+			r.failures = append(r.failures, line)
+		}
 		if _, err := io.WriteString(r.out, r.line(line)+"\n"); err != nil {
 			return len(b), err
 		}
@@ -45,7 +49,8 @@ func (r *Report) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Close writes what is left of an unfinished line.
+// Close repeats failures after all the checks, including any that
+// ran on the laptop after the box finished its report.
 func (r *Report) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -53,11 +58,19 @@ func (r *Report) Close() {
 		_, _ = io.WriteString(r.out, r.line(string(r.partial)))
 		r.partial = nil
 	}
+	if len(r.failures) > 0 {
+		_, _ = io.WriteString(r.out, "\n"+r.st.Bold("Failed checks")+"\n")
+		for _, line := range r.failures {
+			_, _ = io.WriteString(r.out, r.line(line)+"\n")
+		}
+		r.failures = nil
+	}
 }
 
 var (
-	doctorHeadRe  = regexp.MustCompile(`^keelbox (doctor|status): (\S+) \((.*)\)$`)
-	findingRe     = regexp.MustCompile(`^  (ok  |warn|FAIL)  (.{24}) ?(.*)$`)
+	reportHeadRe  = regexp.MustCompile(`^keelbox (doctor|status|plan): (\S+) \((.*)\)$`)
+	planRowRe     = regexp.MustCompile(`^  ([+=!])  (\S+)(?: +(.*))?$`)
+	findingRe     = regexp.MustCompile(`^  (ok  |warn|FAIL)  (.{24}\S*) (.*)$`)
 	moduleRe      = regexp.MustCompile(`^[a-z][a-z-]*$`)
 	doctorCountRe = regexp.MustCompile(`^(\d+) ok, (\d+) warnings?, (\d+) failures?\.$`)
 	statusRowRe   = regexp.MustCompile(`^([a-z][a-z -]{0,9}?)( +)(\S.*)$`)
@@ -72,8 +85,14 @@ const findingDetailCol = 30
 
 func (r *Report) line(l string) string {
 	st := r.st
-	if m := doctorHeadRe.FindStringSubmatch(l); m != nil {
-		return st.Heading(capital(m[1])) + st.Sep() + st.Bold(m[2]) + " " + st.Dim(m[3])
+	if !st.Live {
+		if st.Width > 0 && Width(l) > st.Cols() {
+			return st.Plain(l, 2)
+		}
+		return l
+	}
+	if m := reportHeadRe.FindStringSubmatch(l); m != nil {
+		return st.Plain(st.Heading(capital(m[1]))+st.Sep()+st.Bold(m[2])+" "+st.Dim(m[3]), 0)
 	}
 	if r.status {
 		// A row's value wraps under itself, and so does a line that
@@ -86,34 +105,14 @@ func (r *Report) line(l string) string {
 		}
 		return l
 	}
+	if m := planRowRe.FindStringSubmatch(l); m != nil {
+		return st.reportRow(m[1], m[2], m[3])
+	}
+	if strings.HasPrefix(l, "Plan: ") || strings.HasPrefix(l, "No changes.") {
+		return st.Plain(st.Bold(l), 0)
+	}
 	if m := findingRe.FindStringSubmatch(l); m != nil {
-		check, detail := strings.TrimRight(m[2], " "), m[3]
-		pad := strings.Repeat(" ", len(m[2])-len(check))
-		level := strings.TrimSpace(m[1])
-		// A long detail wraps under its own column, or under the check's
-		// name where the terminal leaves that column too narrow to read.
-		lines, indent := []string{detail}, findingDetailCol
-		if w := st.Cols() - findingDetailCol; w >= 30 {
-			lines = Wrap(detail, w)
-		} else if Width(detail) > w {
-			lines, indent, pad = append([]string{""}, Wrap(detail, st.Cols()-6)...), 6, ""
-		}
-		for i, d := range lines {
-			if level == "ok" {
-				lines[i] = st.Dim(d)
-			}
-		}
-		detail = " " + strings.Join(lines, "\n"+strings.Repeat(" ", indent))
-		if lines[0] == "" {
-			detail = detail[1:]
-		}
-		switch level {
-		case "ok":
-			return "  " + Pad(st.Tick(), 2) + " " + check + pad + detail
-		case "warn":
-			return "  " + Pad(st.Bang(), 2) + " " + st.Warn(check) + pad + detail
-		}
-		return "  " + Pad(st.Cross(), 2) + " " + st.Bad(st.Bold(check)) + pad + detail
+		return st.reportRow(strings.TrimSpace(m[1]), strings.TrimRight(m[2], " "), m[3])
 	}
 	if moduleRe.MatchString(l) {
 		return st.Bold(l)
@@ -130,6 +129,44 @@ func (r *Report) line(l string) string {
 		return st.Tick() + " " + m[1] + " ok" + st.Sep() + count(st.Bang(), atoi(m[2]), "warning", "warnings") + st.Sep() + count(st.Cross(), atoi(m[3]), "failure", "failures")
 	}
 	return l
+}
+
+// reportRow gives a plan step and a doctor check the same columns.
+// When there is too little room beside the name, start the detail below it.
+func (st Style) reportRow(level, name, detail string) string {
+	// The mark and its surrounding spaces take five columns.
+	longName := Width(name)+5 > st.Cols()
+	if longName {
+		name = Hang(name, st.Cols()-5, 5)
+	}
+	var mark string
+	switch level {
+	case "ok", "=":
+		mark = st.Tick()
+	case "+":
+		mark = st.Accent("+")
+	case "warn":
+		mark, name = st.Bang(), st.Warn(name)
+	default:
+		mark, name = st.Cross(), st.Bad(st.Bold(name))
+	}
+	head := "  " + Pad(mark, 2) + " " + name
+	if detail == "" {
+		return head
+	}
+	col := max(findingDetailCol, Width(head)+1)
+	room := st.Cols() - col
+	if longName || room < 30 && Width(detail) > room {
+		col = 6
+		head += "\n      "
+	} else {
+		head = Pad(head, col)
+	}
+	detail = Hang(detail, st.Cols()-col, col)
+	if level == "ok" || level == "=" {
+		detail = st.Dim(detail)
+	}
+	return head + detail
 }
 
 func atoi(s string) int {

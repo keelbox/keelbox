@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/runs"
@@ -248,6 +249,9 @@ func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bo
 		if r.Kind == runs.KindKeep {
 			f.keep = r.Packages // offered now: the box has marked them told
 		}
+		if f.reopenedSSH(r) {
+			fmt.Fprintln(f.stdout, r.Text)
+		}
 	}
 	now := time.Now().Add(-f.skew)
 	if sum.Done {
@@ -271,6 +275,18 @@ func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bo
 		fmt.Fprintln(f.stderr, "keelbox: every step before it is in place; applying again carries on from there")
 	}
 	return 0, false
+}
+
+// Use the box's before-and-after comparison, even when following a run
+// that had already finished by the time this computer connected.
+func (f *follower) reopenedSSH(r runs.Record) bool {
+	if r.Kind != runs.KindOut || !strings.HasPrefix(r.Text, modules.SSHOpenAgain) {
+		return false
+	}
+	if f.o.sshReopened != nil {
+		*f.o.sshReopened = true
+	}
+	return true
 }
 
 // follow shows a run's log from its start and follows it to its end. The
@@ -502,6 +518,7 @@ func (v *runView) take(r runs.Record) {
 		v.open(r.Modules)
 	}
 	v.recs = append(v.recs, r)
+	v.f.reopenedSSH(r)
 	if done := v.f.o.sshHardened; done != nil && r.Kind == runs.KindStep && r.Module == "host" && r.Step == "sshd-hardening" {
 		*done = r.Word == "ok" || r.Word == "change"
 	}

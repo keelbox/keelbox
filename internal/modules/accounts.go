@@ -14,6 +14,7 @@ import (
 	"github.com/keelbox/keelbox/internal/plain"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/system"
+	"go.yaml.in/yaml/v3"
 )
 
 func accountPath(role string) string { return "/etc/keelbox/" + role + ".account" }
@@ -63,8 +64,14 @@ func managedAccount(e *engine.Env, role string, u system.User) bool {
 	if !strings.HasPrefix(raw, appliedHeader) {
 		return false
 	}
-	old, err := config.Parse([]byte(raw), ConfigPath)
-	if err != nil || old.Box != e.Cfg.Box {
+	// A later release can reject unrelated settings in an older copy.
+	var old struct {
+		Box   string
+		Users struct {
+			Admin, Agent struct{ Name string }
+		}
+	}
+	if yaml.Unmarshal([]byte(raw), &old) != nil || old.Box != e.Cfg.Box {
 		return false
 	}
 	return role == "admin" && old.Users.Admin.Name == u.Name || role == "agent" && old.Users.Agent.Name == u.Name

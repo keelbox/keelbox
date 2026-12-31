@@ -134,3 +134,35 @@ func TestFirewallLinkLocalAccounts(t *testing.T) {
 		t.Errorf("agent named where the agent account is coder: %v", p)
 	}
 }
+
+func TestOutbound(t *testing.T) {
+	cfg, err := Parse([]byte(minimal("")), "test")
+	if err != nil || cfg.Host.Firewall.Outbound != OutboundOpen {
+		t.Fatalf("default: %v %v", cfg, err)
+	}
+	if b, err := cfg.Marshal(); err != nil || strings.Contains(string(b), "outbound") {
+		t.Fatalf("default should still be readable on rollback: %s", b)
+	}
+	parse := func(fields string) (*Config, error) {
+		return Parse([]byte(minimal("host:\n  firewall:\n    enabled: false\n    "+fields+"\n")), "test")
+	}
+	cfg, err = parse("outbound: internet-only\n    outbound_allow: [{to: 'fd00::2', port: 443, why: git}, {to: 10.1.0.0/16, why: office}]")
+	if err != nil || cfg.Host.Firewall.OutboundAllow[0].Target() != "[fd00::2]:443" {
+		t.Fatalf("allow: %v %v", cfg, err)
+	}
+	for _, port := range []string{"1.5", "80-90", "http"} {
+		if _, err := parse("outbound_allow: [{to: 10.0.0.1, port: " + port + ", why: git}]"); err == nil {
+			t.Errorf("accepted port %s", port)
+		}
+	}
+	for _, s := range []string{"outbound: deny", "outbound_allow: [{to: 10.0.0.1}]", "outbound_allow: [{to: 10.0.0.1, port: 0, why: git}]", "outbound_allow: [{to: 10.0.0.1, port: 65536, why: git}]", "outbound_allow: [{to: 'fd00::1', why: a}, {to: 'fd00::1/128', why: b}]"} {
+		if _, err := parse(s); err == nil || !strings.Contains(err.Error(), "host.firewall.outbound") {
+			t.Errorf("accepted %s: %v", s, err)
+		}
+	}
+	for _, to := range append([]string{"::/0", "0.0.0.0/0", "0.0.0.0/1", "::ffff:10.0.0.1", "bad", "fd00::1%eth0", "10.2.1.1/24"}, PrivateRanges...) {
+		if _, err := parse("outbound_allow: [{to: '" + to + "', why: git}]"); err == nil {
+			t.Errorf("accepted %s", to)
+		}
+	}
+}

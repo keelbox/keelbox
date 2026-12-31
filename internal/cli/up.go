@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,13 +16,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/keelbox/keelbox/internal/agentcli"
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/prompt"
 	"github.com/keelbox/keelbox/internal/provider"
 	"github.com/keelbox/keelbox/internal/provider/aws"
 	"github.com/keelbox/keelbox/internal/provider/digitalocean"
 	"github.com/keelbox/keelbox/internal/provider/gcp"
 	"github.com/keelbox/keelbox/internal/provider/hetzner"
+	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
 	"github.com/keelbox/keelbox/internal/version"
 )
@@ -96,7 +98,7 @@ type upRunner interface {
 	// installed, with its first run on the user's terminal; false leaves it
 	// for keelbox login.
 	remoteControl(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer) bool
-	// skills offers, on a terminal, to copy skills from this computer to
+	// skills offers, on a terminal, to copy settings and skills to
 	// the agent on the box, once, as the box becomes ready.
 	skills(ctx context.Context, cfg *config.Config, o options, p *prompt.Prompter, stdout, stderr io.Writer)
 	// copyID puts the public key at pubPath on the server for user with
@@ -284,16 +286,6 @@ func (w *wizard) rerun(box string) string {
 	return "keelbox up " + box
 }
 
-// example is plain, an example command a missing answer prints, or during
-// a move the move with change added to its flags: plain alone would not
-// move the box.
-func (w *wizard) example(plain string, change map[string]string) string {
-	if w.moving == "" {
-		return plain
-	}
-	return w.upCommand(change)
-}
-
 // hostKeyPlaceholder stands for a fingerprint in an example command: the
 // user reads the real one off the server or the provider's console.
 const hostKeyPlaceholder = "SHA256:..."
@@ -400,7 +392,7 @@ func cmdUp(ctx context.Context, o options, pos []string, p *prompt.Prompter, run
 	// one command that continues.
 	est := errStyle(stderr)
 	// The box and the server's address keep their case where a message
-	// starts with one ("anvil does not answer on port 22").
+	// starts with one ("homebox does not answer on port 22").
 	names := []string{w.box, w.o.host}
 	if w.draft != nil {
 		names = append(names, w.draft.Box, w.draft.Answers["host"])
@@ -525,6 +517,25 @@ func (w *wizard) up(ctx context.Context, pos []string) (int, error) {
 		if st, cfg, ok, err := w.existing(name); err != nil {
 			return 2, err
 		} else if ok {
+			if cfg != nil && cfg.Target.Provider == config.ProviderLocal {
+				if err := localUnsupported(name); err != nil {
+					return 2, err
+				}
+			}
+			if w.o.set["outbound"] {
+				if w.o.outbound != config.OutboundOpen && w.o.outbound != config.InternetOnly {
+					return 2, fmt.Errorf("choose open or internet-only. Check the setting with keelbox network %s", name)
+				}
+				mode := config.OutboundOpen
+				if cfg != nil {
+					mode = cfg.Host.Firewall.Outbound
+				} else if st.Pending.Outbound != "" {
+					mode = st.Pending.Outbound
+				}
+				if w.o.outbound != mode {
+					return 2, fmt.Errorf("%s is already configured. To change outbound connections, run keelbox network %s --%s", name, name, w.o.outbound)
+				}
+			}
 			if cfg != nil && isCloud(cfg.Target.Provider) {
 				// A parked box has no server, and up would create one
 				// beside the snapshot that holds the box.
@@ -658,8 +669,6 @@ func whereChoices() []prompt.Choice {
 		{Key: viaCloudInit, Label: "A server I create myself (cloud-config)", Detail: "any provider: paste a snippet keelbox prints, no token"},
 	}
 	if localUnsupported("") != nil {
-		// A Mac is never the box: offering it only
-		// leads to a refusal, and a kept answer would repeat it.
 		choices = slices.DeleteFunc(choices, func(c prompt.Choice) bool { return c.Key == viaLocal })
 	}
 	if vmHost(context.Background()).Unsupported() != "" {
@@ -729,14 +738,17 @@ func (w *wizard) configure(ctx context.Context, name string) (*config.Config, up
 		return nil, upState{}, false, err
 	}
 	w.via = a.via
+	if name == "" && !w.p.Interactive() {
+		return nil, upState{}, false, w.needFlag("box name", "a name", "keelbox up acme --provider "+a.via+" --outbound "+firstNonEmpty(w.o.outbound, config.InternetOnly)+" --yes")
+	}
+	if err := w.checkNewBoxFlags(); err != nil {
+		return nil, upState{}, false, err
+	}
 	if a.via == viaLocal {
 		w.step("This machine")
 		if err := w.prepareLocal(ctx, &a); err != nil {
 			return nil, upState{}, false, err
 		}
-	}
-	if name == "" && !w.p.Interactive() {
-		return nil, upState{}, false, w.needFlag("box name", "a name", "keelbox up acme --provider "+a.via+" --yes")
 	}
 	// An existing server is looked at before it is named: the name
 	// defaults to its hostname.
@@ -798,6 +810,9 @@ func (w *wizard) configure(ctx context.Context, name string) (*config.Config, up
 		return nil, upState{}, false, err
 	}
 	w.step("Agents and access")
+	if err := w.askSetup(&a); err != nil {
+		return nil, upState{}, false, err
+	}
 	if err := w.askAgents(&a); err != nil {
 		return nil, upState{}, false, err
 	}
@@ -904,7 +919,7 @@ func (w *wizard) declinedGoAhead(name string, gated, tokenStored bool) {
 // default is its own hostname, so nothing is renamed by accepting it.
 func (w *wizard) askName(a *answers) (string, error) {
 	if !w.p.Interactive() {
-		return "", w.needFlag("box name", "a name", "keelbox up acme --provider "+a.via+" --yes")
+		return "", w.needFlag("box name", "a name", "keelbox up acme --provider "+a.via+" --outbound "+firstNonEmpty(w.o.outbound, config.InternetOnly)+" --yes")
 	}
 	def, hint := "devbox", "The box's name is also the server's name and its hostname."
 	if a.facts != nil {
@@ -992,7 +1007,7 @@ func (w *wizard) askWhere(ctx context.Context, a *answers) error {
 		return nil
 	}
 	if !w.p.Interactive() {
-		return w.needFlag("where the box runs", "--provider "+providerNames(), "keelbox up acme --provider ssh --host 203.0.113.10 --host-key "+hostKeyPlaceholder+" --yes")
+		return w.needFlag("where the box runs", "--provider "+providerNames(), "keelbox up "+firstNonEmpty(w.box, "acme")+" --provider ssh --host 203.0.113.10 --host-key "+hostKeyPlaceholder+" --outbound "+firstNonEmpty(w.o.outbound, config.InternetOnly)+" --yes")
 	}
 	choices := whereChoices()
 	// Run as root, or on a server with no desktop, this machine is the
@@ -1112,7 +1127,7 @@ func (w *wizard) askHetzner(ctx context.Context, a *answers) error {
 		case err == nil:
 			token, a.tokenStored = t, true
 		case !w.p.Interactive():
-			return w.needFlag("no Hetzner API token is stored", "--token-file with a mode 600 file holding one", w.example("keelbox up "+s.Box+" --provider hetzner --token-file ~/hetzner.token --yes", map[string]string{"token-file": "~/hetzner.token"})) //nolint:gosec // G101: a path in an example, no credential
+			return w.needFlag("no Hetzner API token is stored", "--token-file with a mode 600 file holding one", w.upCommand(map[string]string{"token-file": "~/hetzner.token"})) //nolint:gosec // G101: a path in an example, no credential
 		default:
 			t, _, err := askHetznerToken(ctx, w.p, w.out, store, "hetzner")
 			if err != nil {
@@ -1307,7 +1322,6 @@ func validHostKey(k string) error {
 func (w *wizard) askSSH(a *answers) error {
 	s := &a.starter
 	s.Provider = config.ProviderSSH
-	example := firstNonEmpty(s.Box, "acme")
 	switch {
 	case w.o.host != "":
 		if err := validHost(w.o.host); err != nil {
@@ -1315,7 +1329,7 @@ func (w *wizard) askSSH(a *answers) error {
 		}
 		s.SSHHost = w.o.host
 	case !w.p.Interactive():
-		return w.needFlag("the server's address", "--host", "keelbox up "+example+" --provider ssh --host 203.0.113.10 --ssh-user root --host-key "+hostKeyPlaceholder+" --yes")
+		return w.needFlag("the server's address", "--host", w.upCommand(map[string]string{"host": "203.0.113.10", "host-key": firstNonEmpty(w.o.hostKey, hostKeyPlaceholder)}))
 	default:
 		h, err := w.p.AskValid("Server's IP address or DNS name", "", validHost)
 		if err != nil {
@@ -1404,7 +1418,7 @@ func (w *wizard) askKey(ctx context.Context, a *answers) error {
 			return nil
 		}
 		if !w.p.Interactive() {
-			return w.needFlag("~/.ssh/authorized_keys has no keys for the box's accounts", "--ssh-key with the laptop's public key", "keelbox up "+s.Box+" --provider local --ssh-key ~/laptop.pub --yes")
+			return w.needFlag("~/.ssh/authorized_keys has no keys for the box's accounts", "--ssh-key with the laptop's public key", w.upCommand(map[string]string{"ssh-key": "~/laptop.pub"}))
 		}
 		f, err := w.p.AskValid("Public key file of the laptop you will connect from", "", func(p string) error {
 			_, err := readPublicKey(config.ExpandHome(p))
@@ -1452,13 +1466,6 @@ func (w *wizard) askKey(ctx context.Context, a *answers) error {
 
 func (w *wizard) askAgents(a *answers) error {
 	s := &a.starter
-	choices := []prompt.Choice{
-		{Key: "both", Label: "Claude Code and Codex"},
-		{Key: config.AgentClaudeCode, Label: "Claude Code"},
-		{Key: config.AgentCodex, Label: "Codex"},
-		{Key: "none", Label: "Neither", Detail: "only the toolchain; install agents yourself"},
-	}
-	lists := [][]string{config.KnownAgents, {config.AgentClaudeCode}, {config.AgentCodex}, {}}
 	switch {
 	case w.o.agents != "":
 		agents, err := parseAgents(w.o.agents)
@@ -1468,13 +1475,49 @@ func (w *wizard) askAgents(a *answers) error {
 		s.Agents = agents
 	case w.p.Interactive():
 		w.hint("You sign in to each agent yourself; keelbox never sees the credentials.")
+		// Keep the first four answers in their original order.
+		choices := []prompt.Choice{{Key: "both", Label: "Claude Code and Codex"}}
+		var individual []prompt.Choice
+		for _, a := range agentcli.All {
+			c := prompt.Choice{Key: a.ID, Label: a.Title}
+			if !a.Default {
+				c.Detail = a.Bin + " (optional)"
+			}
+			individual = append(individual, c)
+			if a.Default {
+				choices = append(choices, c)
+			}
+		}
+		choices = append(choices, prompt.Choice{Key: "none", Label: "None", Detail: "install agents yourself"})
+		for i, a := range agentcli.All {
+			if !a.Default {
+				choices = append(choices, individual[i])
+			}
+		}
+		choices = append(choices, prompt.Choice{Key: "custom", Label: "Choose a combination"})
 		i, err := w.p.Choose("Which agents?", choices, 0)
 		if err != nil {
 			return err
 		}
-		s.Agents = lists[i]
+		switch key := choices[i].Key; key {
+		case "both":
+			s.Agents = agentcli.Defaults()
+		case "none":
+			s.Agents = []string{}
+		case "custom":
+			picked, err := w.p.MultiChoose("Install these agents", individual)
+			if err != nil {
+				return err
+			}
+			s.Agents = []string{}
+			for _, j := range picked {
+				s.Agents = append(s.Agents, individual[j].Key)
+			}
+		default:
+			s.Agents = []string{key}
+		}
 	default:
-		s.Agents = config.KnownAgents
+		s.Agents = agentcli.Defaults()
 	}
 	w.remember("agents", agentsFlag(s.Agents))
 	hasClaude := false
@@ -1482,6 +1525,8 @@ func (w *wizard) askAgents(a *answers) error {
 		hasClaude = hasClaude || x == config.AgentClaudeCode
 	}
 	switch {
+	case s.Basics:
+		s.RemoteControl = false
 	case w.o.set["remote-control"]:
 		if w.o.remoteControl && !hasClaude {
 			return errors.New("--remote-control needs Claude Code: --agents claude-code,codex --remote-control")
@@ -1492,10 +1537,14 @@ func (w *wizard) askAgents(a *answers) error {
 		// can start at once (ADR 0061).
 		a.offerRC = true
 	}
-	if !a.offerRC {
-		w.remember("remote-control", fmt.Sprint(s.RemoteControl))
+	// Keep only actual answers. Basics turns both features off for this
+	// setup without overwriting choices made under Everything.
+	if w.o.set["remote-control"] {
+		w.remember("remote-control", fmt.Sprint(w.o.remoteControl))
 	}
 	switch {
+	case s.Basics:
+		s.NoGH = true
 	case w.o.set["gh"]:
 		s.NoGH = !w.o.gh
 	case w.p.Interactive():
@@ -1505,7 +1554,11 @@ func (w *wizard) askAgents(a *answers) error {
 		}
 		s.NoGH = !ok
 	}
-	w.remember("gh", fmt.Sprint(!s.NoGH))
+	if w.o.set["gh"] {
+		w.remember("gh", fmt.Sprint(w.o.gh))
+	} else if !s.Basics && w.p.Interactive() {
+		w.remember("gh", fmt.Sprint(!s.NoGH))
+	}
 	if err := w.askGit(a); err != nil {
 		return err
 	}
@@ -1524,6 +1577,9 @@ func (w *wizard) askAgents(a *answers) error {
 		s.NoTailscale = !ok
 	}
 	w.remember("tailscale", fmt.Sprint(!s.NoTailscale))
+	if err := w.askOutbound(a); err != nil {
+		return err
+	}
 	return w.askReboots(a)
 }
 
@@ -1532,7 +1588,7 @@ var rebootModes = []string{config.AutoRebootNightly, config.AutoRebootWeekly, co
 
 // askReboots asks when the box restarts for an update that needs it
 // (host.auto_reboot, ADR 0090). Without a terminal the answer is
-// --auto-reboot, or nightly.
+// --auto-reboot, otherwise nightly for Everything or never for the basics.
 func (w *wizard) askReboots(a *answers) error {
 	box := a.starter.Box
 	if box == "" {
@@ -1540,6 +1596,8 @@ func (w *wizard) askReboots(a *answers) error {
 	}
 	mode := config.AutoRebootNightly
 	switch {
+	case a.starter.Basics && (w.o.autoReboot == "" || w.drafted["auto-reboot"]):
+		mode = config.AutoRebootNever
 	case w.o.set["auto-reboot"] && w.o.autoReboot == "":
 		// Given empty: not asked, the default.
 	case w.o.set["auto-reboot"]:
@@ -1547,7 +1605,7 @@ func (w *wizard) askReboots(a *answers) error {
 			return fmt.Errorf("--auto-reboot %q: use nightly, weekly or never, for example: --auto-reboot nightly", mode)
 		}
 	case w.p.Interactive():
-		w.hint("Some security updates take effect only after a restart. Claude Code and Codex conversations in tmux open again after it; other programs in tmux stop.")
+		w.hint("Some security updates take effect only after a restart. Afterwards, tmux can reopen local agent conversations. Other programs stop.")
 		i, err := w.p.Choose("When should the box restart for an update that needs it?", []prompt.Choice{
 			{Key: config.AutoRebootNightly, Label: "Nightly (recommended)", Detail: "between 01:00 and 06:00 " + boxZone(a.starter.Timezone) + ", the box's timezone, once nothing has been in use for 30 minutes"},
 			{Key: config.AutoRebootWeekly, Label: "Weekly", Detail: "the same, on Sunday night"},
@@ -1559,7 +1617,11 @@ func (w *wizard) askReboots(a *answers) error {
 		mode = rebootModes[i]
 	}
 	a.starter.AutoReboot = mode
-	w.remember("auto-reboot", mode)
+	if w.o.set["auto-reboot"] {
+		w.remember("auto-reboot", w.o.autoReboot)
+	} else if !a.starter.Basics && w.p.Interactive() {
+		w.remember("auto-reboot", mode)
+	}
 	return nil
 }
 
@@ -1601,7 +1663,7 @@ var sizeHint = ui.Unbroken("2 vCPU") + " and " + ui.Unbroken("4 GB") + " are eno
 func tailscaleHint(via string) string {
 	change := "With it, SSH from outside that network closes once keelbox reaches the box over it; without it, the box is reached over public SSH only."
 	if via == viaVM {
-		change = "With it, your phone and other computers reach the VM; without it, only this computer does."
+		change = "With it, other computers on your tailnet can reach the VM. Without it, only this computer can."
 	}
 	return "Tailscale is a private network between your devices. " + change + " Yes is the recommended answer."
 }
@@ -1627,6 +1689,9 @@ func (w *wizard) askPermissions(a *answers) error {
 			return fmt.Errorf("--agent-permissions %q: use auto, manual or full, for example: --agent-permissions auto", mode)
 		}
 	case w.p.Interactive():
+		if slices.Contains(a.starter.Agents, config.AgentAntigravity) || slices.Contains(a.starter.Agents, config.AgentOpenCode) {
+			w.hint("For Antigravity and OpenCode this also sets tool prompts. Manual asks on each tool check. Auto keeps OpenCode's decisions. Antigravity asks about commands unless a rule allows them. Full can run commands without asking. Other agents keep their own prompts.")
+		}
 		i, err := w.p.Choose("How much may the agent change this box?", []prompt.Choice{
 			{Key: config.PermissionsAuto, Label: "Auto (recommended)", Detail: "installs Ubuntu packages itself with keelbox install; no root shell"},
 			{Key: config.PermissionsManual, Label: "Manual", Detail: "asks first; you approve with keelbox approve " + box},
@@ -1650,13 +1715,13 @@ func permissionsRow(mode, box string) string {
 	case config.PermissionsFull:
 		return "full: the agent has sudo, and none of keelbox's limits on it then hold"
 	}
-	return "auto: the agent installs Ubuntu packages itself with keelbox install; keelbox gives it no sudo"
+	return "Auto lets agents install Ubuntu packages without asking. Install scripts run as root."
 }
 
 // laptopGit reads one key of this computer's own git config: the identity
 // keelbox up offers for the agent's commits. Tests replace it.
 var laptopGit = func(key string) string {
-	out, err := exec.Command("git", "config", "--get", key).Output()
+	out, err := system.ParsedCommand(context.Background(), "git", "config", "--get", key).Output()
 	if err != nil {
 		return ""
 	}
@@ -1725,14 +1790,14 @@ func parseAgents(v string) ([]string, error) {
 	var out []string
 	for _, x := range strings.Split(v, ",") {
 		x = strings.TrimSpace(x)
-		switch x {
-		case "claude", config.AgentClaudeCode:
-			out = append(out, config.AgentClaudeCode)
-		case config.AgentCodex:
-			out = append(out, config.AgentCodex)
-		default:
-			return nil, fmt.Errorf("--agents %q: use claude-code, codex, both separated by a comma, or none", v)
+		a, ok := agentcli.Lookup(x)
+		if !ok {
+			return nil, fmt.Errorf("unknown agent in --agents %q. Choose comma-separated names from %s, or use --agents none", v, strings.Join(config.KnownAgents, ", "))
 		}
+		if slices.Contains(out, a.ID) {
+			return nil, fmt.Errorf("duplicate agent %s. List each once, for example --agents %s", a.ID, a.ID)
+		}
+		out = append(out, a.ID)
 	}
 	return out, nil
 }
@@ -1794,9 +1859,20 @@ func (w *wizard) confirmPlan(ctx context.Context, a *answers) (bool, error) {
 		}
 		row("where", where)
 	}
+	if f := a.facts; f != nil {
+		if why := modules.SmallHost(0, f.Memory); why != "" {
+			row("warning", why+". Consider a larger machine.")
+		}
+	}
+	if s.Basics {
+		row("setup", basics)
+	} else {
+		row("setup", everything)
+	}
+	row("outbound", outboundRow(s))
 	if len(s.Allow) > 0 {
 		row("lan", "open to the LAN: "+config.AllowSummary(s.Allow))
-		if !s.NoTailscale {
+		if !s.NoTailscale && !s.Basics {
 			c := &config.Config{}
 			c.Host.Firewall.Allow, c.Previews.Ports = s.Allow, config.DefaultPreviewPorts
 			if note := c.PreviewSkipNote(); note != "" {
@@ -1835,7 +1911,7 @@ func (w *wizard) confirmPlan(ctx context.Context, a *answers) (bool, error) {
 	case a.via == viaVM && s.NoTailscale:
 		row("access", "SSH from this computer only (no Tailscale)")
 	case a.via == viaVM:
-		row("access", "SSH from this computer, and Tailscale from your phone and other computers")
+		row("access", "SSH from this computer or over Tailscale from another computer")
 	case s.NoTailscale:
 		row("access", "SSH only (no Tailscale), subject to your firewall rules")
 	case s.PublicSSH == string(config.PublicSSHLAN):
@@ -1877,7 +1953,11 @@ func (w *wizard) confirmPlan(ctx context.Context, a *answers) (bool, error) {
 		if a.impact != nil {
 			for _, item := range a.impact.Items {
 				if item.NeedsAdopt && !w.o.adopt {
-					return false, fmt.Errorf("replacing these packages stops their containers. To keep them, set runtime.docker: false in a config. To replace them, run keelbox up %s --provider %s --adopt", s.Box, a.via)
+					again := fmt.Sprintf("keelbox up %s --provider %s --adopt", s.Box, a.via)
+					if !w.p.Interactive() {
+						again = w.upCommand(map[string]string{"adopt": "true"})
+					}
+					return false, fmt.Errorf("replacing these packages stops their containers. To keep them, set runtime.docker: false in a config. To replace them, run %s", again)
 				}
 				if item.Subject == "access check" {
 					return false, errors.New(item.Detail)
@@ -1910,7 +1990,7 @@ func (w *wizard) confirmPlan(ctx context.Context, a *answers) (bool, error) {
 	case len(open) > 0 && !w.o.adopt:
 		if !w.p.Interactive() {
 			return false, w.needFlag("what the first apply would cut off or replace there ("+strings.Join(open, ", ")+")",
-				"--adopt to accept it", "keelbox up "+s.Box+" --provider "+a.via+" --adopt --yes")
+				"--adopt to accept it", w.upCommand(map[string]string{"adopt": "true", "yes": "true"}))
 		}
 		fmt.Fprintln(w.out)
 		ok, err := confirm(fmt.Sprintf("Go ahead, accepting the %s marked *?", plural(len(open), "item", "items")), false)
@@ -2191,6 +2271,11 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 		if ctx.Err() != nil {
 			return exitInterrupted, ctx.Err()
 		}
+		if !w.p.Interactive() && !w.o.skipSignIn && slices.Contains(left, config.AgentOpenCode) {
+			// The provider list exits zero even when empty. Leave the choice
+			// to the owner without claiming a connection or blocking scripts.
+			fmt.Fprintf(w.out, "\nkeelbox up: Check OpenCode connections with keelbox ssh %s -- opencode auth list. To connect a provider, run keelbox login %s opencode\n", box, box)
+		}
 		if w.o.skipSignIn || !w.p.Interactive() {
 			for _, n := range notChecked { // on a terminal the sign-in step says so itself
 				fmt.Fprintf(w.out, "\nkeelbox up: %s\n", n)
@@ -2201,6 +2286,8 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 		case w.o.skipSignIn:
 			st.Left = left
 			fmt.Fprintf(w.out, "\nkeelbox up: leaving the sign-ins for later (--skip-sign-in): %s. Sign in with: keelbox login %s\n", strings.Join(left, ", "), box)
+		case !w.p.Interactive() && len(left) == 1 && left[0] == config.AgentOpenCode:
+			st.Left = left
 		case !w.p.Interactive():
 			fmt.Fprintf(w.out, "\nkeelbox up: %s is set up; signing in is yours to do. In a terminal, run:\n  keelbox up %s\n"+
 				"It runs each vendor's own sign-in (%s); keelbox never sees the credentials. To finish without them: keelbox up %s --skip-sign-in\n", box, box, signInNames(cfg), box)
@@ -2241,10 +2328,10 @@ func (w *wizard) resume(ctx context.Context, cfg *config.Config, st upState) (in
 			switch {
 			case cfg.Target.Provider == config.ProviderLocal:
 				w.again("applying %s again to set up Remote Control", box)
-			case cfg.Target.Provider == config.ProviderVM:
+			case cfg.Target.Provider == config.ProviderVM || cfg.PublicSSHMode() == config.PublicSSHOpen:
 				w.again("applying %s again after the sign-ins", box)
 			case cfg.Tailscale() && contains(st.Left, "tailscale"):
-				w.again("applying %s again; public SSH stays open until it is on the tailnet", box)
+				w.again("applying %s again without signing in to Tailscale", box)
 			case cfg.Tailscale():
 				w.again("applying %s again, over the tailnet once it answers there, to close public SSH", box)
 			default:
@@ -2300,7 +2387,11 @@ func (st upState) boxName(cfg *config.Config) string {
 // ignoredFlags warns that choices given for a box already configured do
 // not change it.
 func (w *wizard) ignoredFlags(box string, cfg *config.Config) {
-	flags := []string{"provider", "size", "location", "profile", "doctl-context", "gcp-project", "hcloud-context", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"}
+	flags := []string{"provider", "size", "location", "profile", "doctl-context", "gcp-project", "hcloud-context", "setup", "agents", "remote-control", "tailscale", "ssh-key", "token-file", "host-key"}
+	if cfg != nil {
+		// A pending cloud-config still takes its address from --host.
+		flags = append(flags, "host", "ssh-user", "no-host-key")
+	}
 	if w.via == viaVM {
 		w.ignoredVMFlags(box, cfg.Target.VM)
 	} else {
@@ -2312,8 +2403,18 @@ func (w *wizard) ignoredFlags(box string, cfg *config.Config) {
 			ignored = append(ignored, "--"+f)
 		}
 	}
+	for _, choice := range []struct{ flag, key string }{
+		{"agent-permissions", "users.agent.permissions"}, {"gh", "runtime.gh"},
+		{"auto-reboot", "host.auto_reboot"}, {"git-name", "users.agent.git.name"},
+		{"git-email", "users.agent.git.email"}, {"public-ssh", "host.firewall.public_ssh"},
+		{"lan-ports", "host.firewall.allow"}, {"limits", "users.agent.limits"},
+	} {
+		if w.o.set[choice.flag] {
+			ignored = append(ignored, "--"+choice.flag+" ("+choice.key+")")
+		}
+	}
 	if len(ignored) > 0 {
-		fmt.Fprintf(w.out, "keelbox up: %s is already configured, so %s change nothing; edit %s and run keelbox apply %s\n",
+		fmt.Fprintf(w.out, "keelbox up: %s is already configured, so %s change nothing. Edit %s and run keelbox apply %s\n",
 			box, strings.Join(ignored, ", "), tildePath(boxConfigPath(box)), box)
 	}
 }

@@ -132,9 +132,9 @@ func TestBoxesBehind(t *testing.T) {
 		register(t, config.Starter{Box: b, Provider: config.ProviderSSH, SSHHost: "192.0.2.10", Keys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey you@laptop"}})
 	}
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	saveAppliedNote("acme", "v0.1.2", now)
-	saveAppliedNote("bay", "v0.1.0", now)
-	saveAppliedNote("nowhere", "v0.1.0", now) // not a box of the registry: no note
+	appliedNote{Keelbox: "v0.1.2", At: now}.save("acme")
+	appliedNote{Keelbox: "v0.1.0", At: now}.save("bay")
+	appliedNote{Keelbox: "v0.1.0", At: now}.save("nowhere") // not a box of the registry: no note
 	if _, err := os.Stat(appliedNotePath("nowhere")); err == nil {
 		t.Error("a note for a box that is not registered")
 	}
@@ -147,8 +147,8 @@ func TestBoxesBehind(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
 	}
 	out.Reset()
-	saveAppliedNote("bay", "v0.1.2", now)
-	saveAppliedNote("cove", "v0.1.2", now)
+	appliedNote{Keelbox: "v0.1.2", At: now}.save("bay")
+	appliedNote{Keelbox: "v0.1.2", At: now}.save("cove")
 	if printBoxesBehind(&out, "v0.1.2"); out.Len() != 0 {
 		t.Errorf("every box level: %q", out.String())
 	}

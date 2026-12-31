@@ -5,6 +5,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/agentcli"
 )
 
 // keelbox completion SHELL prints a completion script generated from the
@@ -52,7 +54,7 @@ func flagNames(c cmdDoc) []string {
 
 // takesBox reports whether a command's argument is a box.
 func takesBox(c cmdDoc) bool {
-	return c.name == "invite" || c.name == "export" || strings.Contains(c.args, "[box]")
+	return c.name == "bring" || c.name == "invite" || c.name == "export" || strings.Contains(c.args, "[box]") || strings.Contains(c.args, "<box>")
 }
 
 func commandNames() []string {
@@ -63,12 +65,27 @@ func commandNames() []string {
 	return out
 }
 
+var completeAgents = strings.Join(agentcli.IDs(), " ") + " " + strings.Join(agentcli.Defaults(), ",") + " none"
+
+func agentArguments(cmd string) string {
+	switch cmd {
+	case "login":
+		return "tailscale " + strings.Join(agentcli.IDs(), " ") + " gh"
+	case "add":
+		return strings.ReplaceAll(addableNames(), ",", "")
+	}
+	return ""
+}
+
 func bashCompletion() string {
 	var cases strings.Builder
 	for _, c := range commands {
 		box := ""
 		if takesBox(c) {
 			box = " $(keelbox __boxes 2>/dev/null)"
+		}
+		if args := agentArguments(c.name); args != "" {
+			box += " " + args
 		}
 		if c.name == "completion" {
 			box = " bash zsh fish"
@@ -88,10 +105,15 @@ _keelbox() {
     *) return ;;
   esac
   case ${COMP_WORDS[COMP_CWORD-1]} in
-    --ssh-key|--binary|--token-file|--target) COMPREPLY=($(compgen -f -- "$cur")); return ;;
+    --ssh-key|--binary|--token-file|--target|--include) COMPREPLY=($(compgen -f -- "$cur")); return ;;
     --provider) COMPREPLY=($(compgen -W "` + completeProviders + `" -- "$cur")); return ;;
-    --agents) COMPREPLY=($(compgen -W "claude-code codex claude-code,codex none" -- "$cur")); return ;;
+    --agents) COMPREPLY=($(compgen -W "` + completeAgents + `" -- "$cur")); return ;;
   esac
+  if [[ ${COMP_WORDS[1]} == bring && $COMP_CWORD -gt 2 && $cur != -* ]]; then
+    compopt -o dirnames 2>/dev/null || :
+    COMPREPLY=()
+    return
+  fi
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }
 complete -F _keelbox keelbox
@@ -118,7 +140,7 @@ func zshCompletion() string {
 			case name == "--provider":
 				spec += ":where:(" + completeProviders + ")"
 			case name == "--agents":
-				spec += ":agents:(claude-code codex claude-code,codex none)"
+				spec += ":agents:(" + completeAgents + ")"
 			case arg == "PATH":
 				spec += ":path:_files"
 			case arg != "":
@@ -127,6 +149,10 @@ func zshCompletion() string {
 			specs = append(specs, spec+"'")
 		}
 		switch {
+		case c.name == "bring":
+			specs = append(specs, "'1:box:_keelbox_boxes'", "'2:directory:_files -/'")
+		case agentArguments(c.name) != "":
+			specs = append(specs, "'1:box:_keelbox_boxes'", "'2:name:("+agentArguments(c.name)+")'")
 		case takesBox(c):
 			specs = append(specs, "'*:box:_keelbox_boxes'")
 		case c.name == "completion":
@@ -196,13 +222,19 @@ complete -c keelbox -f
 			case name == "--provider":
 				line += " -x -a '" + completeProviders + "'"
 			case name == "--agents":
-				line += " -x -a 'claude-code codex claude-code,codex none'"
+				line += " -x -a '" + completeAgents + "'"
 			case arg == "PATH":
 				line += " -r -F"
 			case arg != "":
 				line += " -x"
 			}
 			b.WriteString(line + "\n")
+		}
+		if c.name == "bring" {
+			fmt.Fprintf(&b, "complete -c keelbox -n '%s' -a '(__fish_complete_directories)'\n", cond)
+		}
+		if args := agentArguments(c.name); args != "" {
+			fmt.Fprintf(&b, "complete -c keelbox -n '%s' -a '%s'\n", cond, args)
 		}
 		if takesBox(c) {
 			fmt.Fprintf(&b, "complete -c keelbox -n '%s' -a '(keelbox __boxes 2>/dev/null)'\n", cond)

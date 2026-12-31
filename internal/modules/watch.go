@@ -97,7 +97,7 @@ const (
 )
 
 var conversationsUnit = fmt.Sprintf(`# Managed by keelbox. At every orderly shutdown or reboot, notes the tmux
-# panes where Claude Code or Codex runs, so the next boot opens their
+# panes running a recognised agent CLI, so the next boot opens their
 # conversations again.
 [Unit]
 Description=keelbox: note the agent's conversations at shutdown
@@ -123,25 +123,42 @@ var conversationsOrder = `# Managed by keelbox. Stops each user manager after
 Before=` + ConversationsUnit + `
 `
 
+// Only reports and notification hooks write the agent's events file.
+// The root queue also serves doctor and watch on boxes without either.
+func agentEvents(c *config.Config) bool {
+	return c.ReportsEnabled() || len(c.Notify.Channels) > 0
+}
+
 func (Watch) Steps(e *engine.Env) []engine.Step {
-	agent := e.AgentUser()
 	steps := []engine.Step{
 		engine.DirStep("watch-dir", watch.Dir, 0o755, "root", "root"),
 		engine.DirStep("power-dir", watch.PowerDir, 0o755, "root", "root"),
 		unitFileStep("boot-unit-file", watch.BootUnit, bootUnit, false),
 		engine.ServiceStep("boot-unit", watch.BootUnit),
-		unitFileStep("conversations-order", conversationsDrop, conversationsOrder, false),
-		unitFileStep("conversations-unit-file", ConversationsUnit, conversationsUnit, false),
-		engine.ServiceStep("conversations-unit", ConversationsUnit),
 		engine.DirStep("events-dir", events.Dir, 0o700, "root", "root"),
 		engine.DirStep("events-queue-dir", events.QueueDir, 0o700, "root", "root"),
-		engine.DirStep("reports-dir", reports.Dir, 0o700, "root", "root"),
-		engine.DirStep("agent-events-dir", agent.Home+"/"+events.AgentDir, 0o700, agent.Name, agent.Name),
 		serviceStep("watch-service-unit", watchService),
-		serviceStep("events-service-unit", eventsSyncService),
+	}
+	if e.Cfg.TmuxRecovery() {
+		steps = append(steps,
+			unitFileStep("conversations-order", conversationsDrop, conversationsOrder, false),
+			unitFileStep("conversations-unit-file", ConversationsUnit, conversationsUnit, false),
+			engine.ServiceStep("conversations-unit", ConversationsUnit),
+		)
+	}
+	if e.Cfg.ReportsEnabled() {
+		steps = append(steps, engine.DirStep("reports-dir", reports.Dir, 0o700, "root", "root"))
 	}
 	steps = append(steps, timerSteps("watch-timer", watchTimer)...)
-	return append(steps, pathSteps("events-path", eventsPathUnit(agent.Home))...)
+	if agentEvents(e.Cfg) {
+		agent := e.AgentUser()
+		steps = append(steps,
+			engine.DirStep("agent-events-dir", agent.Home+"/"+events.AgentDir, 0o700, agent.Name, agent.Name),
+			serviceStep("events-service-unit", eventsSyncService),
+		)
+		steps = append(steps, pathSteps("events-path", eventsPathUnit(agent.Home))...)
+	}
+	return steps
 }
 
 // Only a missed run fails. Until then a resize can still be pending.
@@ -149,20 +166,27 @@ func lastWatchRun(ctx context.Context, x system.Executor, st watch.State) engine
 	age := time.Since(st.Heartbeat).Round(time.Second)
 	switch {
 	case st.Heartbeat.IsZero():
-		return warn("watch", "last-run", "no watch run yet; it starts within two minutes of apply")
+		return warn("watch", "last-run", "no automatic check yet. It starts within two minutes of apply")
 	case age <= watch.StaleAfter:
 		return ok("watch", "last-run", fmt.Sprintf("%s ago", age))
 	case watch.BeforeFirstRun(ctx, x, st.Heartbeat, st.BootID, firstWatchRun):
-		return warn("watch", "last-run", "the last watch run was before this boot. The first run is due within two minutes of boot")
+		return warn("watch", "last-run", "the last automatic check was before this boot. The first run is due within two minutes of boot")
 	default:
-		return fail("watch", "last-run", fmt.Sprintf("last watch run %s ago, over %s: journalctl -u %s", age, watch.StaleAfter, watch.Service))
+		return fail("watch", "last-run", fmt.Sprintf("last automatic check %s ago, over %s: journalctl -u %s", age, watch.StaleAfter, watch.Service))
 	}
 }
 
 func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	const mod = "watch"
 	var out []engine.Finding
-	for _, u := range [][2]string{{"timer", watch.Timer}, {"events-path", eventsPath}, {"boot-marker", watch.BootUnit}, {"conversations", ConversationsUnit}} {
+	units := [][2]string{{"timer", watch.Timer}, {"boot-marker", watch.BootUnit}}
+	if agentEvents(e.Cfg) {
+		units = append(units, [2]string{"events-path", eventsPath})
+	}
+	if e.Cfg.TmuxRecovery() {
+		units = append(units, [2]string{"conversations", ConversationsUnit})
+	}
+	for _, u := range units {
 		if system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", u[1])) {
 			out = append(out, ok(mod, u[0], u[1]+" active"))
 		} else {
@@ -181,9 +205,12 @@ func (Watch) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	return out
 }
 
-// Resize is the watch run's entire allowance from apply (ADR 0115).
-// Keep the deadline through each check, change and re-check. In particular
-// do not run the rest of Primer, which manages files in the agent's home.
+// WatchMaintenance restricts the watch run to these two repairs.
+var WatchMaintenance = &watch.Maintenance{Resize: Resize, Network: watchNetwork}
+
+// Resize follows changes in the box's memory (ADR 0115).
+// Keep the deadline through each check, change and re-check, including
+// the primer links and blocks in the agent's home (ADR 0133).
 func Resize(ctx context.Context, e *engine.Env, host *snap.Host) (held bool, err error) {
 	mem := forLimits(e, system.Memory{RAM: host.Memory})
 	if holdCeiling(ctx, e, mem) {
@@ -202,8 +229,9 @@ func Resize(ctx context.Context, e *engine.Env, host *snap.Host) (held bool, err
 		}
 	}
 	if e.Cfg.PrimerEnabled() {
-		_, err := engine.ApplyStep(ctx, e, "primer", primerStep(renderPrimer(e, host)))
-		return false, err
+		if err := refreshPrimer(ctx, e, renderPrimer(e, host)); err != nil {
+			return false, fmt.Errorf("%w. Run keelbox apply %s", err, e.Cfg.Box)
+		}
 	}
 	return false, nil
 }

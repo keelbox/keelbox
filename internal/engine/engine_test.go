@@ -307,3 +307,46 @@ func TestBlockMarkerWhitespace(t *testing.T) {
 		}
 	}
 }
+
+func TestApplySourceFailureExplainsProxy(t *testing.T) {
+	for _, tc := range []struct {
+		cmd, stderr string
+		code        int
+		want        bool
+	}{
+		{"apt-get", "E: Failed to fetch https://archive.ubuntu.com/ Temporary failure resolving 'archive.ubuntu.com'", 100, true},
+		{"apt-get", "E: Failed to fetch https://example.org/pkg 407 Proxy Authentication Required", 100, true},
+		{"apt-get", "E: Failed to fetch https://archive.ubuntu.com/ Unable to connect to archive.ubuntu.com:https:", 100, true},
+		{"curl", "curl: (22) The requested URL returned error: 407", 22, true},
+		{"curl", "curl: (7) Failed to connect to github.com", 7, true},
+		{"git", "fatal: unable to access 'https://github.com/example': Could not resolve host: github.com", 128, true},
+		{"apt-get", "E: Could not get lock /var/lib/dpkg/lock", 100, false},
+		{"apt-get", "E: Failed to fetch https://example.org/pkg Hash Sum mismatch", 100, false},
+		{"curl", "curl: (22) The requested URL returned error: 404", 22, false},
+		{"systemctl", "Connection timed out", 1, false},
+	} {
+		e := env(system.NewFake())
+		e.Cfg.Box = "acme"
+		step := flag("download", new(bool))
+		step.Apply = func(context.Context, *Env) error {
+			return &system.ExitError{Cmd: system.C(tc.cmd), Result: system.Result{ExitCode: tc.code, Stderr: tc.stderr}}
+		}
+		_, err := ApplyStep(t.Context(), e, "runtime", step)
+		if err == nil || strings.Contains(err.Error(), "company proxy") != tc.want || tc.want && (!strings.Contains(err.Error(), "https_proxy") || !strings.HasSuffix(err.Error(), "keelbox apply acme")) {
+			t.Errorf("%s: %v", tc.stderr, err)
+		}
+	}
+}
+
+func TestAptUpdateWarnsWhenAptFallsBackToCachedLists(t *testing.T) {
+	x := system.NewFake()
+	x.On("apt-get", system.Result{Stderr: "W: Failed to fetch https://archive.ubuntu.com/ Temporary failure resolving 'archive.ubuntu.com'"})
+	e := env(x)
+	e.Cfg.Box = "acme"
+	var log strings.Builder
+	e.Log = &log
+	e.AptStale = true
+	if err := AptUpdate(t.Context(), e); err != nil || !strings.Contains(log.String(), "company proxy") || !strings.Contains(log.String(), "keelbox apply acme") {
+		t.Errorf("%v, %s", err, log.String())
+	}
+}
