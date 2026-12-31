@@ -345,7 +345,7 @@ func publicSSHStateStep() engine.Step {
 			kept := slices.DeleteFunc(slices.Clone(ports), func(port int) bool {
 				return !slices.Contains(s.ssh, port) && !s.ownerSSH(port)
 			})
-			if note := s.sshRestriction(kept, false); note != "" {
+			if note := s.sshRestriction(kept, false, false); note != "" {
 				p.restricted, p.reason = true, note
 			}
 		}
@@ -470,7 +470,7 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 	}
 	var restriction string
 	if s.active && s.denyIn {
-		restriction = s.sshRestriction(ports, p.closed && lan)
+		restriction = s.sshRestriction(ports, p.closed && lan, false)
 	}
 	if s.unreadable {
 		restriction = "Cannot read UFW. Check sudo ufw status verbose, then run keelbox apply " + e.Cfg.Box + "."

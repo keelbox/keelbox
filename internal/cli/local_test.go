@@ -176,7 +176,36 @@ func TestLocalSSHAfterSudo(t *testing.T) {
 	}{
 		{"1 0 sshd", "", true},
 		{"1 0 sshd-session", "", true},
-		{"1 1001 sshd", "", false},
+		{"1 0 sshd-auth", "", true}, // sudo -i dropped the address
+		{"1 0 sshd-session", conn, false},
+		{"1 0 sshd-auth", conn, false},
+		{"1 0 tailscaled", conn, false},
+		{"1 0 dropbear", conn, false},
+		{"1 0 tailscaled", "", true},
+		{"1 0 dropbear", "", true},
+		{"1 1000 tailscaled", conn, true},
+		{"1 1000 dropbear", conn, true},
+		{"14 1000 tmux: server\n14 1 0 tailscaled", conn, true},
+		{"14 1000 zellij\n14 1 0 sshd-session", conn, true},
+		{"14 1000 dtach\n14 1 0 login", "", true},
+		{"14 1000 dtach\n14 1 0 login", conn, true},
+		{"14 1000 abduco\n14 1 0 login", "", true},
+		{"1 1000 abduco", conn, true},
+		{"1 0 su\n14 1 0 sshd", conn, true}, // The daemon is unrelated.
+		{"14 0 su\n14 1 0 sshd-session", conn, false},
+		{"14 0 su\n14 1 0 sshd-session", "", true},
+		{"14 0 login\n14 1 0 tailscaled", conn, false},
+		{"14 0 login\n14 1 0 tailscaled", "", true},
+		{"14 0 login\n14 1 0 dropbear", "", true},
+		{"14 0 login\n14 1 0 sshd-auth", "", true},
+		{"1 1000 zellij", conn, true},
+		{"1 1000 zed-remote-serv", conn, true},
+		{"1 1000 jetbrains", conn, true},
+		{"1 1000 code-tunnel", conn, true},
+		{"1 1000 future-editor", conn, true},
+		{"1 1000 sshd", conn, true},
+		{"14 1000 sshd-session\n14 1 0 sshd-session", conn, false},
+		{"1 1001 sshd", "", true},
 		{"1 1000 tmux: server", "", true},
 		{"1 1000 tmux: server", conn, true}, // the address of an earlier login
 		{"1 1000 MainThread", conn, true},
@@ -187,20 +216,131 @@ func TestLocalSSHAfterSudo(t *testing.T) {
 		{"1 1000 MainThread", "", true},
 		{"1 1000 node-MainThread", "", true},
 		{"1 0 login", "", false},
+		{"1 0 login", conn, true},
+		{"1 0 lxd-agent", conn, true},
 		{"1 0 sshd", conn, false},
+		{"1 0 sshd", "invalid 50000 192.0.2.10 22", true},
+		{"1 0 sshd", "::ffff:127.0.0.2 50000 192.0.2.10 22", true},
 		{"0 0 bash", "", false},
+		{"0 0 bash", conn, true},
+		{"11 0 bash", "", true},
+		{"11 0 login", "", true},
+		{"9 0 login", "", true},
+		{"11 0 bash", conn, true},
 		{"9 0 bash", "", true},
-		{"9 0 bash", conn, false},
+		{"9 0 bash", conn, true},
 		{"bad 0 bash", "", true},
+		{"", "", true},
+		{"", conn, true},
 	} {
 		t.Setenv("SSH_CONNECTION", tt.peer)
 		t.Setenv("KEELBOX_SSH_CONNECTION", "")
 		e, _ := gateEnv(t)
-		e.X.(*system.Fake).OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 12 0 sudo\n12 11 1000 bash\n11 %s\n", os.Getpid(), tt.parent))
+		if tt.parent != "" { // An empty parent leaves ps to fail.
+			e.X.(*system.Fake).OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 13 0 keelbox\n13 12 0 sudo\n12 11 1000 bash\n11 %s\n", os.Getpid(), tt.parent))
+		}
 		setSSHSession(t.Context(), e)
 		if e.SSHConnection != "" || e.LocalSSHConnection != tt.peer || e.SSHClientUnknown != tt.unknown {
 			t.Errorf("Wrong SSH admission facts for %+v. Got %q, %q and %t.", tt, e.SSHConnection, e.LocalSSHConnection, e.SSHClientUnknown)
 		}
+	}
+}
+
+const sudoShell = "50 0 keelbox\n50 40 0 sudo\n40 30 0 sudo\n30 20 1000 bash\n20 "
+
+func localSessionEnv(t *testing.T, chain, conn string) (*engine.Env, *system.Fake) {
+	t.Helper()
+	t.Setenv("SSH_CONNECTION", conn)
+	e, x := localFirewallEnv(t)
+	x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d %s\n1 0 0 systemd\n", os.Getpid(), chain))
+	setSSHSession(t.Context(), e)
+	return e, x
+}
+
+// A saved rule on an inactive firewall admits only another computer.
+// Even --adopt must stop unless the chain shows a local session.
+func TestLocalSSHAncestry(t *testing.T) {
+	const gnome = sudoShell + "10 1000 gnome-terminal-\n10 1 1000 systemd"
+	for _, tt := range []struct {
+		name, chain string
+		unknown     bool
+	}{
+		{"zellij", sudoShell + "15 1000 bash\n15 1 1000 zellij", true},
+		{"dtach", sudoShell + "1 1000 dtach", true},
+		{"abduco", sudoShell + "1 1000 abduco", true},
+		// setsid and nohup both exec the command. Its original parent has exited.
+		{"setsid nohup", sudoShell + "1 1000 bash", true},
+		{"systemd unit", "1 0 keelbox", true},
+		{"cron", "30 0 keelbox\n30 20 0 sh\n20 10 0 CRON\n10 1 0 cron", true},
+		{"tmux at console", sudoShell + "15 1000 tmux: server\n15 10 1000 bash\n10 1 0 login", true},
+		{"serial console", sudoShell + "1 0 login", false},
+		{"ttyd", sudoShell + "10 0 login\n10 1 0 ttyd", true},
+		{"telnetd", sudoShell + "10 0 login\n10 1 0 telnetd", true},
+		{"GNOME Terminal", gnome, true},
+		{"GNOME Terminal with GDM", gnome + "\n11 12 0 gdm-session-wor\n12 1 0 gdm3", true},
+		{"xrdp", sudoShell + "15 1000 xterm\n15 10 1000 xfce4-session\n10 1 0 xrdp-sesman", true},
+		{"user service", sudoShell + "1 1000 systemd", true},
+		{"root service", "10 0 keelbox\n10 1 0 systemd", true},
+		{"lxc exec VM", "30 0 keelbox\n30 20 0 sudo\n20 10 0 su\n10 1 0 lxd-agent", false},
+		{"Incus VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 incus-agent", false},
+		{"QEMU VM", "20 0 keelbox\n20 10 0 sh\n10 1 0 qemu-ga", false},
+		{"lxc exec container", "20 0 keelbox\n20 0 0 sh", false},
+		{"container daemon", "20 0 keelbox\n20 1 0 sh", true},
+		{"non-root login", sudoShell + "1 1000 login", true},
+		{"non-root agent", sudoShell + "1 1000 lxd-agent", true},
+		{"agent under another process", sudoShell + "10 0 qemu-ga\n10 1 0 sh", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, x := localSessionEnv(t, tt.chain, "")
+			x.OK("ufw show added", "ufw allow from 192.0.2.5 to any port 22 proto tcp\n")
+			e.Adopt = true
+			err := modules.CheckApplyAccess(t.Context(), e)
+			if e.SSHClientUnknown != tt.unknown || (err != nil) != tt.unknown || err != nil && !strings.Contains(err.Error(), "yours is unknown") {
+				t.Fatalf("Got unknown=%t and %v for this chain:\n%s", e.SSHClientUnknown, err, tt.chain)
+			}
+		})
+	}
+}
+
+func TestLocalSSHUntrustedAddress(t *testing.T) {
+	const monitor = sudoShell + "10 1000 sshd-session\n10 1 0 sshd-session"
+	const detached = sudoShell + "1 1000 future-editor"
+	for _, tt := range []struct{ name, chain, client, server, port string }{
+		{"ssh localhost IPv4", monitor, "127.0.0.1", "127.0.0.1", "22"},
+		{"ssh localhost IPv6", monitor, "::1", "::1", "22"},
+		{"stale client", detached, "203.0.113.5", "192.0.2.10", "22"},
+		{"stale client on second port", detached, "203.0.113.5", "192.0.2.10", "2222"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := tt.client + " 50000 " + tt.server + " " + tt.port
+			e, x := localSessionEnv(t, tt.chain, conn)
+			if !e.SSHClientUnknown || e.LocalSSHConnection != conn {
+				t.Fatalf("Expected an unknown client with the inherited connection. Got %t and %q.", e.SSHClientUnknown, e.LocalSSHConnection)
+			}
+			e.Adopt = true
+			if tt.client == "::1" {
+				x.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
+			}
+			if tt.port == "2222" {
+				if err := modules.CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "yours is unknown") {
+					t.Fatalf("Opening port 22 leaves the inherited port unprotected. Got %v.", err)
+				}
+			}
+			rule := "ufw allow from 192.0.2.5 to any port " + tt.port + " proto tcp\n"
+			// Even a rule for the inherited address says nothing about the current client.
+			for _, extra := range []string{"", "ufw allow from " + tt.client + " to any port " + tt.port + " proto tcp\n"} {
+				x.OK("ufw show added", extra+rule)
+				err := modules.CheckApplyAccess(t.Context(), e)
+				if err == nil || !strings.Contains(err.Error(), "yours is unknown") ||
+					strings.Contains(err.Error(), tt.client) || strings.Contains(err.Error(), "prepend allow from") {
+					t.Fatalf("Expected a stop without advice to allow one address. Got %v.", err)
+				}
+			}
+			x.OK("ufw show added", rule+"ufw allow "+tt.port+"/tcp\n")
+			if err := modules.CheckApplyAccess(t.Context(), e); err != nil {
+				t.Fatalf("An open rule on the inherited port should allow setup. Got %v.", err)
+			}
+		})
 	}
 }
 
@@ -219,14 +359,37 @@ func localFirewallEnv(t *testing.T) (*engine.Env, *system.Fake) {
 }
 
 func TestUpLocalUnknownClientOpen(t *testing.T) {
-	home := isolate(t)
-	e, _ := localFirewallEnv(t)
-	e.SSHClientUnknown = true
-	report := collectImpact(t.Context(), e, []engine.Module{modules.Host{}})
-	r := &fakeRunner{report: &report, signed: true}
-	code, out := upWith(t, r, nil, "up", "acme", "--provider", "local", "--ssh-key", laptopKey(t, home), "--yes")
-	if code != 0 || len(r.calls) == 0 || r.calls[0] != "apply acme as admin" || strings.Contains(out, "yours is unknown") {
-		t.Fatalf("An open SSH rule should allow unattended setup. Got exit %d, calls %v and %s.", code, r.calls, out)
+	for _, state := range []string{"fresh", "inactive", "open", "active"} {
+		t.Run(state, func(t *testing.T) {
+			home := isolate(t)
+			e, x := localSessionEnv(t, sudoShell+"1 1000 zellij", "")
+			if !e.SSHClientUnknown {
+				t.Fatal("The detached session should leave the client unknown.")
+			}
+			switch state {
+			case "fresh":
+				delete(x.Files, "/etc/default/ufw")
+				x.Fail("ufw")
+				x.OK("dpkg-query", "")
+			case "active":
+				x.OK("ufw status verbose", "Status: active\nDefault: deny (incoming), allow (outgoing)\n")
+				fallthrough
+			case "open":
+				x.OK("ufw show added", "ufw allow 22/tcp\n")
+			}
+			if err := modules.CheckApplyAccess(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			report := collectImpact(t.Context(), e, []engine.Module{modules.Host{}})
+			if gated := report.gated(); len(gated) != 0 {
+				t.Fatalf("Open SSH should need no consent. Got %+v.", gated)
+			}
+			r := &fakeRunner{report: &report, signed: true}
+			code, out := upWith(t, r, nil, "up", "acme", "--provider", "local", "--ssh-key", laptopKey(t, home), "--yes")
+			if code != 0 || len(r.calls) == 0 || r.calls[0] != "apply acme as admin" || strings.Contains(out, "yours is unknown") {
+				t.Fatalf("An open SSH rule should allow unattended setup. Got exit %d, calls %v and %s.", code, r.calls, out)
+			}
+		})
 	}
 }
 
@@ -332,5 +495,61 @@ func TestUpLocalPreservesSSHClient(t *testing.T) {
 		if !slices.Contains(args, cmd) || !slices.Contains(args, "--preserve-env=SSH_CONNECTION") || strings.Contains(got, "KEELBOX_SSH_CONNECTION") {
 			t.Errorf("Local up should preserve the shell connection for %s. Got %q.", cmd, args)
 		}
+	}
+}
+
+// A login from the machine to itself hides an outside client, even when
+// a saved rule admits the machine's own address.
+func TestLocalSSHOwnAddress(t *testing.T) {
+	for _, tt := range []struct {
+		conn    string
+		unknown bool
+	}{
+		{"192.0.2.10 50000 192.0.2.10 22", true},
+		{"::ffff:192.0.2.10 50000 192.0.2.10 22", true},
+		{"2001:db8::10 50000 2001:db8::10 22", true},
+		{"fe80::1%eth0 50000 fe80::1 22", true},
+		{"192.0.2.5 50000 192.0.2.10 22", false},
+	} {
+		t.Run(tt.conn, func(t *testing.T) {
+			t.Setenv("SSH_CONNECTION", tt.conn)
+			e, x := localFirewallEnv(t)
+			x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 10 0 keelbox\n10 1 0 sshd-session\n", os.Getpid()))
+			x.OK("ufw show added", "ufw allow from 192.0.2.0/24 to any port 22 proto tcp\nufw allow from 2001:db8::/64 to any port 22 proto tcp\n")
+			setSSHSession(t.Context(), e)
+			e.Adopt = true
+			err := modules.CheckApplyAccess(t.Context(), e)
+			if e.SSHClientUnknown != tt.unknown || (err != nil) != tt.unknown || err != nil && !strings.Contains(err.Error(), "Allowing only your address does not clear this") {
+				t.Fatalf("Got unknown=%t and %v.", e.SSHClientUnknown, err)
+			}
+		})
+	}
+}
+
+// UFW with IPV6=no drops a link-local client too. No interface has a
+// global IPv6 address here, so only the inherited address shows the risk.
+func TestLocalSSHUnknownIPv6(t *testing.T) {
+	for _, tt := range []struct {
+		client, server, ipv6 string
+		stop                 bool
+	}{
+		{"fe80::5", "fe80::10", "no", true},
+		{"2001:db8::5", "2001:db8::10", "no", true},
+		{"fe80::5", "fe80::10", "yes", false},
+		{"192.0.2.5", "192.0.2.10", "no", false},
+		{"::1", "::1", "no", false},
+	} {
+		t.Run(tt.client+" "+tt.ipv6, func(t *testing.T) {
+			t.Setenv("SSH_CONNECTION", tt.client+" 50000 "+tt.server+" 22")
+			e, x := localFirewallEnv(t)
+			x.AddFile("/etc/default/ufw", "IPV6="+tt.ipv6+"\n", 0o644)
+			x.OK("ps -eo pid=,ppid=,uid=,comm=", fmt.Sprintf("%d 10 0 keelbox\n10 1 1000 tmux: server\n", os.Getpid()))
+			setSSHSession(t.Context(), e)
+			e.Adopt = true
+			err := modules.CheckApplyAccess(t.Context(), e)
+			if !e.SSHClientUnknown || (err != nil) != tt.stop || err != nil && (!strings.Contains(err.Error(), "yours is unknown") || !strings.Contains(err.Error(), "IPV6=yes")) {
+				t.Fatalf("Got unknown=%t and %v.", e.SSHClientUnknown, err)
+			}
+		})
 	}
 }

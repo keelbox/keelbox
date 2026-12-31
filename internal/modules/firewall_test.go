@@ -781,8 +781,10 @@ func TestLocalSSHUnknownClient(t *testing.T) {
 	_, items := engine.Impact(t.Context(), e, All(), inventory.Collect(t.Context(), s))
 	if !slices.ContainsFunc(items, func(it engine.ImpactItem) bool {
 		return it.Group == engine.ImpactCuts && strings.Contains(it.Detail, "apply stops before changes") &&
-			strings.Contains(it.Detail, "yours is unknown") && strings.Contains(it.Detail, "Open a new SSH shell, outside tmux, screen and your editor, and run keelbox there without sudo. It calls sudo itself.") &&
-			strings.Contains(it.Detail, "console")
+			strings.Contains(it.Detail, "yours is unknown") && strings.Contains(it.Detail, "OpenSSH shell outside tmux, screen, zellij and your editor") &&
+			strings.Contains(it.Detail, "without sudo") && strings.Contains(it.Detail, "text console (Ctrl+Alt+F3)") &&
+			strings.Contains(it.Detail, "web terminal, ssh localhost") && strings.Contains(it.Detail, "systemd, cron, Ansible or cloud-init") &&
+			strings.Contains(it.Detail, "keelbox apply testbox from another computer") && !strings.Contains(it.Detail, "prepend allow from")
 	}) {
 		t.Error("Review should tell the owner how to retry from their login shell.")
 	}
@@ -1006,11 +1008,57 @@ func TestLocalSSHClosingPublicRule(t *testing.T) {
 	}
 }
 
-func TestLocalSSHIPv6Loopback(t *testing.T) {
+func TestLocalSSHUnknownRemoval(t *testing.T) {
+	for _, tt := range []struct {
+		name, port, proto, session string
+		closed, stop               bool
+	}{
+		{"already restricted", "8080", "tcp", "", false, false},
+		{"already closed", "8080", "tcp", "", true, false},
+		{"UDP", "22", "udp", "", true, false},
+		{"SSH", "22", "tcp", "", true, true},
+		{"SSH in range before deny", "21:23", "tcp", "", false, true},
+		{"inherited SSH port", "2220:2222", "tcp", "203.0.113.5 50000 192.0.2.10 2222", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSim(t)
+			s.ufw["enable"], s.ufw["tailscale0"] = true, true
+			s.ufwAdded = []string{"ufw allow from 192.0.2.0/24 to any port " + tt.port + " proto " + tt.proto + " comment 'keelbox allow old'"}
+			e := simEnv(t, s, testConfig(t, ""))
+			if tt.closed {
+				s.tailscale = "Running"
+				e.SSHConnection = overTailnet
+				if err := publicSSHStateStep().Apply(t.Context(), e); err != nil {
+					t.Fatal(err)
+				}
+			} else if tt.stop {
+				s.ufwAdded = append(s.ufwAdded, "ufw deny from 192.0.2.0/24", "ufw allow 22/tcp")
+			} else {
+				s.ufwAdded = append(s.ufwAdded, "ufw allow in on eth0")
+			}
+			e.SSHConnection, e.LocalSSHConnection, e.SSHClientUnknown = "", tt.session, true
+			e.Adopt = true
+			err := CheckApplyAccess(t.Context(), e)
+			if (err != nil) != tt.stop || err != nil && !strings.Contains(err.Error(), "yours is unknown") {
+				t.Fatalf("Unexpected decision for an unknown client. Got %v.", err)
+			}
+		})
+	}
+}
+
+func TestRemoteSSHLoopback(t *testing.T) {
 	s := newSim(t)
-	s.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
+	s.ufwAdded = []string{"ufw allow from 192.0.2.5 to any port 22 proto tcp"}
 	e := simEnv(t, s, testConfig(t, ""))
-	e.SSHConnection, e.LocalSSHConnection = "", "::1 50000 ::1 22"
+	e.Adopt = true
+	for _, conn := range []string{"127.0.0.1 50000 127.0.0.1 22", "::1 50000 ::1 22"} {
+		e.SSHConnection = conn
+		if err := CheckApplyAccess(t.Context(), e); err != nil {
+			t.Errorf("A remote apply through a forward should still work over %s. Got %v.", conn, err)
+		}
+	}
+	s.AddFile("/etc/default/ufw", "IPV6=no\n", 0o644)
+	e.SSHConnection = "::1 50000 ::1 22"
 	state, err := readUFW(t.Context(), e)
 	if err != nil {
 		t.Fatal(err)
@@ -1018,8 +1066,8 @@ func TestLocalSSHIPv6Loopback(t *testing.T) {
 	if ok, _ := state.admits(e, 22, false, false, false); !ok {
 		t.Error("UFW accepts loopback with IPV6=no.")
 	}
-	if err := CheckApplyAccess(t.Context(), e); err != nil {
-		t.Fatal(err)
+	if err := CheckApplyAccess(t.Context(), e); err == nil || !strings.Contains(err.Error(), "IPV6=yes") {
+		t.Errorf("A remote apply must still check IPv6 support. Got %v.", err)
 	}
 }
 
