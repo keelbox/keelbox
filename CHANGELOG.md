@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/keelbox/keelbox/compare/v0.7.2...v0.8.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* keelbox up for a new box without a terminal needs --outbound internet-only or --outbound open, and keelbox plan BOX --json returns JSON.
+
+### Features
+
+* limit what a box can reach, bring projects and settings, and uninstall ([#84](https://github.com/keelbox/keelbox/issues/84)) ([66f4893](https://github.com/keelbox/keelbox/commit/66f48939241c19bcd6189e3c8bed586c0762cf12))
+
 ## [0.7.2](https://github.com/keelbox/keelbox/compare/v0.7.1...v0.7.2) (2026-12-31)
 
 ### Bug Fixes
