@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/keelbox/keelbox/compare/v0.7.0...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* **cli:** use your boxes from another computer with a six-character code ([#79](https://github.com/keelbox/keelbox/issues/79)) ([e4c3feb](https://github.com/keelbox/keelbox/commit/e4c3febca91bce2f710ea798ee60f5ea79c452d4))
+
+
+### Bug Fixes
+
+* **doctor:** ask sudo what the agent may run, and end each finding with its fix ([#78](https://github.com/keelbox/keelbox/issues/78)) ([fe4c90f](https://github.com/keelbox/keelbox/commit/fe4c90f40866c4b3b3fc9d8ccf2b11318b7cf8f8))
+* keep the owner's access, traffic and work on a server already in use ([#81](https://github.com/keelbox/keelbox/issues/81)) ([bc32c3e](https://github.com/keelbox/keelbox/commit/bc32c3e62305accad6c6458cc6782ad1036161b1))
+
 ## [0.7.0](https://github.com/keelbox/keelbox/compare/v0.6.0...v0.7.0) (2026-12-28)
 
 ### Features
