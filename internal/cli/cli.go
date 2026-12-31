@@ -66,8 +66,10 @@ type options struct {
 	mine, agentOnly                                          bool
 	keyArg                                                   string
 	remoteControl, tailscale, noHostKey, gh, skipSignIn      bool
+	acceptImpact                                             bool            // up accepted the review, without authority to change local grants
 	discardWork                                              bool            // keelbox destroy: delete work that exists only on the box
 	set                                                      map[string]bool // flags given on the command line
+	sshHardened                                              *bool           // The first apply reports whether sshd-hardening is complete.
 	hooks                                                    *upHooks        // keelbox up's progress callbacks
 	style                                                    ui.Style        // what stdout can show: colour, a live view
 }
@@ -85,6 +87,7 @@ func flagSet(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.BoolVar(&o.api, "api", false, "")
 	fs.BoolVar(&o.allowDowngrade, "allow-downgrade", false, "")
 	fs.BoolVar(&o.adopt, "adopt", false, "")
+	fs.BoolVar(&o.acceptImpact, "accept-impact", false, "")
 	fs.BoolVar(&o.removeKeys, "remove-keys", false, "")
 	fs.BoolVar(&o.impact, "impact", false, "")
 	fs.BoolVar(&o.json, "json", false, "")

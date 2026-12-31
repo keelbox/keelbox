@@ -47,25 +47,26 @@ func bootstrapDetail(paths, users []string) string {
 	return strings.Join(paths, ", ") + ", which gives " + who + " sudo without a password"
 }
 
-// bootstrapSudoersStep removes the files. Over SSH, while keelbox runs as
-// the account a file may serve (not the admin, not root), it defers: that
-// session's own clean-up still needs the account's sudo, and the admin's
-// apply that keelbox up and the CLI's bootstrap run next removes it. On the
-// machine itself, where sudo can ask for a password, it goes at once.
+func needsBootstrap(e *engine.Env, users []string) bool {
+	user := e.Cfg.Target.SSH.User
+	return user != e.Cfg.Users.Admin.Name && contains(users, user)
+}
+
+// Only remove the bootstrap grant after the admin logs in and uses sudo.
 func bootstrapSudoersStep() engine.Step {
 	return engine.Step{
-		Name: BootstrapSudoersStep,
+		Name: BootstrapSudoersStep, NeedsAdminSSH: true,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			paths, users := bootstrapPresent(e)
-			if len(paths) == 0 {
+			if len(paths) == 0 || needsBootstrap(e, users) {
 				return engine.Converged(), nil
 			}
 			return engine.Pending("remove %s", bootstrapDetail(paths, users)), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			paths, _ := bootstrapPresent(e)
-			if u := e.Facts.InvokingUser; e.SSHConnection != "" && u != "" && u != "root" && u != e.Cfg.Users.Admin.Name {
-				return engine.Defer("keelbox is running as %s over SSH; the next apply as %s removes it", u, e.Cfg.Users.Admin.Name)
+			if err := requireAdmin(e); err != nil {
+				return err
 			}
 			for _, p := range paths {
 				if err := e.X.Remove(p); err != nil {
@@ -83,5 +84,9 @@ func verifyBootstrapSudoers(e *engine.Env) engine.Finding {
 	if len(paths) == 0 {
 		return ok("host", "bootstrap-sudo", "no passwordless sudo left from setting the box up")
 	}
-	return fail("host", "bootstrap-sudo", "bootstrap access remains in "+bootstrapDetail(paths, users)+". Remove it with keelbox apply "+e.Cfg.Box)
+	fix := "To remove it, " + adminApply(e)
+	if needsBootstrap(e, users) {
+		fix = switchLogin(e)
+	}
+	return fail("host", "bootstrap-sudo", "bootstrap access remains in "+bootstrapDetail(paths, users)+". "+fix)
 }

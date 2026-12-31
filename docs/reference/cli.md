@@ -128,6 +128,8 @@ and prints how to reach it. Answers are kept until the box's config is written, 
 a check that fails asks nothing twice. Without a terminal, pass --provider and --yes; a
 server keelbox has not connected to before also needs --host-key, and the agent's commits
 need --git-name and --git-email.
+Local setup installs a missing OpenSSH Server with keys only. An existing
+server keeps its login settings until an admin applies over SSH.
 
 Examples:
   keelbox up         ask, then set it up; on this machine, asks for sudo
@@ -179,27 +181,28 @@ Flags:
                             terminal, offering this computer's)
   --git-email ADDRESS       the email on the agent's git commits
   --tailscale=false         skip Tailscale (a VM is then reachable only from its host)
-  --public-ssh MODE         when SSH closes: auto (outside the tailnet, the LAN included), lan (the
-                            LAN keeps it; the default on a LAN), open or closed
+  --public-ssh MODE         Choose auto, lan (the default on a LAN), open or closed. Existing UFW
+                            restrictions still apply.
   --lan-ports LIST          ssh, local: services found listening to keep open to the LAN: all, none,
                             or known services and ports such as unifi,8081
   --limits PCT              ssh, local: cap the agent's CPU and memory at PCT, such as 75%, or none
                             (default 75% where other services run)
   --skip-sign-in            finish without the sign-ins; keelbox login BOX does them later
-  --adopt                   ssh, local: accept what keelbox lists as cut off or replaced on a
-                            machine in use
+  --adopt                   ssh, local: accept * changes and allow changes to local grants,
+                            excluding account reuse
   --verbose                 print every step and every command run on the box, instead of the
                             progress view
 ```
 <!-- keelbox up --help: end -->
 
-The steps one by one: [your first box](../getting-started.md).
+See [your first box](../getting-started.md).
 
-- `up` writes the config to `~/.config/keelbox/boxes/<box>.yaml`. Until then the answers wait in `~/.config/keelbox/up-draft.json`, and the next `keelbox up` offers to carry on with them.
-- `keelbox up acme` continues at the first step not done. On a box that is set up it prints the closing screen again.
+- For SSH, include any custom port in `--host example.org:2222`. At SSH or local Review, type `plan` for every step before deciding. Afterwards run `keelbox plan acme`.
+- `up` saves answers in `~/.config/keelbox/up-draft.json` until it writes `~/.config/keelbox/boxes/<box>.yaml`. Run `keelbox up` to resume.
+- `keelbox up acme` continues setup or repeats the closing screen.
 - Setup flags leave an existing config alone. Use `keelbox resize acme` for size, `keelbox start acme` after editing `target.vm.autostart`, and `keelbox apply acme` for changes on the box.
-- Until a cloud box's server is created, `--provider` moves the box to another cloud with your other answers kept, and on Hetzner `--location` and `--size` change where it is created. At a new price, `up` asks again, or without a terminal needs `--yes`. When the cloud refuses to create the server, `up` asks how to go on, or without a terminal prints these commands. After a create that fails for another reason, the server may exist, and these flags change nothing.
-- A second `up` on a box while one runs stops at once, and so does `keelbox create` on it: each names its own command to run once the other is done.
+- Before creation, `--provider` switches clouds and keeps other answers. On Hetzner change `--location` and `--size` too. A price change requires confirmation or `--yes`. If creation is refused, `up` offers alternatives or prints commands without a terminal. Other failures may leave a server, so these flags then do nothing.
+- Concurrent `up` or `create` commands on one box stop with instructions to retry.
 - For Hetzner, `up` uploads your SSH public key to the project as `keelbox-<this computer's hostname>`, or reuses a project key with the same fingerprint.
 - Under `sudo keelbox up`, the config goes to the home of the user who ran sudo.
 
@@ -326,6 +329,9 @@ keelbox apply [box]: converge the box to its config; repeat any time.
 On a terminal, one line per module with the current step and elapsed time. Over
 SSH the apply runs on the box and finishes if this window closes; Ctrl-C asks
 whether to leave it running or stop it after the current step.
+If the configured login works but SSH refuses the admin key, apply warns
+and defers any pending hardening. Check the key, set target.ssh.user to the admin
+and run keelbox apply BOX again. An explicit --ssh-user requires handover.
 
 Examples:
   keelbox apply acme
@@ -338,8 +344,8 @@ Flags:
   --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
                      keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
-  --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
-                     docker.io
+  --adopt            accept * changes and allow changes to local grants, excluding account reuse
+  --accept-impact    accept only changes marked * by plan --impact, as in the up review
   --allow-downgrade  move the box to an older release
   --remove-keys      take off SSH keys this config no longer lists
 ```
@@ -347,13 +353,13 @@ Flags:
 
 Apply checks each step and rechecks changes. A failed step normally stops apply. An agent CLI installation failure lets it continue but gives exit 1. The [logbook](box-files.md#logbook) records each run.
 
-A failed systemd reload stops apply. SSH overrides, persistent limit mismatches and `agent-sudo` findings outside `full` only warn. Recording box size counts as no change.
+A failed systemd reload or, outside `full`, privileged agent access stops apply. SSH overrides and persistent limit mismatches warn. Recording box size counts as no change.
 
-- With provider `ssh` and an `--ssh-user` other than `target.ssh.user`, apply runs twice: as that account, then as the admin. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account).
+- After applying as another account, keelbox applies again as the admin. A refused admin key after using the configured login gives a warning. With an explicit `--ssh-user` it fails. The second run locks [the image's default account](../guides/adopting-a-box.md#the-images-default-account) unless `target.ssh.user` still names it or locking is off.
 - In an LXC container without nesting, or without `/dev/net/tun` while Tailscale is on, apply stops before any change, exit 1, and prints the commands for the container's host: [an LXC container](../guides/troubleshooting.md#an-lxc-container).
 - An apply on a box never set up stops before any change, exit 1, when [it cannot reach github.com](../guides/troubleshooting.md#the-box-cannot-reach-github).
 - Apply stops before taking off an SSH key, exit 1, unless given `--remove-keys`: [keys](../guides/troubleshooting.md#apply-would-take-ssh-keys-off).
-- The first apply stops before any change, exit 1, when `plan --impact` marks an item. `--adopt` accepts them: [a machine already in use](../guides/machine-in-use.md).
+- An existing account marked `!` needs separate approval or a new name (exit 2). Apply stops for `*` changes on first setup and for marked SSH changes on later runs (exit 1). See [a machine already in use](../guides/machine-in-use.md).
 - A box last applied with a newer release is refused without `--allow-downgrade`: [updates](../guides/upgrades.md).
 - Only `apply` installs `/usr/local/bin/keelbox` on the box, keeping the binary it replaces for `rollback`.
 - Over SSH the apply runs on the box as `keelbox-apply-<id>.service`. keelbox retries a lost connection for 3 minutes, then exits 4.
@@ -380,7 +386,7 @@ Flags:
 ```
 <!-- keelbox doctor --help: end -->
 
-Drift usually warns. In `manual` and `auto`, `sudo` membership, retained privileged groups, listed grants or inconclusive sudo answers give `FAIL`. `agent-sudo` warns if it cannot check processes or if every sudo doctor checked refuses the agent but one reports a diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
+Drift usually warns. In `manual` and `auto`, system Docker socket access, privileged groups held by the account or its processes, listed grants or inconclusive sudo answers give `FAIL`. `agent-sudo` warns if it cannot check processes or if every sudo doctor checked refuses the agent but one reports a diagnostic. Only scheduled doctor records results and sends notifications. [Reading doctor](../guides/troubleshooting.md#reading-doctor).
 
 Doctor checks live CPU, memory and swap limits. It warns if a later drop-in overrides a limit, a resize is pending or a fixed ceiling reaches the box's RAM. An unexplained mismatch or missing memory controller fails the check.
 
@@ -586,28 +592,29 @@ The new address and the tailnet: [resume](../guides/resize-park-resume.md#resume
 <!-- keelbox destroy --help: begin -->
 ```text
 keelbox destroy [box]: delete the cloud server or the VM keelbox created, with its disk.
-First reads the agent's projects on the box. Where one is not a git repository, has
-uncommitted changes, commits not pushed or no remote, or the box does not answer,
-destroy lists what it found and asks, No by default; without a terminal it refuses.
+Checks the agent's projects, including hidden entries, loose files, ignored paths
+and stashes. Git uses local refs. Check other files, volumes and databases yourself.
+Detected work or an incomplete check prompts for confirmation (default No).
+Without a terminal either stops deletion, even with --yes.
 On a parked box it deletes the snapshot, which holds everything that was on the box.
 
 Examples:
   keelbox destroy acme  checks the projects, then asks for the box name
 
 Flags:
-  --yes           delete without typing the box name; work that is only on the box still stops it
+  --yes           skip typing the box name, keep the work check
   --discard-work  skip the check and delete the box with whatever work is only on it
 ```
 <!-- keelbox destroy --help: end -->
 
 - destroy checks the VM's marks or the server's labels. It removes any firewall and address it created.
-- A no to either question, or a wrong box name, deletes nothing and exits 1.
+- Declining or mistyping the name exits 1 without deleting anything.
 - The config stays. `keelbox up acme` creates a new VM or server.
 - A box with both a server and a parked snapshot loses both.
 - On AWS, while a snapshot of the box is still being made, destroy changes nothing, exit 1.
 - On provider `ssh` or `local` it changes nothing and names `keelbox forget`.
 
-For the work check and the list of access to revoke, see [remove a box](../guides/removing-a-box.md).
+[Work check and access to revoke](../guides/removing-a-box.md).
 
 ### forget
 
@@ -670,8 +677,7 @@ Flags:
   --binary PATH      keelbox binary to upload (releases try this executable, a matching build of
                      keelbox-linux-<arch> beside it, the cache, then a verified download)
   --verbose          print every step and every command run on the box, instead of the progress view
-  --adopt            accept what plan --impact marks on a machine in use, such as replacing Ubuntu's
-                     docker.io
+  --adopt            accept * changes and allow changes to local grants, excluding account reuse
   --allow-downgrade  move this computer and the box to an older release
   --remove-keys      take off SSH keys this config no longer lists
 ```
@@ -839,7 +845,7 @@ Flags:
 
 `--json` lists full fingerprints, users, files and flags (`managed`, `missing`, `unchecked`, `removed`). See [From a second computer](../guides/sessions.md#from-a-second-computer).
 
-Removal matches the exact key type and encoded data for admin and agent only. With `users.lock_cloud_user: false`, the image account may retain the key and passwordless sudo.
+Removal matches the exact key type and encoded data for admin and agent only. With `users.lock_cloud_user: false` or the image account as `target.ssh.user`, the image account may retain the key and passwordless sudo.
 
 ### invite
 
@@ -1190,12 +1196,12 @@ Flags:
   --ssh-user NAME         connect as NAME instead of target.ssh.user
   --binary PATH           keelbox binary to upload (releases try this executable, a matching build
                           of keelbox-linux-<arch> beside it, the cache, then a verified download)
-  --list                  list snapshots
+  --list                  list snapshots and show what the latest backup skipped
   --remove-unreadable ID  remove a damaged snapshot file an error named
 ```
 <!-- keelbox backup --help: end -->
 
-It is the same run that `keelbox-backup.timer` starts on `backup.schedule`, and it fails without `backup.repository`. [Back up and restore](../guides/backups.md) explains how to set up a repository.
+Requires [a repository](../guides/backups.md). Scheduled and manual runs exit 1 on skipped reads, filesystem boundaries or missing snapshot IDs. Only complete runs prune.
 
 ### restore
 
@@ -1296,18 +1302,19 @@ Every flag except those only `up` takes, which are in [its help](#up).
 | Flag | Commands | Effect |
 |---|---|---|
 | `--local` | all that take a config | Run on this machine, whatever `target.provider` says. |
-| `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Once a box is set up, root and the image's account no longer log in, so leave it out. |
+| `--ssh-user NAME` | `up`, and over SSH `plan`, `apply`, `update`, `doctor`, `status`, `rollback`, `reboot`, `backup`, `restore`, `notify`, `add`, `reports`, `requests`, `approve`, `deny` | `up`: the account your key logs in as now. The others: connect as `NAME`, not `target.ssh.user`. Leave it out once the configured login works. |
 | `--binary PATH` | remote commands | The Linux keelbox to upload. Default: this executable if it fits the box, `keelbox-linux-<arch>` of the same build beside it, the cache, then a verified download of this version ([releases](release.md#the-binary-uploaded-to-the-box)). |
 | `--verbose` | `up`, `plan`, `apply`, `update`, `doctor`, `add`, `create`, `resize`, `park`, `resume`, `rollback` | One line for every step and every command run on the box. |
 | `--allow-downgrade` | `apply`, `update`, `self-update` | Move the box, or this binary, to an older release. |
 | `--remove-keys` | `apply`, `update`, `rollback` | Take off keys the config dropped. |
-| `--adopt` | `apply`, `update`, `up`, `create` | Accept what `plan --impact` marks on a machine in use. It also lets keelbox remove `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`, which stops their containers. |
+| `--accept-impact` | `apply` | Accept `*` changes except package removals and changes to local grants. |
+| `--adopt` | `apply`, `update`, `up`, `create` | Accept `*` changes. Account reuse needs separate approval. This permits removal of agent `sudo` and `docker` membership and replacement of local rules in keelbox's sudoers files. It also lets keelbox remove `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`, which stops their containers. |
 | `--impact` | `plan` | What apply would change on a machine in use. |
 | `--json` | `plan --impact`, `status`, `ls`, `sessions`, `keys` | JSON output. |
 | `--mine` | `keys` | Print this computer's public key. |
 | `--agent-only` | `keys` | Add only for the agent. |
 | `--all` | `status`, `requests`, `approve` | `status`: every box. `requests`: also the requests decided. `approve`: every request waiting. |
-| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import` | Go ahead without the question. On `destroy`, work that is only on the box still stops it. |
+| `--yes` | `up`, `resize`, `stop`, `park`, `destroy`, `forget`, `reboot`, `keys`, `join`, `import` | On `destroy`, skip typing the name. Detected work or an incomplete check still stops unattended deletion. Elsewhere, confirm. |
 | `--discard-work` | `destroy` | Skip the check for work that is only on the box. |
 | `--size SIZE` | `up`, `resize` | The server's size, as the cloud names it. |
 | `--cpus N` | `up`, `resize` | A VM's CPUs. |

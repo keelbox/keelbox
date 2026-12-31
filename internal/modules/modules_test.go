@@ -87,6 +87,7 @@ func TestApplyLeavesUserContentAlone(t *testing.T) {
 	s.AddUser("admin", 1000)
 	s.Files["/home/admin/.ssh/authorized_keys"] = &system.FakeFile{Data: []byte("ssh-ed25519 AAAAhand added@by-hand\n"), Mode: 0o600, Owner: "admin", Group: "admin"}
 	e := simEnv(t, s, testConfig(t, ""))
+	e.Cfg.Users.Admin.ReuseExisting = accountReviews(t.Context(), e)[0].Reuse
 	if _, err := engine.Apply(context.Background(), e, All()); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestDisabledModulesAreSkipped(t *testing.T) {
 	}
 	for _, c := range s.Commands() {
 		for _, bad := range []string{"tailscale", "docker", "mise", "git clone", "(as agent) bash"} {
-			if strings.Contains(c, bad) {
+			if strings.Contains(c, bad) && c != "(as agent) test -w /var/run/docker.sock" && c != "systemctl is-enabled --quiet "+dockerGuardName {
 				t.Errorf("disabled feature ran %q", c)
 			}
 		}
@@ -417,7 +418,7 @@ func TestStaleDownloadsStepComesFirst(t *testing.T) {
 	if mods[0].Name() != (Host{}).Name() {
 		t.Fatalf("first module is %s", mods[0].Name())
 	}
-	if steps := mods[0].Steps(e); steps[0].Name != "stale-downloads" {
+	if steps := mods[0].Steps(e); steps[0].Name != "account-review" || steps[1].Name != "access-check" || steps[2].Name != "stale-downloads" {
 		t.Errorf("first step is %s", steps[0].Name)
 	}
 }
@@ -441,7 +442,7 @@ func TestPrimerContent(t *testing.T) {
 	s := newSim(t)
 	e := simEnv(t, s, testConfig(t, "primer:\n  notes: Use the staging database only.\n"))
 	p := RenderPrimer(e)
-	for _, want := range []string{"testbox", "127.0.0.1", "should have no sudo and should not be in the `docker` group", "rootless daemon", "can send anywhere", "Use the staging database only.", "Node " + s.m.Node} {
+	for _, want := range []string{"testbox", "127.0.0.1", "Apply and doctor fail on sudo grants, privileged groups or write access to the system Docker socket", "rootless daemon", "can send anywhere", "Use the staging database only.", "Node " + s.m.Node} {
 		if !strings.Contains(p, want) {
 			t.Errorf("primer missing %q", want)
 		}
@@ -566,12 +567,12 @@ func TestCloudUserLockDefersInItsOwnSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Deferred) != 1 || res.Deferred[0].Step != "cloud-user-locked" || s.Ran("usermod --lock") {
+	if len(res.Deferred) != 2 || res.Deferred[1].Step != "cloud-user-locked" || s.Ran("usermod --lock") {
 		t.Fatalf("not deferred: %+v", res.Deferred)
 	}
 	e.Facts.InvokingUser = "admin"
 	res, err = engine.Apply(ctx, e, All())
-	if err != nil || len(res.Changes) != 1 || res.Changes[0].Step != "cloud-user-locked" {
+	if err != nil || len(res.Changes) != 2 || res.Changes[1].Step != "cloud-user-locked" {
 		t.Fatalf("admin apply: %+v %v", res, err)
 	}
 	if !s.Ran("usermod --lock --expiredate 1 ubuntu") {
@@ -686,6 +687,10 @@ func TestExistingDockerIOIsReplacedOnlyWithAdopt(t *testing.T) {
 	if err := dockerConflictsStep().Apply(ctx, e); err == nil || !strings.Contains(err.Error(), "--adopt") {
 		t.Fatalf("removed docker.io without --adopt: %v", err)
 	}
+	e.AcceptImpact = true
+	if err := dockerConflictsStep().Apply(ctx, e); err == nil || !strings.Contains(err.Error(), "--adopt") {
+		t.Fatalf("removed docker.io on impact consent alone: %v", err)
+	}
 	if _, still := s.pkgs["docker.io"]; !still || s.Ran("apt-get") {
 		t.Error("touched apt without --adopt")
 	}
@@ -724,6 +729,8 @@ func TestAgentLeavesTheDockerGroupForRootlessDocker(t *testing.T) {
 	s.groups["docker"] = []string{"agent"} // a box from before ADR 0012
 	s.AddFile("/etc/subuid", "ubuntu:100000:65536\n", 0o644)
 	e := simEnv(t, s, testConfig(t, gitYAML))
+	e.Cfg.Users.Agent.ReuseExisting = accountReviews(t.Context(), e)[0].Reuse
+	e.Adopt = true
 	ctx := context.Background()
 	if _, err := engine.Apply(ctx, e, All()); err != nil {
 		t.Fatal(err)
@@ -852,6 +859,7 @@ func TestTailnetHintIsForWhereTheReaderIs(t *testing.T) {
 	// computer the fix is apply, which joins with the key. On the box it is
 	// still tailscale's own command.
 	keyed := simEnv(t, s, testConfig(t, "access:\n  tailscale:\n    auth_key_file: /run/keelbox/tailscale.authkey\n"))
+	keyed.SSHConnection = ""
 	if f := tailnet(keyed); f.Level != engine.LevelFail || f.Detail != "not connected; join the tailnet on the box: sudo tailscale up --hostname=testbox" {
 		t.Errorf("with an auth key file, on the box: %+v", f)
 	}
@@ -1209,5 +1217,51 @@ func TestUnattendedUpgradesTakeTheVendorReposKeelboxAdded(t *testing.T) {
 		if second, err := engine.Apply(ctx, e2, All()); err != nil || len(second.Changes) != 0 {
 			t.Errorf("%q: second apply changed %v (%v)", tc.extra, second.Changes, err)
 		}
+	}
+}
+
+func TestGitHubCLIKeyRollover(t *testing.T) {
+	m := newSim(t).m
+	pub := func(fpr string) string { return "pub:-:4096:1:X:::\nfpr:::::::::" + fpr + ":\n" }
+	current, previous := pub(m.GitHubCLI.GPGFingerprint), pub(m.GitHubCLI.PreviousGPGFingerprint)
+	other := pub(m.Tailscale.GPGFingerprint)
+	sub := "sub:-:4096:1:X:::\nfpr:::::::::" + m.Docker.GPGFingerprint + ":\n"
+	for name, tc := range map[string]struct {
+		keys  string
+		valid bool
+	}{
+		"both":                {previous + sub + current + sub, true},
+		"reversed":            {current + previous, true},
+		"current":             {current + sub, true},
+		"old only":            {previous, false},
+		"unknown last":        {previous + current + sub + other, false},
+		"unknown first":       {other + current, false},
+		"missing fingerprint": {current + "pub:-:4096:1:X:::\n" + sub, false},
+		"subkey only":         {strings.Replace(current, "pub:", "sub:", 1), false},
+		"empty":               {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSim(t)
+			e := simEnv(t, s, testConfig(t, ""))
+			s.OK("gpg", tc.keys)
+			s.AddFile(ghKeyring, "before", 0o644)
+			steps := Runtime{}.Steps(e)
+			i := slices.IndexFunc(steps, func(s engine.Step) bool { return s.Name == "gh-key" })
+			if i < 0 {
+				t.Fatal("missing gh-key step")
+			}
+			step := steps[i]
+			st, err := step.Check(t.Context(), e)
+			if err != nil || st.OK != tc.valid {
+				t.Errorf("check: %+v %v", st, err)
+			}
+			err = step.Apply(t.Context(), e)
+			if (err == nil) != tc.valid {
+				t.Errorf("apply: %v", err)
+			}
+			if got, _ := s.ReadFile(ghKeyring); (string(got) == "before") == tc.valid {
+				t.Error("unexpected replacement decision")
+			}
+		})
 	}
 }

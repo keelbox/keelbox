@@ -37,12 +37,13 @@ Paths use the default account names, `admin` and `agent`. The root services that
 | `/var/lib/keelbox-preview/` | 0700 keelbox-preview | Caddy's state directory. |
 | `/etc/keelbox/outside-addresses` | 0644 root | Addresses the box's sshd is reached at from outside that none of its interfaces carries (a cloud's public address, a forwarded port), one `ADDRESS:PORT` or `[IPV6]:PORT` a line. apply adds those keelbox commands report, keeping the 16 newest. You may edit it: remove an address the box is no longer reached at, or add one, then run `keelbox apply`. |
 | `/etc/keelbox/backup/` | 0700 root | `s3.credentials` and `restic.password`, 0600 copies of `backup.credentials_file` and `backup.password_file`. |
-| `/var/lib/keelbox/public-ssh.json` | 0644 root | Whether public SSH is open or closed, why, and the tailnet proof. Your computer reads it to set the cloud firewall's SSH rule. |
-| `/var/lib/keelbox/backup/status.json` | 0600 root, dir 0700 | The last backup attempt and success, and the last retention run and its error, for `doctor` and `status`. |
+| `/var/lib/keelbox/public-ssh.json` | 0644 root | SSH ports, state (`open`, `restricted` by UFW or `closed`), reason and tailnet proof. Your computer reads it to set the cloud firewall's SSH rule. |
+| `/var/lib/keelbox/backup/status.json` | 0600 root, dir 0700 | Latest attempt, last complete backup, retention result and alert state. Partial runs include a count and sample of skipped paths and mount points. |
 | `/var/cache/keelbox/restic/` | 0700 root | restic's cache. Deleting it only slows the next run. |
 | `/var/lib/keelbox/restore/` | root | The default restore target for paths outside the agent's and admin's homes. |
 | `/run/keelbox.lock` | 0600 root | Held exclusively by `apply`. Unattended runs hold it shared and skip while an apply holds it. |
 | `/run/keelbox-daytwo.lock` | 0600 root | Held by one unattended run at a time. |
+| `/run/keelbox-backup.lock` | 0600 root | Serialises scheduled and manual backups through retention. |
 | `/run/keelbox-installs.lock` | 0600 root | Held by the install service, `keelbox approve` and `keelbox deny`, the only writers of `requests.json`. |
 | `/run/keelbox-vm` | root | The local VM's instance ID, written at boot. |
 | `/var/lib/keelbox/watch/vm-idle` | 0600 root | Optional idle shutdown interval and instance ID. |
@@ -72,12 +73,12 @@ Paths use the default account names, `admin` and `agent`. The root services that
 - the release, the keelbox version, the agent account's name and whether keelbox reports are off;
 - CPUs, memory, and disk use per mount;
 - pending security updates and a needed reboot, counted hourly;
-- the last apply, backup and boot, and whether that boot followed an unclean shutdown;
+- the last apply, backup (including the number skipped, without names) and boot, and whether that boot followed an unclean shutdown;
 - the last scheduled doctor run's counts and failing checks;
 - the agent CLIs' active, previous and blocked versions;
 - the agent's CPU and memory use against its limits;
 - the agent's tmux sessions and Remote Control's state;
-- each directory under the agent's projects directory, with its git state: not a repository, not checked, no remote, or counts of uncommitted changes and unpushed commits;
+- up to 50 names in the agent's projects directory including hidden entries and loose files, with Git state, ignored path, stash and linked worktree counts. A completed scan sets `projects.checked`. A failed scan omits `projects`;
 - how many package requests wait for `keelbox approve`.
 
 It holds no secrets, and every account reads it without sudo: that is how `keelbox status --all` and the agent's `keelbox status` read it. The agent's command also reads memory use and the ceiling from the running slice.
@@ -121,11 +122,13 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 |---|---|---|
 | `/etc/ssh/sshd_config.d/50-keelbox-vm.conf` | none | Only on a local VM, written at each start and not by apply: `UnusedConnectionTimeout`, so that the connection Lima starts the VM over does not count as a login for good. It can hold back idle shutdown for the first five minutes. By this file keelbox also knows that there is no public SSH to close. |
 | `/etc/ssh/sshd_config.d/02-keelbox-tailnet-only.conf` | host | Only while public SSH is closed: `DenyUsers *` on non-tailnet, non-loopback addresses. |
-| `/etc/ssh/sshd_config.d/01-keelbox.conf` | host | Key-only SSH, no root login, no X11 forwarding, no agent forwarding for the agent. Numbered `01-` because sshd keeps the first value it reads. Validated with `sshd -t` and rolled back on failure; sshd is reloaded, not restarted. |
+| `/etc/ssh/sshd_config.d/01-keelbox.conf` | host | Local setup writes this before package installation or repair if SSH is idle. An existing listener waits for an outside admin login with sudo. Key-only SSH, no root login, no X11 forwarding, no agent forwarding for the agent. sshd keeps the first value it reads. Changes on a running server use `sshd -t`, rollback on failure and a reload. |
 | `/etc/cloud/cloud.cfg.d/99-keelbox.cfg` | host | Only where cloud-init identifies AWS: `ssh_deletekeys: false`, `preserve_hostname: true`, `users: []`, so a disk booted on a new instance (after `resize` or `resume`) keeps its host keys, hostname and accounts. Also written for `provider: ssh` machines on AWS. See [AWS](clouds.md#aws-lightsail). |
+| `/etc/keelbox/admin.account` | host | Root, 0600. Admin name and UID. Cloud and VM setup record the bootstrap name until apply adds the UID. |
+| `/etc/keelbox/agent.account` | host | Root, 0600. Agent name and UID after creation or approval. |
 | `/etc/sudoers.d/90-keelbox-admin` | host | `admin ALL=(ALL:ALL) NOPASSWD:ALL`, validated with `visudo`. |
-| `/etc/sudoers.d/91-keelbox-agent` | host | Only with `users.agent.permissions: full` (or `users.agent.sudo: true`). In `auto` and `manual`, apply removes this file even without a marker. |
-| `/etc/sudoers.d/90-keelbox-bootstrap` | host | Never written. apply removes it, and doctor fails while it is there. |
+| `/etc/sudoers.d/91-keelbox-agent` | host | Only with `users.agent.permissions: full` (or `users.agent.sudo: true`). In `auto` and `manual`, apply removes its own rule. A local edit needs `--adopt`. |
+| `/etc/sudoers.d/90-keelbox-bootstrap` | host | Never written. apply removes it once the admin logs in and the configured login no longer needs it. Doctor fails while it remains. |
 | `/etc/sysctl.d/60-keelbox.conf` | host | inotify limits for file watchers. |
 | `/etc/terminfo/x/xterm-ghostty` | host | Compiled with `tic` as a copy of the release's `ghostty` entry, so a shell reached over `ssh` from Ghostty or cmux edits lines and draws `vim`, `less` and tmux correctly; kitty's `xterm-kitty` comes from the `kitty-terminfo` package. Where the release has no `ghostty` entry (Ubuntu 24.04), it copies `xterm-256color`. apply copies it again when the release's entry changes, makes it readable by every account (0644, its directory 0755), and removes it once a package installs `xterm-ghostty`, such as Ubuntu's `ghostty`. Its description reads `keelbox alias of` the entry copied; an entry of that name keelbox did not compile is left alone. |
 | `/etc/apparmor.d/keelbox-bwrap` | host | Only where `kernel.apparmor_restrict_unprivileged_userns` is 1 and Ubuntu ships no `bwrap-userns-restrict` (Ubuntu 24.04). Ubuntu's own profile for `/usr/bin/bwrap`, taken from its `apparmor-profiles` package, so the agent CLIs' sandboxes can use a user namespace. Loaded with `apparmor_parser`, rolled back if refused, and removed once Ubuntu's file is in `/etc/apparmor.d`. |
@@ -142,13 +145,15 @@ The downgrade guard reads the newest apply record whose result is `ok` or `parti
 | `/etc/systemd/user/keelbox-tmux.service.d/50-keelbox-oom.conf`, `/etc/systemd/user/keelbox-claude-remote-control.service.d/50-keelbox-oom.conf` | host | Unless there are no limits: `OOMPolicy=continue`, so the unit keeps running when one of its processes is stopped at the memory ceiling. |
 | `/swapfile`, a line in `/etc/fstab` | host | Only with a size in `host.swap`, on a machine without swap. A container uses its host's swap. |
 | `/etc/subuid`, `/etc/subgid` | runtime | A 65536-ID range for the agent, appended if missing. |
-| UFW rules | host | Default deny in, allow out. With Tailscale, `in on tailscale0` (`keelbox tailnet`). `22/tcp` (`keelbox ssh`), removed while public SSH is closed. One rule per `host.firewall.allow` port and source (`keelbox allow NAME`). With `public_ssh: lan` and Tailscale, `22/tcp` from the private ranges (`keelbox allow ssh-lan`). |
-| `/etc/keelbox/agent-net.nft`, `/etc/systemd/system/keelbox-agent-net.service` | host | The `inet keelbox_agent` nftables table, matched on the socket owner's uid. To every account but root it refuses port 22 on the box's own addresses, each address in `/etc/keelbox/outside-addresses`, and link-local and metadata addresses. At link-local addresses the agent's uids are refused first; then `systemd-resolve` (port 53), `systemd-timesync` and `_chrony` (UDP 123), `systemd-network` (UDP 67 and 547, ICMPv6) and the accounts in `host.firewall.link_local_accounts` pass. Loaded before the network comes up. Doctor's `host resolver` flags an `/etc/resolv.conf` naming only link-local resolvers, and `host link-local-accounts` a named account without a rule. |
+| UFW rules | host | Fresh defaults deny in and allow out. `keelbox tailnet` admits `tailscale0` unless an inbound rule already names it. `keelbox ssh` admits SSH until closure. `keelbox allow NAME` covers configured sources and ports, including `ssh-lan` for private ranges. Existing SSH restrictions take precedence over both public and LAN rules. |
+| `/etc/keelbox/agent-net.nft`, `/etc/systemd/system/keelbox-agent-net.service` | host | The `inet keelbox_agent` nftables table, matched on the socket owner's uid. To every account but root it refuses all SSH ports on the box's own addresses, each address in `/etc/keelbox/outside-addresses`, and link-local and metadata addresses. At link-local addresses the agent's uids are refused first; then `systemd-resolve` (port 53), `systemd-timesync` and `_chrony` (UDP 123), `systemd-network` (UDP 67 and 547, ICMPv6) and the accounts in `host.firewall.link_local_accounts` pass. Loaded before the network comes up. Doctor's `host resolver` flags an `/etc/resolv.conf` naming only link-local resolvers, and `host link-local-accounts` a named account without a rule. |
 | `/usr/share/keyrings/tailscale-archive-keyring.gpg`, `/etc/apt/sources.list.d/tailscale.list` | access | Key fingerprint checked against the release manifest. |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | runtime | Fingerprint checked. |
 | `/etc/apt/preferences.d/keelbox-docker` | runtime | An apt pin holding `docker-ce`, `docker-ce-cli` and `docker-ce-rootless-extras` to the release manifest's series (`5:SERIES.*` at priority 990, every other version at -1), so apt and unattended-upgrades take the newest version in the series and none outside it. Rewritten when a release changes the series; removed with `runtime.docker: false`. |
-| `/etc/docker/daemon.json` | runtime | Only `log-driver` and `log-opts` (json-file, 10m x 3); other keys kept. A change restarts Docker. |
-| `/usr/local/lib/keelbox/docker-user-guard.sh`, `/etc/systemd/system/keelbox-docker-guard.service` | runtime | The `KEELBOX-DOCKER` chain, first in `DOCKER-USER`: drops new forwarded connections to system containers unless they arrive on `tailscale0` or a Docker bridge. A published port `host.firewall.allow` opens is admitted from its network. |
+| `/etc/docker/daemon.json` | runtime | Adds json-file logging (10m x 3) only if `log-driver` is absent. Keeps an existing driver and options. A change restarts Docker. |
+| `/usr/local/lib/keelbox/docker-user-guard.sh`, `/etc/systemd/system/keelbox-docker-guard-early.service`, `/etc/systemd/system/keelbox-docker-guard.service` | runtime | Install `KEELBOX-DOCKER` first in IPv4 and available IPv6 `DOCKER-USER` before Docker starts and refresh it afterwards. [Bridge drops and DNAT exceptions](../security-model.md#unintended-public-ports). |
+| `/var/lib/keelbox/docker-bridges` | runtime | Custom bridge names from the last successful discovery, root only (0600). |
+| `/run/keelbox-iptables-docker-user`, `/run/keelbox-ip6tables-docker-user` | runtime | Mark `DOCKER-USER` chains keelbox created this boot for [removal](../guides/removing-a-box.md#keep-the-machine-undo-keelbox). |
 | `/etc/apt/keyrings/githubcli-archive-keyring.gpg`, `/etc/apt/sources.list.d/github-cli.list` | runtime | Fingerprint checked. |
 | `/usr/local/bin/mise` | runtime | From the GitHub release tarball, checked against the manifest's checksum. |
 | `/usr/local/bin/caddy` | previews | From Caddy's GitHub release, checked against the manifest's SHA-512. |
@@ -179,7 +184,8 @@ One run at a time, at most an hour each, at CPU and I/O weight 50 and nice 10. `
 
 | Set | Packages |
 |---|---|
-| Base | `ca-certificates curl gnupg jq git openssh-server build-essential pkg-config unzip zip xz-utils zstd tmux ncurses-term kitty-terminfo htop ripgrep fd-find ncdu bubblewrap socat file python3-pil unattended-upgrades ufw nftables locales acl` |
+| Base | `ca-certificates curl gnupg jq git openssh-server build-essential pkg-config unzip zip xz-utils zstd tmux ncurses-term kitty-terminfo htop ripgrep fd-find ncdu bubblewrap socat file python3-pil unattended-upgrades nftables locales acl` |
+| `host.firewall.enabled: true` | `ufw` |
 | Yours | `host.packages` |
 | Tailscale | `tailscale` |
 | Docker | `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras uidmap slirp4netns dbus-user-session` |
@@ -188,15 +194,15 @@ One run at a time, at most an hour each, at CPU and I/O weight 50 and nice 10. `
 
 With `--adopt`, conflicting packages are removed: `docker.io`, `docker-compose`, `docker-compose-v2`, `podman-docker`, `containerd` and `runc`. This stops their containers.
 
-Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker-guard` and `keelbox-agent-net`. `ssh.socket` is left as Ubuntu configures it.
+Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker-guard-early`, `keelbox-docker-guard` and `keelbox-agent-net`. `ssh.socket` is left as Ubuntu configures it.
 
 ## Accounts
 
 | Account | Created as | Changes keelbox makes |
 |---|---|---|
 | `admin` | `useradd --create-home --shell /bin/bash`, no password | In group `sudo`. A managed block `keys` in `~/.ssh/authorized_keys`, 0600. |
-| `agent` | the same | Removed from `docker` with `runtime.docker`, and from `sudo` unless `users.agent.permissions` is `full`. A managed block in `~/.ssh/authorized_keys`, and the files below. |
-| the image's default account, such as `ubuntu` | by the image | [Locked](../guides/adopting-a-box.md#the-images-default-account) with `usermod --lock --expiredate 1`. |
+| `agent` | the same | Outside `full`, `sudo` and `docker` membership stop apply unless removed with `--adopt`. A managed block in `~/.ssh/authorized_keys`, and the files below. |
+| the image's default account, such as `ubuntu` | by the image | [Locked](../guides/adopting-a-box.md#the-images-default-account) with `usermod --lock --expiredate 1` unless still configured as the login or locking is off. |
 | `keelbox-preview` | `useradd --system --user-group --no-create-home`, shell `nologin` | Runs Caddy for previews. |
 
 ## The agent's home
@@ -207,7 +213,7 @@ Services enabled: `unattended-upgrades`, `tailscaled`, `docker`, `keelbox-docker
 | `~/.bashrc`, block `sessions` | At the end, for interactive shells: lists the tmux sessions on an SSH login outside tmux, and prints [the welcome](#the-welcome). |
 | `~/.config/environment.d/99-keelbox.conf` | The same PATH and `DOCKER_HOST` for systemd user services, after Ubuntu's `99-environment.conf`. apply refreshes the user manager and a running tmux server without ending any session. |
 | `user.name`, `user.email`, `init.defaultBranch` in `~/.gitconfig` | Only with `users.agent.git`, set with `git config --global` so other settings stay. `init.defaultBranch` becomes `main` only when unset. |
-| `~/.config/docker/daemon.json` | The rootless daemon's log limits; other keys kept. |
+| `~/.config/docker/daemon.json` | Rootless log limits only if no driver is set. Other keys stay. |
 | `~/.config/systemd/user/docker.service` | The agent's rootless Docker daemon, enabled. |
 | `~/.config/mise/conf.d/keelbox.toml` | The release's Node and pnpm, installed under `~/.local/share/mise`. The agent's own `~/.config/mise/config.toml`, where `mise use -g` writes, overrides it and apply leaves it alone, apart from taking out the lines an older keelbox wrote there. keelbox's own mise commands skip that file, so one mise cannot parse does not stop the release's Node and pnpm installing; doctor names it. A repository's own `mise.toml` pins versions per project. |
 | `~/.config/tmux/keelbox.conf`, a `source-file` line in `~/.tmux.conf` | The tmux config: the status line (the box name, the windows as tabs, `Ctrl-b d` to leave, the keys after `Ctrl-b`), pane titles in a split window and `Ctrl-b g` for the box's status. Your overrides go in `~/.tmux.conf` after that line. |

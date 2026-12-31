@@ -160,7 +160,7 @@ func TestDoctorWarningsAndFailuresEndWithAFix(t *testing.T) {
 	s.AddFile("/etc/sudoers.d/extra", "agent ALL=(ALL) ALL\n", 0o440)
 	delete(s.Files, backup.CredentialsPath)
 	delete(s.Files, PrimerPath)
-	s.Fail("iptables -n -L DOCKER-USER")
+	s.Fail("iptables -w 10 -S")
 	s.Fail("(as agent) docker")
 	s.OK("(as agent) docker -H unix:///var/run/docker.sock", "ok")
 	s.Fail("ss -Hltnp")

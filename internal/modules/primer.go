@@ -65,9 +65,9 @@ Check ` + "`keelbox status`" + ` for current usage and the ceiling.
   ` + "`ssh -L 3000:127.0.0.1:3000 {{.Box}}.keelbox`" + `.
 - The owner can set this VM to shut down when idle. Timers and cron jobs
   do not keep it awake. Before unattended work, ask the owner to run
-  ` + "`keelbox pool awake {{.Box}}`" + `.{{else}} The firewall admits only SSH{{if .Tailscale}} (until the
-  box is reached over the tailnet, then SSH only there) and the tailnet{{end}}{{if .Allow}}, and
-  from the LAN only the ports the human opened ({{.Allow}}){{end}}, but a loopback bind does not depend on the firewall being right.
+  ` + "`keelbox pool awake {{.Box}}`" + `.{{else}} The owner's SSH and firewall rules stay in force.
+  Only root may connect to this box's SSH ports from the box itself.{{if .Allow}}
+  The human asked for these LAN ports: {{.Allow}}.{{end}}
 - Reach services from a laptop over SSH forwarding
   (` + "`ssh -L 3000:127.0.0.1:3000 {{.Agent}}@{{.Box}}`" + `){{if .Tailscale}} or the tailnet{{end}}, not by opening ports.{{end}}
 {{- if .Previews}}
@@ -115,9 +115,9 @@ Check ` + "`keelbox status`" + ` for current usage and the ceiling.
   command: it ends when that connection drops.
 - Push it to a remote often. If a project has no remote, say so and ask the
   human where to push; do not leave it for later.
-- ` + "`keelbox status`" + ` (no sudo) lists each project here and what in it is not
-  committed or not pushed. The human sees the same list, and keelbox asks
-  them before it deletes a server that shows any.
+- ` + "`keelbox status`" + ` (no sudo) lists each project and flags work that may
+  exist only here. Ignored paths and stashes count. Keep secrets out of git.
+  Check worktrees outside the scan, files elsewhere, Docker volumes and databases separately.
 {{- if .GitIdentity}}
 - Commits carry the name and email the human chose for this box
   (` + "`git config user.name`" + `, ` + "`user.email`" + `). Leave them as they are.
@@ -168,7 +168,7 @@ Check ` + "`keelbox status`" + ` for current usage and the ceiling.
 {{- end}}
 
 ## What this box enforces, and what it does not
-- ` + "`{{.Agent}}`" + `{{if .Sudo}} has sudo (` + "`users.agent.permissions: full`" + `), so none of the limits below bind it.{{else}} should have no sudo and should not be in the ` + "`docker`" + ` group.{{end}}
+- ` + "`{{.Agent}}`" + `{{if .Sudo}} has sudo (` + "`users.agent.permissions: full`" + `), so none of the limits below bind it.{{else}} gets no sudo from keelbox. Apply and doctor fail on sudo grants, privileged groups or write access to the system Docker socket. Tell the admin if you find any.{{end}}
 {{- if .Docker}}
 - Docker here is ` + "`{{.Agent}}`" + `'s own rootless daemon (` + "`DOCKER_HOST`" + ` points at it).
   Containers run in a user namespace mapped onto ` + "`{{.Agent}}`" + `'s subordinate IDs, so

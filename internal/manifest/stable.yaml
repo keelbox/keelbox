@@ -8,7 +8,7 @@
 #   exact     lima, ubuntu_image: fetched on the computer running the VM.
 manifest: 1
 channel: stable
-release: "2026.12.5"
+release: "2026.12.6"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -24,8 +24,10 @@ tailscale:
   gpg_fingerprint: 2596A99EAAB33821893C0A79458CA832957F5868
 
 github_cli:
-  # Primary key fingerprint of https://cli.github.com/packages/githubcli-archive-keyring.gpg
-  gpg_fingerprint: 2C6106201985B60E6C7AC87323F3D4EA75716059
+  # See docs/reference/release.md#release-manifest for GitHub's published keys.
+  # The current key is required. GitHub still ships the expired primary too.
+  gpg_fingerprint: 7F38BBB59D064DBCB3D84D725612B36462313325
+  previous_gpg_fingerprint: 2C6106201985B60E6C7AC87323F3D4EA75716059
 
 # Checksums from the release's SHASUMS256.asc, whose GPG signature was
 # verified against mise's release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D.

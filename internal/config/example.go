@@ -29,6 +29,7 @@ type Starter struct {
 
 	// Provider ssh.
 	SSHHost         string
+	SSHPort         int
 	HostPlaceholder bool // SSHHost is an example to change
 	SSHUser         string
 	HostKey         string
@@ -62,6 +63,10 @@ type Starter struct {
 	TokenFile   string
 	// HcloudContext reads the token from this hcloud CLI context instead.
 	HcloudContext string
+
+	// Account names and individual approvals from the existing server review.
+	AdminName, AgentName   string
+	ReuseAdmin, ReuseAgent string
 
 	// SSH public keys for both accounts: inline Keys, else KeyFiles.
 	KeyFiles []string
@@ -149,6 +154,12 @@ func StarterFor(box, provider string) Starter {
 func (s Starter) Render() (string, error) {
 	if s.Provider == "" {
 		s.Provider = ProviderLocal
+	}
+	if s.AdminName == "" {
+		s.AdminName = "admin"
+	}
+	if s.AgentName == "" {
+		s.AgentName = "agent"
 	}
 	if s.Agents == nil {
 		s.Agents = KnownAgents

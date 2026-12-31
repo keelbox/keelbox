@@ -222,3 +222,49 @@ rm -rf plain evil* noremote
 	logf(t, "a commit without an identity: refused %v: %s", err != nil && strings.Contains(out, "tell me who you are"), firstLine(out))
 	logf(t, "PASS without users.agent.git nothing is written and doctor warns that commits will fail")
 }
+
+// TestProjectScan runs independently of TestWorkOnBox on a fresh LXD VM.
+// The JSON is what both VM and cloud destroy consume. Older readers must
+// also get no projects section when the probe fails.
+func TestProjectScan(t *testing.T) {
+	ensureKey(t)
+	build(t)
+	cfg, host := minimalBox(t, "agents: []\nruntime: {docker: false, node: false, gh: false}\naccess: {tailscale: {enabled: false}}\n", "")
+	type scan struct {
+		Checked bool
+		Total   int
+	}
+	probe := func() *scan {
+		t.Helper()
+		out, err := kb(t, "status", cfg, "--json")
+		if err != nil {
+			t.Fatalf("status: %v\n%s", err, out)
+		}
+		var snap struct {
+			Projects *scan
+		}
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &snap); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return snap.Projects
+	}
+	must(t, host, "agent", "mkdir -p projects/.hidden && touch projects/.notes projects/file && git init -q projects/client/app")
+	if p := probe(); p == nil || !p.Checked || p.Total != 4 {
+		t.Fatalf("incomplete scan: %+v", p)
+	}
+	for _, mode := range []string{"000", "100", "400"} {
+		must(t, host, "agent", "chmod "+mode+" projects")
+		if p := probe(); p != nil {
+			t.Fatalf("mode %s gave %+v", mode, p)
+		}
+		out, err := kb(t, "status", cfg)
+		if err != nil || !strings.Contains(out, "projects   unknown") || strings.Contains(out, "none in ~/projects") {
+			t.Fatalf("mode %s: %v\n%s", mode, err, out)
+		}
+	}
+	must(t, host, "agent", "chmod 700 projects && mv projects saved")
+	if p := probe(); p == nil || !p.Checked || p.Total != 0 {
+		t.Errorf("missing directory: %+v", p)
+	}
+}

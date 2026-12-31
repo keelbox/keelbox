@@ -180,7 +180,7 @@ func TestUserDataCreatesTheAdminAndInstallsTheHostKey(t *testing.T) {
 	}
 	// Google's guest agent is told not to replace that host key; what the
 	// image already set in its file stays.
-	if len(doc.WriteFiles) != 1 || doc.WriteFiles[0].Path != "/etc/default/instance_configs.cfg" || !doc.WriteFiles[0].Append ||
+	if len(doc.WriteFiles) != 2 || doc.WriteFiles[1].Path != "/etc/keelbox/admin.account" || doc.WriteFiles[1].Content != provider.BootstrapAdmin("admin") || doc.WriteFiles[0].Path != "/etc/default/instance_configs.cfg" || !doc.WriteFiles[0].Append ||
 		!strings.Contains(doc.WriteFiles[0].Content, "[InstanceSetup]\nset_host_keys = false\n") {
 		t.Errorf("write_files %+v", doc.WriteFiles)
 	}
@@ -558,5 +558,22 @@ func TestExecWithoutTheCLI(t *testing.T) {
 	_, err := New("").Account(context.Background())
 	if !errors.Is(err, ErrNoCLI) || !strings.Contains(err.Error(), InstallURL) {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestCustomSSHPorts(t *testing.T) {
+	_, cl := fake(t)
+	open := true
+	if _, _, err := EnsureFirewall(t.Context(), cl, "acme", &open, 2022, 2222); err != nil {
+		t.Fatal(err)
+	}
+	f, changes, err := EnsureFirewall(t.Context(), cl, "acme", nil, 2222)
+	if err != nil || len(changes) != 0 || !f.InStep(true, 2022, 2222) {
+		t.Fatalf("resume: %+v %v %v", f, changes, err)
+	}
+	open = false
+	f, _, err = EnsureFirewall(t.Context(), cl, "acme", &open, 2022, 2222)
+	if err != nil || f.HasPublicSSH(2022, 2222) {
+		t.Fatalf("close: %+v %v", f, err)
 	}
 }

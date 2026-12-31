@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -697,6 +698,12 @@ func sessionChecks(t *testing.T, host, box, cfg string) {
 	if err != nil || !strings.Contains(out, "main") {
 		t.Errorf("sessions: %v\n%s", err, out)
 	}
+	must(t, host, "agent", "tmux new-session -d -s kb-café")
+	out, err = kb(t, "status", cfg)
+	must(t, host, "agent", "tmux kill-session -t kb-café")
+	if err != nil || !strings.Contains(out, "kb-café") {
+		t.Errorf("Status lost the UTF-8 session name. Got %v and %s.", err, out)
+	}
 	// attach needs a terminal; script(1) provides one. The session is created
 	// on attach and outlives the client, which timeout ends.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -937,8 +944,12 @@ func allowChecks(t *testing.T, host, cfg string) {
 	} else {
 		logf(t, "PASS doctor with a LAN port inside previews.ports: previews skip 8405, no failure")
 	}
+	previewSourceChecks(t, host, cfg)
 	if err := os.WriteFile(cfg, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if out, err := kb(t, "plan", cfg, "--impact"); err != nil || !strings.Contains(out, "Cuts off") || !strings.Contains(out, "8090/tcp") || !strings.Contains(out, "{name: e2e-plain, port: 8090}") {
+		t.Errorf("Review did not list the managed LAN permission. Got %v and %s.", err, out)
 	}
 	if out, err := kb(t, "apply", cfg); err != nil {
 		t.Fatalf("apply without allow: %v\n%s", err, out)
@@ -946,6 +957,27 @@ func allowChecks(t *testing.T, host, cfg string) {
 	expect("after removing allow", map[string]bool{})
 	must(t, host, "admin", "sudo systemctl stop kb-e2e-listen-a kb-e2e-listen-b; sudo docker rm -f kb-e2e-web-a kb-e2e-web-b >/dev/null; echo cleaned", "cleaned")
 	logf(t, "PASS host.firewall.allow: only the allowed ports, plain and Docker, reach the LAN")
+}
+
+func previewSourceChecks(t *testing.T, host, cfg string) {
+	t.Helper()
+	subnet := strings.TrimSpace(must(t, host, "admin", "ip -4 route show dev docker0 scope link | awk 'NR==1 {print $1}'"))
+	if _, _, err := net.ParseCIDR(subnet); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"in on lo", "in on docker0", "from " + subnet} {
+		must(t, host, "admin", "sudo ufw allow "+rule)
+		defer must(t, host, "admin", "sudo ufw delete allow "+rule)
+	}
+	if out, err := kb(t, "doctor", cfg); err != nil || strings.Contains(out, "admits preview ports") {
+		t.Errorf("Doctor rejected local traffic. Got %v and %s.", err, out)
+	}
+	const external = "from 192.168.1.5 to any port 8406 proto tcp"
+	must(t, host, "admin", "sudo ufw allow "+external)
+	defer must(t, host, "admin", "sudo ufw delete allow "+external)
+	if out, err := kb(t, "doctor", cfg); exit(err) != 1 || !strings.Contains(out, "admits preview ports") || !strings.Contains(out, "192.168.1.5") {
+		t.Errorf("Doctor missed a LAN source. Got %v and %s.", err, out)
+	}
 }
 
 // permissionsChecks cover users.agent.permissions: auto, the default: as
@@ -1538,7 +1570,7 @@ echo "installed=$(dpkg-query -W -f='${Version}' docker-ce) newest=$newest prev=$
 	}
 	running := ""
 	for i := 0; i < 20; i++ {
-		running = strings.TrimSpace(must(t, host, "admin", "sudo docker inspect -f '{{.State.Running}}' e2e-uu 2>&1; sudo iptables -n -L DOCKER-USER 2>&1 | grep -q KEELBOX-DOCKER && echo guard; true"))
+		running = strings.TrimSpace(must(t, host, "admin", "sudo docker inspect -f '{{.State.Running}}' e2e-uu 2>&1; sudo iptables -w 10 -n -L DOCKER-USER 2>&1 | grep -q KEELBOX-DOCKER && echo guard; true"))
 		if running == "true\nguard" {
 			break
 		}
@@ -1625,10 +1657,27 @@ jq -e '.time and .ok > 0 and all(.findings[]?; .check != "permissions/agent-sudo
 		if exit(err) != wantExit || !strings.Contains(out, row) || !strings.Contains(out, message) || !strings.Contains(out, fix+file) {
 			t.Errorf("doctor with %s: %v\n%s", file, err, out)
 		}
-		if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: "+message) || !strings.Contains(out, fix+file) || strings.Contains(out, "The box matches the config") {
+		// Outside full mode, apply stops while the agent has any sudo rule
+		// (ADR 0143). An sshd override only earns a warning.
+		stops := file == sudoFile
+		if stops {
+			out, err := kb(t, "apply", cfg)
+			if exit(err) != 1 || !strings.Contains(out, "apply stops: "+message) || !strings.Contains(out, fix+file) {
+				t.Errorf("apply with %s should stop and name the fix: %v\n%s", file, err, out)
+			}
+			// The logbook's word on that apply: it failed and changed nothing.
+			if out, err := kb(t, "doctor", cfg); exit(err) != 1 || !regexp.MustCompile(`(?m)^  FAIL  last-apply +failed, 0 change\(s\)`).MatchString(out) {
+				t.Errorf("doctor after the stopped apply with %s: %v\n%s", file, err, out)
+			}
+		} else if out, err := kb(t, "apply", cfg); err != nil || !strings.Contains(out, "warning: "+message) || !strings.Contains(out, fix+file) || strings.Contains(out, "The box matches the config") {
 			t.Errorf("apply with %s: %v\n%s", file, err, out)
 		}
 		must(t, host, "admin", "sudo rm -- "+file)
+		if stops {
+			if out, err := kb(t, "apply", cfg); err != nil {
+				t.Errorf("apply after removing %s: %v\n%s", file, err, out)
+			}
+		}
 		if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) || strings.Contains(out, row) {
 			t.Fatalf("doctor after removing %s: %v\n%s", file, err, out)
 		}
@@ -1688,5 +1737,679 @@ func doctorRetainedGroupCheck(t *testing.T, host, cfg string, denied *regexp.Reg
 	defer must(t, host, "admin", "sudo docker rm -f "+group)
 	if out, err := kb(t, "doctor", cfg); err != nil || !denied.MatchString(out) {
 		t.Fatalf("doctor with only a system container holding %s: %v\n%s", group, err, out)
+	}
+}
+
+// Each test owns one VM. Run individually, for example with
+// KEELBOX_E2E_TARGET=lxd go test -tags e2e -run '^TestExistingPort2222$' -timeout 45m ./test/e2e
+func existingServer(t *testing.T) (string, func(string) string, func(string, ...string) (string, int)) {
+	t.Helper()
+	if os.Getenv("KEELBOX_E2E_TARGET") != "lxd" {
+		t.Skip("set KEELBOX_E2E_TARGET=lxd")
+	}
+	ensureKey(t)
+	build(t)
+	h := newUpHome(t)
+	box := fmt.Sprintf("kb-existing-%d", time.Now().UnixNano())
+	ip, fpr := detachVM(t, box)
+	t.Cleanup(func() { deleteVM(t, box) })
+	console := func(script string) string {
+		t.Helper()
+		return lxc(t, "exec", box, "--", "sh", "-eu", "-c", script)
+	}
+	up := func(host string, extra ...string) (string, int) {
+		args := []string{"up", box, "--provider", "ssh", "--host", host, "--ssh-user", "ubuntu", "--host-key", fpr, "--ssh-key", keyPath, "--tailscale=false", "--agents", "none", "--gh=false", "--skip-sign-in", "--yes"}
+		return h.kb(t, append(args, extra...)...)
+	}
+	return ip, console, up
+}
+
+func TestExistingSSHConfigWithoutServer(t *testing.T) {
+	if os.Getenv("KEELBOX_E2E_TARGET") != "lxd" {
+		t.Skip("This test needs an LXD VM.")
+	}
+	build(t)
+	box := fmt.Sprintf("kb-existing-%d", time.Now().UnixNano())
+	detachVM(t, box)
+	defer deleteVM(t, box)
+	lxc(t, "file", "push", keelbox, box+"/usr/local/bin/keelbox", "--mode", "0755")
+	lxc(t, "exec", box, "--", "sh", "-eu", "-c", `
+apt-get remove -y openssh-server
+echo 'PasswordAuthentication yes' >/etc/ssh/sshd_config
+cat >/root/test.yaml <<'CONFIG'
+version: 1
+box: test
+target: {provider: local}
+users:
+  admin: {ssh_authorized_keys: ["`+ensureKey(t)+`"]}
+CONFIG
+if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
+# On 24.04 either unit can outlive the removed SSH server.
+set --
+for unit in ssh.service ssh.socket; do
+  if systemctl is-active -q "$unit"; then set -- "$@" "$unit"; fi
+done
+if [ "$#" -gt 0 ]; then
+  grep -F "sudo systemctl stop $* at the machine itself" /root/result
+  systemctl stop "$@"
+  if keelbox apply --local /root/test.yaml >/root/result 2>&1; then exit 1; fi
+fi
+grep -F 'Include /etc/ssh/sshd_config.d/*.conf' /root/result
+test ! -e /usr/sbin/sshd
+test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf`)
+}
+
+func TestExistingPort2222(t *testing.T) {
+	ip, console, up := existingServer(t)
+	// Ubuntu's ssh.socket sets BindIPv6Only=ipv6-only: a bare port would
+	// listen on IPv6 alone.
+	console(`mkdir -p /etc/systemd/system/ssh.socket.d /etc/docker
+printf '[Socket]\nListenStream=\nListenStream=0.0.0.0:2222\nListenStream=[::]:2222\n' >/etc/systemd/system/ssh.socket.d/zz-keelbox-port.conf
+echo '{"log-driver":"journald"}' >/etc/docker/daemon.json
+systemctl stop ssh.service ssh.socket
+systemctl daemon-reload
+systemctl start ssh.socket
+systemctl show -p Listen ssh.socket | grep 2222`)
+	out, code := up(ip + ":2222")
+	if code != 0 || !strings.Contains(out, "2222/tcp") {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	for _, user := range []string{"admin", "agent"} {
+		if out, err := sshRun(t, ip, user, []string{"-p", "2222"}, "true"); err != nil {
+			t.Fatalf("%s login: %v\n%s", user, err, out)
+		}
+	}
+	console(`ufw status verbose | grep '^2222/tcp .*ALLOW IN'
+! ufw status verbose | grep '^22/tcp .*ALLOW IN'
+nft list table inet keelbox_agent | grep 'tcp dport 2222 fib daddr type local'
+grep -q journald /etc/docker/daemon.json
+if runuser -u agent -- timeout 4 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222'; then exit 1; fi`)
+}
+
+func TestExistingAllowUsers(t *testing.T) {
+	ip, console, up := existingServer(t)
+	console(`echo 'AllowUsers ubuntu' >/etc/ssh/sshd_config.d/00-owner.conf
+sshd -t && systemctl reload ssh`)
+	out, code := up(ip, "--adopt")
+	if code == 0 || !strings.Contains(out, "AllowUsers ubuntu admin") {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	must(t, ip, "ubuntu", "sudo -n test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf && ! id admin")
+	console(`echo 'AllowUsers ubuntu admin' >/etc/ssh/sshd_config.d/00-owner.conf
+sshd -t && systemctl reload ssh`)
+	if out, code := up(ip); code != 0 || !strings.Contains(out, "SSH refuses agent") {
+		t.Fatalf("Expected an agent login warning after allowing the admin. Got %d and %s", code, out)
+	}
+	must(t, ip, "admin", "sudo -n sshd -T", "permitrootlogin no")
+}
+
+// Exercise the limit on the login port itself, without a source exemption.
+func TestExistingUFWLimit(t *testing.T) {
+	ip, console, up := existingServer(t)
+	console("ufw limit 22/tcp\nufw --force enable")
+	// Keep the Tailscale status check and the final apply on the public port.
+	out, code := up(ip, "--tailscale=true")
+	if code != 0 || !strings.Contains(out, "is set up") || strings.Contains(out, "sign-in was not checked") ||
+		strings.Contains(out, "could not read the box's tailnet state") || strings.Contains(out, "refuses SSH on port") {
+		t.Fatalf("Setup with an SSH limit exited %d.\n%s", code, out)
+	}
+	console(`ufw status verbose | grep '^22/tcp .*LIMIT IN'
+if ufw status verbose | grep -q '^22/tcp .*ALLOW IN'; then exit 1; fi`)
+}
+
+func TestExistingTunedUFW(t *testing.T) {
+	ip, console, up := existingServer(t)
+	peer := strings.TrimSpace(must(t, ip, "ubuntu", `echo "${SSH_CONNECTION%% *}"`))
+	script := `ufw default deny incoming
+ufw default deny outgoing
+ufw logging high
+ufw allow from ` + peer + `
+ufw limit 2222/tcp
+ufw allow 80,443/tcp
+ufw allow out 53
+ufw --force enable`
+	console(script)
+	before := console("ufw status verbose")
+	if out, code := up(ip, "--adopt"); code == 0 || !strings.Contains(out, "outgoing") {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	if after := console("ufw status verbose"); after != before {
+		t.Fatalf("rules changed:\n%s\n%s", before, after)
+	}
+	must(t, ip, "ubuntu", "sudo -n true")
+	console("ufw default allow outgoing")
+	// UFW calls the routed policy disabled while the kernel forwards nothing.
+	// Docker turns forwarding on, and the policy, still DROP, shows as deny.
+	const forward = "grep ^DEFAULT_FORWARD_POLICY= /etc/default/ufw; iptables -S FORWARD | head -n 1"
+	policy := console(forward)
+	if policy != "DEFAULT_FORWARD_POLICY=\"DROP\"\n-P FORWARD DROP\n" {
+		t.Fatalf("forward policy before: %s", policy)
+	}
+	before = strings.Replace(console("ufw status verbose"), "disabled (routed)", "deny (routed)", 1)
+	if out, code := up(ip); code != 0 {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	must(t, ip, "admin", "sudo -n true")
+	if after := console(forward); after != policy {
+		t.Fatalf("forward policy changed:\n%s\n%s", policy, after)
+	}
+	if after := console("ufw status verbose"); after != before {
+		t.Fatalf("rules changed:\n%s\n%s", before, after)
+	}
+}
+
+// Peer 1 reaches peer 2 over an ordinary link and peer 3 over a bridge
+// named like LXD's. Only the DNAT to the unknown link should stop working.
+func TestExistingRouter(t *testing.T) {
+	ip, console, up := existingServer(t)
+	console(`echo net.ipv4.ip_forward=1 >/etc/sysctl.d/99-router.conf
+sysctl -p /etc/sysctl.d/99-router.conf
+ufw default allow routed
+ufw allow 22/tcp
+ufw --force enable`)
+	installSystemDocker(t, ip)
+	const links = `for n in 1 2 3; do
+  ip netns add peer$n
+  ip link add link$n type veth peer name eth0 netns peer$n
+  dev=link$n
+  if [ "$n" = 3 ]; then
+    dev=lxdbr0
+    ip link add "$dev" type bridge
+    ip link set link3 master "$dev"
+    ip link set "$dev" up
+  fi
+  ip addr add 10.77.$n.1/24 dev "$dev"
+  ip link set link$n up
+  ip -n peer$n addr add 10.77.$n.2/24 dev eth0
+  ip -n peer$n link set eth0 up
+  ip -n peer$n route add default via 10.77.$n.1
+done
+mkdir -p /run/kb-peer
+for n in 2 3; do
+  systemd-run --unit=kb-peer$n ip netns exec peer$n python3 -m http.server 8080 --bind 10.77.$n.2 --directory /run/kb-peer
+done
+iptables -w 10 -t nat -A PREROUTING -i link1 -p tcp --dport 18080 -j DNAT --to-destination 10.77.2.2:8080
+iptables -w 10 -t nat -A PREROUTING -i link1 -p tcp --dport 18084 -j DNAT --to-destination 10.77.3.2:8080`
+	console(links)
+	console(`docker network create -o com.docker.network.bridge.name=lxdbr7 before
+docker run -d --restart unless-stopped -p 18081:80 nginx:alpine
+docker run -d --restart unless-stopped --network before --name kb-web -p 18082:80 nginx:alpine`)
+	check := func(when string, guarded bool) {
+		t.Helper()
+		console(`test "$(sysctl -n net.ipv4.ip_forward)" = 1
+iptables -w 10 -S FORWARD | grep -x -- '-P FORWARD ACCEPT'
+ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.2.2:8080/ >/dev/null
+ip netns exec peer1 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://10.77.1.1:18084/ >/dev/null`)
+		const forward = "ip netns exec peer1 curl -fsS --max-time 3 http://10.77.1.1:18080/ >/dev/null"
+		ports := []int{18081, 18082}
+		if guarded {
+			console("if " + forward + "; then exit 1; fi")
+			console(`test "$(stat -c '%U:%a' /var/lib/keelbox/docker-bridges)" = root:600
+grep -x lxdbr7 /var/lib/keelbox/docker-bridges
+systemctl is-enabled --quiet keelbox-docker-guard-early.service
+for ipt in iptables ip6tables; do
+  "$ipt" -w 10 -C FORWARD -j DOCKER-USER
+  "$ipt" -w 10 -S DOCKER-USER 1 | grep -Fx -- '-A DOCKER-USER -j KEELBOX-DOCKER'
+  "$ipt" -w 10 -C KEELBOX-DOCKER -i lxdbr7 -o lxdbr7 -j RETURN
+  "$ipt" -w 10 -C KEELBOX-DOCKER -o lxdbr7 -m conntrack --ctstate NEW -j DROP
+done`)
+			ports = append(ports, 18083)
+		} else {
+			console(forward)
+		}
+		for _, port := range ports {
+			// A stopped or unready container would also look closed from outside.
+			console(fmt.Sprintf("curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 3 http://127.0.0.1:%d/ >/dev/null", port))
+			if reachable(ip, port) == guarded {
+				t.Errorf("%s: external access to %d, want reachable=%v", when, port, !guarded)
+			}
+		}
+	}
+	check("before apply", false)
+	if out, code := up(ip, "--lan-ports", "none"); code != 2 || !strings.Contains(out, "18080/tcp") || !strings.Contains(out, "10.77.2.2:8080") || strings.Contains(out, "10.77.3.2:8080") || !strings.Contains(out, "--adopt") {
+		t.Fatalf("Review of the owner's forward: %d\n%s", code, out)
+	}
+	if out, code := up(ip, "--lan-ports", "none", "--adopt"); code != 0 {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	// A second bridge named like a routed interface needs its own drop
+	// before publication. The first bridge still needs local and outbound HTTP.
+	console(`docker network create -o com.docker.network.bridge.name=lxdbr8 later
+cfg=/etc/keelbox/keelbox.yaml
+if keelbox doctor --local "$cfg" >/root/guard-check; then exit 1; fi
+grep 'FAIL  docker-inbound-guard .*lxdbr8' /root/guard-check
+keelbox apply --local "$cfg"
+iptables -w 10 -C KEELBOX-DOCKER -o lxdbr8 -m conntrack --ctstate NEW -j DROP
+modprobe br_netfilter
+sysctl -w net.bridge.bridge-nf-call-iptables=1
+docker run --rm --network before nginx:alpine sh -ec '
+  wget -q -T 5 -O /dev/null http://kb-web/
+  wget -q -T 5 -O /dev/null http://10.77.2.2:8080/'`)
+	console(`docker network create -o com.docker.network.bridge.name=kb-after after
+docker run -d --restart unless-stopped --network after -p 18083:80 nginx:alpine`)
+	check("after apply", true)
+	console(`for action in reload disable enable; do
+  ufw --force "$action"
+  for ipt in iptables ip6tables; do
+    "$ipt" -w 10 -C FORWARD -j DOCKER-USER
+    "$ipt" -w 10 -C DOCKER-USER -j KEELBOX-DOCKER
+    "$ipt" -w 10 -C KEELBOX-DOCKER -o docker+ -m conntrack --ctstate NEW -j DROP
+  done
+done`)
+	// Keep trying from outside through both service starts. The custom
+	// bridge matches a RETURN prefix, so this also exercises the cache.
+	noPublishedConnections(t, ip, func() {
+		console(`early=keelbox-docker-guard-early.service
+before=$(systemctl show -p ExecMainExitTimestampMonotonic --value "$early")
+systemctl restart docker
+for i in $(seq 1 100); do
+  if systemctl is-active -q keelbox-docker-guard.service; then break; fi
+  sleep 0.1
+done
+systemctl is-active --quiet keelbox-docker-guard.service
+test "$(systemctl show -p Result --value "$early")" = success
+ended=$(systemctl show -p ExecMainExitTimestampMonotonic --value "$early")
+test "$ended" -gt "$before"
+test "$ended" -le "$(systemctl show -p ExecMainStartTimestampMonotonic --value docker.service)"`)
+	})
+	check("after restart", true)
+	reboot(t, ip)
+	console(links)
+	check("after reboot", true)
+	console("iptables -w 10 -C KEELBOX-DOCKER -o kb-after -m conntrack --ctstate NEW -j DROP")
+	// A native counter in INPUT can make an unqualified -S fail, even
+	// though all three chains used by the guard are still readable.
+	console(`for ipt in iptables ip6tables; do
+  "$ipt" -V | grep -q nf_tables || continue
+  family=ip
+  if [ "$ipt" = ip6tables ]; then family=ip6; fi
+  nft add rule "$family" filter INPUT ct state established counter
+  if "$ipt" -w 10 -S >/root/filter-check 2>&1; then exit 1; fi
+  grep incompatible /root/filter-check
+done
+systemctl restart keelbox-docker-guard.service
+keelbox doctor --local /etc/keelbox/keelbox.yaml >/root/guard-check
+grep 'ok    docker-inbound-guard .*IPv4 and IPv6' /root/guard-check`)
+}
+
+// A TCP handshake is a failure even if the server never answers HTTP.
+// The measured restart window was about 10 ms. Try each port independently.
+func noPublishedConnections(t *testing.T, ip string, restart func()) {
+	t.Helper()
+	var probes sync.WaitGroup
+	stop := make(chan struct{})
+	defer probes.Wait()
+	defer close(stop)
+	for _, port := range []int{18081, 18082, 18083} {
+		addr := net.JoinHostPort(ip, strconv.Itoa(port))
+		ready := make(chan struct{})
+		probes.Go(func() {
+			close(ready)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if conn, err := net.DialTimeout("tcp", addr, 2*time.Millisecond); err == nil {
+					conn.Close()
+					t.Errorf("external TCP connection to %s succeeded during Docker restart", addr)
+					return
+				}
+			}
+		})
+		<-ready
+	}
+	restart()
+}
+
+func TestExistingDockerReplacement(t *testing.T) {
+	ip, console, up := existingServer(t)
+	console("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y containerd")
+	if out, code := up(ip); code != 2 || !strings.Contains(out, "--adopt") {
+		t.Fatalf("up: %d\n%s", code, out)
+	}
+	console(`dpkg-query -W -f='${db:Status-Abbrev}' containerd | grep '^ii'
+test ! -e /etc/keelbox/admin.account`)
+	must(t, ip, "ubuntu", "sudo -n true")
+}
+
+func TestExistingConfiguredLogin(t *testing.T) {
+	ip, console, _ := existingServer(t)
+	h := newUpHome(t)
+	fpr := strings.Fields(console("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"))[1]
+	cfg := filepath.Join(workDir, "configured-login.yaml")
+	body := fmt.Sprintf(`version: 1
+box: configured-login
+target:
+  provider: ssh
+  ssh: {host: %s, user: ubuntu, host_key: %s, identity_file: %s}
+users:
+  admin: {ssh_authorized_key_files: [%s.pub]}
+runtime: {docker: false, node: false, gh: false}
+access: {tailscale: {enabled: false}}
+agents: []
+`, ip, fpr, keyPath, keyPath)
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"apply", "status"} {
+		if out, code := h.kb(t, cmd, cfg); code != 0 {
+			t.Fatalf("%s: %d\n%s", cmd, code, out)
+		}
+	}
+	for _, user := range []string{"ubuntu", "admin"} {
+		must(t, ip, user, "sudo -n true")
+	}
+}
+
+func TestExistingSecondFactor(t *testing.T) {
+	ip, console, up := existingServer(t)
+	// Keep the bootstrap login usable while admin requires a PAM challenge.
+	console(`printf 'Match User admin\n  KbdInteractiveAuthentication yes\n  AuthenticationMethods publickey,keyboard-interactive:pam\n' >/etc/ssh/sshd_config.d/00-owner.conf
+sshd -t && systemctl reload ssh`)
+	out, code := up(ip)
+	if code == 0 || !strings.Contains(out, "second factor") || !strings.Contains(out, "keyboard-interactive:pam") {
+		t.Fatalf("review: %d\n%s", code, out)
+	}
+	if out, code := up(ip, "--adopt"); code == 0 {
+		t.Fatalf("overrode required challenge:\n%s", out)
+	}
+	must(t, ip, "ubuntu", "sudo -n test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf && sudo -n sshd -T -C user=admin,addr=192.0.2.1,host=test", "authenticationmethods publickey,keyboard-interactive:pam")
+}
+
+// Run each TestExistingAccount* alone on its own LXD VM (see existingServer).
+func TestExistingAccountReview(t *testing.T) {
+	ip, console, up := existingServer(t)
+	fp := strings.TrimSpace(console(`getent group admin >/dev/null || groupadd admin
+useradd -m -g admin -s /bin/bash admin
+useradd -m -U -s /bin/bash agent
+ssh-keygen -q -t ed25519 -N '' -C previous-owner -f /root/old
+for user in admin agent; do
+  install -d -o "$user" -m 700 /home/"$user"/.ssh
+  { printf 'command="echo private-option" '; cat /root/old.pub; } | install -o "$user" -m 600 /dev/stdin /home/"$user"/.ssh/authorized_keys
+done
+ssh-keygen -lf /root/old.pub | awk '{print $2}'`))
+	out, code := up(ip, "--adopt")
+	if code != 2 || fp == "" || strings.Count(out, fp) < 2 || strings.Contains(out, "private-option") {
+		t.Fatalf("existing login review: %d\n%s", code, out)
+	}
+	for _, want := range []string{"previous-owner", "passwordless sudo", "users.admin.reuse_existing:", "users.agent.reuse_existing:", "users.admin.name:", "users.agent.name:"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in review:\n%s", want, out)
+		}
+	}
+	console(`test ! -e /etc/sudoers.d/90-keelbox-admin
+test ! -e /etc/keelbox/admin.account
+test ! -e /etc/keelbox/agent.account
+test ! -e /var/lib/keelbox/logbook.jsonl
+if id -nG admin | grep -qw sudo; then exit 1; fi
+grep previous-owner /home/admin/.ssh/authorized_keys
+grep previous-owner /home/agent/.ssh/authorized_keys`)
+}
+
+func TestExistingAccountGrants(t *testing.T) {
+	ip, console, _ := existingServer(t)
+	h := newUpHome(t)
+	fpr := strings.Fields(console("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"))[1]
+	cfg := filepath.Join(workDir, "grants.yaml")
+	body := fmt.Sprintf(`version: 1
+box: grants
+target:
+  provider: ssh
+  ssh: {host: %s, host_key: %s, identity_file: %s}
+users:
+  admin: {ssh_authorized_key_files: [%s.pub]}
+  agent: {permissions: manual, ssh_authorized_key_files: [%s.pub]}
+runtime: {docker: false, node: false, gh: false}
+access: {tailscale: {enabled: false}}
+agents: [codex]
+`, ip, fpr, keyPath, keyPath, keyPath)
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(fix string) {
+		t.Helper()
+		for _, cmd := range []string{"apply", "doctor"} {
+			out, code := h.kb(t, cmd, cfg, "--ssh-user", "ubuntu", "--verbose")
+			if code != 1 || !strings.Contains(out, fix) || cmd == "doctor" && !strings.Contains(out, "FAIL") {
+				t.Fatalf("%s missed %s: %d\n%s", cmd, fix, code, out)
+			}
+		}
+		console(`tail -1 /var/lib/keelbox/logbook.jsonl | jq -e '.result=="failed" and (.error | contains("` + fix + `"))'
+test ! -e /home/agent/.local/bin/codex
+test ! -e /home/agent/.ssh/authorized_keys`)
+	}
+	console(`echo 'agent ALL=(root) NOPASSWD: ALL' | install -m 440 /dev/stdin /etc/sudoers.d/80-local`)
+	check("sudo visudo -f /etc/sudoers.d/80-local")
+	console(`grep -q NOPASSWD /etc/sudoers.d/80-local
+rm /etc/sudoers.d/80-local
+getent group lxd >/dev/null || groupadd lxd
+usermod -aG lxd agent`)
+	check("sudo gpasswd -d agent lxd")
+	console(`id -nG agent | grep -qw lxd
+gpasswd -d agent lxd
+test ! -e /var/run/docker.sock
+systemd-run --quiet --unit=kb-test-socket /usr/bin/python3 -c '
+import os, socket, time
+s = socket.socket(socket.AF_UNIX)
+os.umask(0o111)
+s.bind("/var/run/docker.sock")
+s.listen()
+time.sleep(1800)'
+for i in $(seq 1 50); do test ! -S /var/run/docker.sock || break; sleep 0.1; done
+test -S /var/run/docker.sock`)
+	check("sudo setfacl -m u:agent:--- /var/run/docker.sock")
+}
+
+// Check the configuration before dpkg can start SSH and at every
+// ssh.service start, including socket activation after the retry.
+func TestLocalInterruptedOpenSSH(t *testing.T) {
+	if os.Getenv("KEELBOX_E2E_TARGET") != "lxd" {
+		t.Skip("This test needs an LXD VM.")
+	}
+	build(t)
+	box := fmt.Sprintf("kb-existing-%d", time.Now().UnixNano())
+	ip, _ := detachVM(t, box)
+	defer deleteVM(t, box)
+	lxc(t, "file", "push", keelbox, box+"/usr/local/bin/keelbox", "--mode", "0755")
+	lxc(t, "exec", box, "--", "sh", "-eu", "-c", `
+export DEBIAN_FRONTEND=noninteractive
+cd /root
+apt-get update -qq
+apt-get install -y openssh-server
+apt-get download openssh-server
+apt-get purge -y openssh-server
+dpkg --unpack ./openssh-server_*.deb
+test ! -e /etc/ssh/sshd_config
+dpkg-query -W -f='${db:Status-Abbrev}' openssh-server | grep '^iU'
+mkdir -p /etc/systemd/system/ssh.service.d
+cat >/etc/systemd/system/ssh.service.d/test.conf <<'UNIT'
+[Service]
+ExecStartPre=/bin/sh -ec '/usr/sbin/sshd -T | grep -qx "passwordauthentication no" || touch /root/passwords-on'
+UNIT
+systemctl daemon-reload
+cat >/etc/apt/apt.conf.d/99check-ssh <<'APT'
+DPkg::Pre-Invoke { "grep -qx 'PasswordAuthentication no' /etc/ssh/sshd_config.d/01-keelbox.conf"; };
+APT
+cat >/root/test.yaml <<'CONFIG'
+version: 1
+box: test
+target: {provider: local}
+users:
+  admin: {ssh_authorized_keys: ["`+ensureKey(t)+`"]}
+runtime: {docker: false, node: false, gh: false}
+access: {tailscale: {enabled: false}}
+agents: []
+CONFIG
+keelbox plan --local /root/test.yaml --impact >/root/review
+test ! -e /etc/ssh/sshd_config.d/01-keelbox.conf
+keelbox apply --local /root/test.yaml --adopt
+keelbox apply --local /root/test.yaml >/root/retry
+if grep 'Deferred host/sshd-hardening' /root/retry; then exit 1; fi`)
+	must(t, ip, "admin", "sudo test ! -e /root/passwords-on && sudo sshd -T", "passwordauthentication no", "authenticationmethods publickey")
+}
+
+func TestSecondComputerAllow(t *testing.T) {
+	ensureKey(t)
+	build(t)
+	cfg, host := minimalBox(t, "agents: []\nruntime: {docker: false, node: false, gh: false}\naccess: {tailscale: {enabled: false}}\nhost: {firewall: {allow: [{name: media, port: 8096}]}}\n", "")
+	box := strings.TrimSuffix(filepath.Base(cfg), ".yaml")
+	fpr := strings.Fields(must(t, host, "admin", "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"))[1]
+	up := func() (string, int) {
+		return newUpHome(t).kb(t, "up", box, "--provider", "ssh", "--host", host, "--ssh-user", "admin", "--host-key", fpr, "--ssh-key", keyPath, "--tailscale=false", "--agents", "none", "--gh=false", "--skip-sign-in", "--yes")
+	}
+	// A live rule missing from the copy must still stop unattended up.
+	const rule = "allow from 192.168.1.0/24 to any port 8097 proto tcp"
+	must(t, host, "admin", "sudo ufw "+rule+" comment 'keelbox allow extra'")
+	out, code := up()
+	if code != 2 || !strings.Contains(out, "Cuts off") || !strings.Contains(out, "8097/tcp") || !strings.Contains(out, "192.168.1.0/24") || !strings.Contains(out, "port: 8097") {
+		t.Fatalf("The second computer missed a cut. Got exit %d and %s.", code, out)
+	}
+	must(t, host, "admin", "sudo ufw show added", "keelbox allow extra", "keelbox allow media")
+	must(t, host, "admin", "sudo ufw delete "+rule)
+	if out, code := up(); code != 0 {
+		t.Fatalf("The new config should keep the media port. Got exit %d and %s.", code, out)
+	}
+	must(t, host, "admin", "sudo ufw show added", "port 8096 proto tcp comment 'keelbox allow media'")
+}
+
+// The owner runs the local commands inside an existing SSH session.
+// Keep the VM console available independently of the rule under test.
+func TestLocalSSHFirewall(t *testing.T) {
+	if os.Getenv("KEELBOX_E2E_TARGET") != "lxd" {
+		t.Skip("This test needs an LXD VM.")
+	}
+	build(t)
+	box := fmt.Sprintf("kb-existing-%d", time.Now().UnixNano())
+	ip, _ := detachVM(t, box)
+	defer deleteVM(t, box)
+	lxc(t, "file", "push", keelbox, box+"/usr/local/bin/keelbox", "--mode", "0755")
+	console := func(script string) string {
+		t.Helper()
+		return lxc(t, "exec", box, "--", "sh", "-eu", "-c", script)
+	}
+	console(`cat >/etc/test.yaml <<'CONFIG'
+version: 1
+box: test
+target: {provider: local}
+users:
+  admin: {ssh_authorized_keys: ["` + ensureKey(t) + `"]}
+runtime: {docker: false, node: false, gh: false}
+access: {tailscale: {enabled: false}}
+agents: []
+CONFIG
+if ! command -v tmux >/dev/null; then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y tmux
+fi
+ufw status | grep 'Status: inactive'`)
+	const plan = "keelbox plan --local /etc/test.yaml --impact"
+	const withoutClient = "sudo -n env -u SSH_CONNECTION " + plan
+	// The detached server has no sshd ancestor. Start keelbox as the
+	// login without SSH_CONNECTION, so calling sudo itself cannot help.
+	tmuxPlan := func() string {
+		t.Helper()
+		return must(t, ip, "ubuntu", `set -eu
+rm -f ~/review.done
+tmux -L "review-$$" -f /dev/null new-session -d 'env -u SSH_CONNECTION `+plan+` >~/review.tmp 2>&1; mv ~/review.tmp ~/review.done'
+timeout 60 sh -c 'until test -f ~/review.done; do sleep 0.2; done'
+cat ~/review.done`, "keelbox plan --impact")
+	}
+	if out := must(t, ip, "ubuntu", withoutClient, "allow 22/tcp comment keelbox ssh"); strings.Contains(out, "* SSH access") {
+		t.Fatalf("An open SSH rule should need no client address. Got %s.", out)
+	}
+	if out := tmuxPlan(); !strings.Contains(out, "allow 22/tcp comment keelbox ssh") || strings.Contains(out, "yours is unknown") {
+		t.Fatalf("A fresh box should need no client address inside tmux. Got %s.", out)
+	}
+	const rule = "allow from 192.0.2.5 to any port 22 proto tcp"
+	console("ufw " + rule)
+	peer := strings.TrimSpace(must(t, ip, "ubuntu", `echo "${SSH_CONNECTION%% *}"`))
+	fix := "sudo ufw prepend allow from " + peer + " to any port 22 proto tcp"
+	for _, cmd := range []string{
+		"keelbox apply --local /etc/test.yaml --adopt",
+		"keelbox up test --provider local --tailscale=false --agents none --gh=false --lan-ports none --yes --adopt",
+	} {
+		if out, err := sshRun(t, ip, "ubuntu", nil, cmd); err == nil || !strings.Contains(out, fix) {
+			t.Fatalf("Expected refusal with %q. Got %v and %s.", fix, err, out)
+		}
+	}
+	const retry = "Open a new SSH shell, outside tmux, screen and your editor, and run keelbox there without sudo."
+	if out, err := sshRun(t, ip, "ubuntu", nil, withoutClient); err == nil || !strings.Contains(out, "apply stops before changes") || !strings.Contains(out, retry) {
+		t.Fatalf("A missing SSH client should stop the plan and explain how to retry. Got %v and %s.", err, out)
+	}
+	if out := tmuxPlan(); !strings.Contains(out, "yours is unknown") || !strings.Contains(out, retry) {
+		t.Fatalf("The tmux server must not count as a console. Got %s.", out)
+	}
+	if out, err := sshRun(t, ip, "ubuntu", nil, "sudo -n env -u SSH_CONNECTION keelbox apply --local /etc/test.yaml --adopt"); err == nil || !strings.Contains(out, "yours is unknown") {
+		t.Fatalf("--adopt must not accept a lockout for an unknown client. Got %v and %s.", err, out)
+	}
+	must(t, ip, "ubuntu", fix)
+	must(t, ip, "ubuntu", plan, "Cuts off", "* SSH access", "192.0.2.5", "sudo ufw prepend allow from ADDRESS")
+	if out := console(plan); !strings.Contains(out, "* SSH access") || strings.Contains(out, "yours is unknown") {
+		t.Fatalf("The console should report the network restriction alone. Got %s.", out)
+	}
+	console(`ufw status | grep 'Status: inactive'
+test ! -e /etc/keelbox/admin.account
+ufw default allow incoming
+ufw --force enable`)
+	if out, err := sshRun(t, ip, "ubuntu", nil, "keelbox apply --local /etc/test.yaml"); err == nil || !strings.Contains(out, "--adopt") {
+		t.Fatalf("Tightening incoming access needs review even for an admitted peer. Got %v and %s.", err, out)
+	}
+	console(`ufw status verbose | grep -F 'allow (incoming)'
+test ! -e /etc/keelbox/admin.account
+ufw disable`)
+
+	// With no source restrictions, only IPv6 clients lose access.
+	console("ufw delete " + rule)
+	console("ufw delete allow from " + peer + " to any port 22 proto tcp")
+	console(`sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw
+grep -qx IPV6=no /etc/default/ufw
+dev=$(ip -4 route show default | awk 'NR == 1 {print $5}')
+ip -6 addr add 2001:db8::5/128 dev "$dev" nodad`)
+	if out := console(plan); !strings.Contains(out, "* SSH access") || !strings.Contains(out, "IPv6 SSH clients lose access") || !strings.Contains(out, "IPV6=yes in /etc/default/ufw") {
+		t.Fatalf("The console review should explain how to keep IPv6 SSH. Got %s.", out)
+	}
+	if out, err := sshRun(t, ip, "ubuntu", nil, "keelbox apply --local /etc/test.yaml"); err == nil || !strings.Contains(out, "IPv6 SSH clients lose access") || !strings.Contains(out, "--adopt") {
+		t.Fatalf("Applying over IPv4 should still require review. Got %v and %s.", err, out)
+	}
+	// Start an IPv6 SSH session inside the guest, even on an IPv4-only host.
+	console(`ssh-keygen -q -t ed25519 -N '' -f /root/client
+cat /root/client.pub >>/home/ubuntu/.ssh/authorized_keys
+if ssh -6 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/client ubuntu@2001:db8::5 \
+    'keelbox apply --local /etc/test.yaml --adopt' >/root/result 2>&1; then exit 1; fi
+grep -F IPV6=yes /root/result
+grep -F IPv4 /root/result
+ufw status | grep 'Status: inactive'
+test ! -e /etc/keelbox/admin.account`)
+
+	// Re-enabling IPv6 does not copy existing IPv4 rules into user6.rules.
+	console(`ufw allow 22/tcp
+sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+grep -F '### tuple ### allow tcp 22 ' /etc/ufw/user.rules
+if grep -F '### tuple ### allow tcp 22 ' /etc/ufw/user6.rules; then exit 1; fi`)
+	const restore = "sudo ufw allow 22/tcp"
+	for _, out := range []string{console(plan), must(t, ip, "ubuntu", plan)} {
+		if !strings.Contains(out, "* SSH access") || !strings.Contains(out, restore) || strings.Contains(out, "allow 22/tcp comment keelbox ssh") {
+			t.Fatalf("The owner must decide whether to extend the rule to IPv6. Got %s.", out)
+		}
+	}
+	console(`if ssh -6 -o BatchMode=yes -i /root/client ubuntu@2001:db8::5 \
+    'sudo -n env -u SSH_CONNECTION keelbox apply --local /etc/test.yaml --adopt' >/root/result 2>&1; then exit 1; fi
+grep -F 'yours is unknown' /root/result
+grep -F 'sudo ufw allow 22/tcp' /root/result
+ufw status | grep 'Status: inactive'
+test ! -e /etc/keelbox/admin.account
+ufw allow 22/tcp
+grep -F '### tuple ### allow tcp 22 ' /etc/ufw/user6.rules`)
+	if out := tmuxPlan(); strings.Contains(out, "* SSH access") || strings.Contains(out, "yours is unknown") {
+		t.Fatalf("An open rule for both families should allow setup inside tmux. Got %s.", out)
+	}
+	console(`ufw delete allow 22/tcp
+sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw
+ufw allow 22/tcp comment 'keelbox ssh'
+sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw`)
+	if out := must(t, ip, "ubuntu", withoutClient, "allow 22/tcp comment keelbox ssh"); strings.Contains(out, "* SSH access") {
+		t.Fatalf("Restoring keelbox's IPv6 rule should need no consent. Got %s.", out)
 	}
 }

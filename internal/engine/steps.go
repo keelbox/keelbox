@@ -151,20 +151,9 @@ func DirStep(name, path string, mode fs.FileMode, owner, group string) Step {
 	}, owner)
 }
 
-// InstalledPackages returns which of pkgs dpkg reports as installed.
+// InstalledPackages reports which of the named packages are installed.
 func InstalledPackages(ctx context.Context, e *Env, pkgs []string) (map[string]bool, error) {
-	args := append([]string{"-W", "-f=${Package} ${db:Status-Abbrev}\n"}, pkgs...)
-	// dpkg-query exits 1 when any package is unknown; stdout still lists the
-	// known ones, so the exit code is ignored.
-	r, _ := e.X.Run(ctx, system.C("dpkg-query", args...))
-	out := map[string]bool{}
-	for _, line := range strings.Split(r.Stdout, "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 2 && strings.HasPrefix(f[1], "ii") {
-			out[strings.Split(f[0], ":")[0]] = true
-		}
-	}
-	return out, nil
+	return system.InstalledPackages(ctx, e.X, pkgs)
 }
 
 // Apt runs apt-get with keelbox's non-interactive options. The lock timeout

@@ -6,7 +6,7 @@
 
 keelbox is a command-line tool that turns an Ubuntu machine into a workstation for AI coding agents such as Claude Code and Codex. It can be a new cloud server, a VPS or a machine at home. One command asks a few questions, sets the machine up from your laptop over SSH, and leaves you with an agent you can attach to from your laptop, your phone or the Claude app.
 
-The agents run as their own account, without sudo by default, in tmux sessions that keep running when you disconnect. You sign in to each agent yourself: keelbox never sees, stores or relays those sign-ins. It holds only what you give it: a Hetzner token in your OS credential store, and root-only copies on the box of the backup and notification secrets you configure ([credentials](docs/guides/credentials.md)).
+The agents run as their own account, with checks for sudo grants by default, in tmux sessions that keep running when you disconnect. You sign in to each agent yourself: keelbox never sees, stores or relays those sign-ins. It holds only what you give it: a Hetzner token in your OS credential store, and root-only copies on the box of the backup and notification secrets you configure ([credentials](docs/guides/credentials.md)).
 
 keelbox is pre-1.0. It runs on macOS and Linux, and sets up Ubuntu 24.04 and 26.04 on amd64 or arm64. It creates servers on Hetzner, AWS (Lightsail), DigitalOcean and Google Cloud, makes an Ubuntu VM on Linux with KVM or an Apple silicon Mac, or sets up a machine you already have.
 
@@ -34,7 +34,7 @@ To set up the Ubuntu machine you are on, install and start in one line: `curl -f
 
 ## What a box gets
 
-- An `admin` account for you, with key-only SSH and sudo, and an `agent` account without sudo (unless you choose to give it sudo) or access to the system Docker socket.
+- An `admin` account for you, with key-only SSH and sudo, and a separate `agent` account. Unless you choose `full`, apply stops if it finds agent sudo grants, privileged groups or access to the system Docker socket.
 - A UFW firewall and Tailscale. SSH from the internet closes once keelbox reaches the box over your tailnet.
 - Docker, with a rootless daemon of the agent's own, plus the GitHub CLI, Node and pnpm.
 - Claude Code and Codex from their vendors' installers, in tmux sessions restored after a reboot.

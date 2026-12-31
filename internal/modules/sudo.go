@@ -267,19 +267,24 @@ func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 	}
 	primary, err := system.Output(ctx, e.X, system.C("id", "-gn", user))
 	var edits, managed, memberships []string
-	var removeSudo bool
+	var sudoGroup string
 	for _, subject := range policy {
 		name, p := subject.name, subject.path
 		if !subjects[name] {
 			continue
 		}
 		// Never suggest deleting the system's %sudo rule.
-		if name == "%sudo" || p == agentSudoers {
-			removeSudo = removeSudo || name == "%sudo"
-			if !contains(managed, p) {
-				managed = append(managed, p)
-			}
+		if name == "%sudo" {
+			sudoGroup = p
 			continue
+		}
+		if p == agentSudoers {
+			if data, err := e.X.ReadFile(p); err == nil && managedRule(string(data), agentRuleHeader) {
+				if !contains(managed, p) {
+					managed = append(managed, p)
+				}
+				continue
+			}
 		}
 		group, ok := strings.CutPrefix(name, "%")
 		if ok && err == nil && primary != "" && group != primary && simpleGroup.MatchString(group) && !contains(memberships, group) {
@@ -290,10 +295,17 @@ func sudoFix(ctx context.Context, e *engine.Env, policy []sudoSubject) string {
 		}
 	}
 	reboot := ""
-	if removeSudo || len(memberships) > 0 {
+	if sudoGroup != "" || len(memberships) > 0 {
 		reboot = ". After removing the group membership, run keelbox reboot " + box
 	}
 	fix := "If you intend to grant unrestricted sudo, set users.agent.permissions: full and run keelbox apply " + box + ". "
+	if sudoGroup != "" {
+		fix += "For %sudo in " + sudoGroup + ", remove the membership with " + adminCommand(e, groupRemoval(ctx, e, "sudo"))
+		if len(edits) == 0 && len(managed) == 0 {
+			return fix + reboot
+		}
+		fix += ". "
+	}
 	if len(managed) != 0 {
 		fix += "For " + strings.Join(managed, ", ") + ", remove the agent's access with keelbox apply " + box
 		if len(edits) == 0 {

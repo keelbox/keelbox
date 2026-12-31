@@ -1,6 +1,6 @@
 # Work on the box: git, packages, root
 
-Agents write code in `~/projects`, as the agent: the account without sudo that the agent CLIs run as. Until that code is pushed or copied off, the box holds the only copy.
+Agents write code in `~/projects`, as the agent. Only `full` gives that account sudo through keelbox. Until that code is pushed or copied off, the box holds the only copy.
 
 ## Add an agent or a tool
 
@@ -22,7 +22,7 @@ To push, the agent also needs a GitHub sign-in: [`keelbox login acme gh`](signin
 
 ## What is not committed or pushed
 
-`keelbox status acme` lists each project in `~/projects` and whether it has uncommitted changes, unpushed commits or no remote. keelbox never fetches, so "not pushed" means since the box's last fetch or push. `keelbox destroy` shows the same list and asks before deleting.
+`keelbox status acme` lists each project in `~/projects` and whether it has uncommitted changes, unpushed commits or no remote. keelbox never fetches, so "not pushed" means since the box's last fetch or push. The check also counts loose files, hidden entries, stashes and ignored paths such as `.env`, but not `node_modules` or build output. Copy any secrets you need separately. Keep them out of Git. [Removing a box](removing-a-box.md) explains what the check misses and when `keelbox destroy` asks.
 
 To get work off the box, push it, or copy it with `scp -r agent@acme:projects/shop .`. [Backups](backups.md) copy the agent's home on a schedule.
 

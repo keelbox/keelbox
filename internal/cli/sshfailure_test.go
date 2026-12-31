@@ -574,3 +574,42 @@ func TestSignInStatesRefusedHostKey(t *testing.T) {
 		t.Errorf("the host key was fetched once per sign-in:\n%s", b)
 	}
 }
+
+func TestConfiguredLoginAdminRefused(t *testing.T) {
+	cfg := setUpBox(t)
+	cfg.Target.SSH.User = "ubuntu"
+	stub := stubSSH(t)
+	// The configured login rejoins an apply which finishes successfully.
+	stub.write("session", `#!/bin/sh
+case "$1" in
+ *"is-active"*) echo '1762696862 20261230-010101-abcd active' ;;
+ *"MainPID"*) printf '{"kind":"step","module":"host","step":"sshd-hardening","word":"%s"}\n' "$KB_HARDENING"
+              echo '{"kind":"end","result":"ok","code":0}' ;;
+ *"public-ssh.json"*) echo '{"state":"open","ports":[22]}' ;;
+ *"tailscale status"*) echo '{"BackendState":"Stopped"}' ;;
+ *) exit 97 ;;
+esac
+`, 0700)
+	stub.fails("admin", 255, "Permission denied (publickey).")
+	for _, word := range []string{"ok", "defer"} {
+		t.Setenv("KB_HARDENING", word)
+		var out bytes.Buffer
+		code, _ := applyBox(t.Context(), cfg, publicAddr(cfg, ""), options{}, &out, &out)
+		const warning = "The admin login is not confirmed. Any SSH hardening still pending waits for it."
+		if code != 0 || !strings.Contains(out.String(), warning) || !strings.Contains(out.String(), "target.ssh.user: admin") || !strings.Contains(out.String(), "keelbox apply lab") {
+			t.Errorf("With sshd-hardening %q, got %d and %s.", word, code, out.String())
+		}
+		if strings.Contains(out.String(), "not on the tailnet yet") != (word == "ok") {
+			t.Errorf("The tailnet check should run after hardening. Got %s.", out.String())
+		}
+	}
+	var explicit bytes.Buffer
+	if code, _ := applyBox(t.Context(), cfg, publicAddr(cfg, ""), options{sshUser: "ubuntu"}, &explicit, &explicit); code == 0 {
+		t.Errorf("An explicit bootstrap login requires handover. Got %s.", explicit.String())
+	}
+	stub.fails("admin", 1, "Permission denied while writing the config.")
+	var out bytes.Buffer
+	if code, _ := applyBox(t.Context(), cfg, publicAddr(cfg, ""), options{}, &out, &out); code == 0 {
+		t.Errorf("An error after login must fail apply. Got %s", out.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,6 +38,10 @@ var lostFor = 3 * time.Minute
 
 // retryEvery is the wait between those tries.
 var retryEvery = 5 * time.Second
+
+// ufw limit counts refused attempts too. The follower goes quiet after
+// two refusals. Up waits after one when this port has already answered.
+var quietFor = 35 * time.Second
 
 // runBox is what the follower does on the box; provider.SSH in use, a fake
 // in tests.
@@ -92,6 +97,8 @@ type follower struct {
 	// keep is what the last run followed to its end named in a keep
 	// record: packages for host.packages (keepPackages).
 	keep []string
+	// release closes the connection used to read the state and launch.
+	release func()
 }
 
 func newFollower(s *provider.SSH, cfg *config.Config, o options, stdout, stderr io.Writer) *follower {
@@ -137,9 +144,9 @@ func (f *follower) state(ctx context.Context) (boxRun, error) {
 
 // applyDetached is runSSH's apply: pick up a run on the box, or start one,
 // and follow it.
-func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o options, stdout, stderr io.Writer) int {
+func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o options, stdout, stderr io.Writer) (int, error) {
 	if err := s.TrustHost(ctx); err != nil {
-		return exitCode(sshFailure(ctx, err, cfg, s, o, "apply"), stderr)
+		return 1, err
 	}
 	f := newFollower(s, cfg, o, stdout, stderr)
 	defer func() {
@@ -157,8 +164,18 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 		}
 		keepPackages(cfg, o.configFile, f.keep, o.style, p, out)
 	}()
+	if o.inUp {
+		// Each apply starts with a fresh login, including the handover to
+		// the admin. Both state reads can use the launch connection.
+		done, err := s.Share()
+		if err != nil {
+			return 1, err
+		}
+		f.release = sync.OnceFunc(done)
+		defer f.release()
+	}
 	if code, done := f.rejoin(ctx, true); done {
-		return code
+		return code, nil
 	}
 	if o.askSudo {
 		// Said on the terminal itself: stdout may be a buffer.
@@ -180,11 +197,11 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 		}
 	}
 	if err != nil {
-		return exitCode(sshFailure(ctx, err, cfg, s, o, "apply"), stderr)
+		return 1, err
 	}
 	if id == "" {
 		failf(stderr, "the box did not say which apply it started; see the box's journal: keelbox ssh %s, then journalctl -u '%s*'", cfg.Box, runs.UnitPrefix)
-		return 1
+		return 1, nil
 	}
 	if already {
 		fmt.Fprintf(stdout, "keelbox: an apply is already running on %s; following it instead of starting another\n", cfg.Box)
@@ -192,7 +209,7 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 	if _, err := f.state(ctx); err != nil {
 		f.skew = 0
 	}
-	return f.follow(ctx, id)
+	return f.follow(ctx, id), nil
 }
 
 // rejoin picks up a run on the box before a command goes on: a running one
@@ -202,6 +219,10 @@ func applyDetached(ctx context.Context, cfg *config.Config, s *provider.SSH, o o
 // false: a new run carries on from where it stopped.
 func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bool) {
 	st, err := f.state(ctx)
+	if b, ok := f.box.(sshRunBox); ok && errors.Is(err, provider.ErrSSHRefused) {
+		// Starting a run would just try the same refused login again.
+		return exitCode(sshFailure(ctx, err, f.cfg, b.s, f.o, "apply"), f.stderr), true
+	}
 	if err != nil || st.id == "-" {
 		// Not known here: the start itself finds a running apply.
 		return 0, false
@@ -255,8 +276,17 @@ func (f *follower) rejoin(ctx context.Context, applying bool) (code int, done bo
 // follow shows a run's log from its start and follows it to its end. The
 // result is the run's exit code, exitDetached when it is left running.
 func (f *follower) follow(ctx context.Context, id string) int {
+	if f.release != nil {
+		f.release()
+	}
 	saveRunNote(f.cfg.Box, id)
-	bg := context.WithoutCancel(ctx)
+	if f.o.inUp && ctx.Err() != nil {
+		// Ctrl-C during the clock check already reached up. Keep the run
+		// id for next time and leave without waiting for a second Ctrl-C.
+		return exitInterrupted
+	}
+	// The follower handles its own interrupts and connection retries.
+	bg := provider.WithoutSSHRetry(context.WithoutCancel(ctx))
 	if f.sig == nil {
 		f.sig = make(chan os.Signal, 2)
 	}
@@ -311,7 +341,7 @@ func (f *follower) follow(ctx context.Context, id string) int {
 		// The stream ended before the run's end record: ask the box how
 		// the run is, until it answers again.
 		st, qerr := f.state(bg)
-		for ; qerr != nil; st, qerr = f.state(bg) {
+		for refused := 0; qerr != nil; st, qerr = f.state(bg) {
 			if lost.IsZero() {
 				lost = time.Now()
 				v.note(fmt.Sprintf("keelbox: lost the connection to %s; setup carries on there. Trying again for %s (Ctrl-C to stop trying)", f.cfg.Box, ui.Duration(lostFor)))
@@ -319,8 +349,14 @@ func (f *follower) follow(ctx context.Context, id string) int {
 			if time.Since(lost) > lostFor {
 				return f.left(v, id, true)
 			}
+			wait := retryEvery
+			if strings.Contains(strings.ToLower(qerr.Error()), "connection refused") {
+				if refused++; refused > 1 {
+					wait = quietFor
+				}
+			}
 			select {
-			case <-time.After(retryEvery):
+			case <-time.After(wait):
 			case <-f.sig:
 				return f.left(v, id, false)
 			}
@@ -466,6 +502,9 @@ func (v *runView) take(r runs.Record) {
 		v.open(r.Modules)
 	}
 	v.recs = append(v.recs, r)
+	if done := v.f.o.sshHardened; done != nil && r.Kind == runs.KindStep && r.Module == "host" && r.Step == "sshd-hardening" {
+		*done = r.Word == "ok" || r.Word == "change"
+	}
 	if r.Kind == runs.KindEnd {
 		rc := r
 		v.end = &rc

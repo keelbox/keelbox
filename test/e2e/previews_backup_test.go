@@ -52,6 +52,15 @@ func haveTailnetKey() bool {
 // MinIO the backup checks start on the box itself, on loopback.
 func featureConfig(t *testing.T, box string) string {
 	t.Helper()
+	cfg := newKeysMarker + "previews:\n  ports: 8401-8410\n" + backupConfig(t, box) + "sessions:\n  remote_control:\n    enabled: true\n"
+	if haveTailnetKey() {
+		cfg += fmt.Sprintf("access:\n  tailscale:\n    auth_key_file: %s\n", tailnetKeyFile)
+	}
+	return cfg
+}
+
+func backupConfig(t *testing.T, box string) string {
+	t.Helper()
 	backupKeyID, backupSecret, backupPassword = "kbe2e"+randomHex(t, 6), randomHex(t, 20), randomHex(t, 16)
 	creds := filepath.Join(workDir, "backup-s3.credentials")
 	pass := filepath.Join(workDir, "backup.password")
@@ -61,21 +70,12 @@ func featureConfig(t *testing.T, box string) string {
 	if err := os.WriteFile(pass, []byte(backupPassword+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := newKeysMarker + fmt.Sprintf(`previews:
-  ports: 8401-8410
-backup:
+	return fmt.Sprintf(`backup:
   repository: s3:http://127.0.0.1:9000/keelbox-e2e/%s
   credentials_file: %s
   password_file: %s
   keep: {daily: 3}
-sessions:
-  remote_control:
-    enabled: true
 `, box, creds, pass)
-	if haveTailnetKey() {
-		cfg += fmt.Sprintf("access:\n  tailscale:\n    auth_key_file: %s\n", tailnetKeyFile)
-	}
-	return cfg
 }
 
 func must(t *testing.T, host, user, remote string, want ...string) string {
@@ -241,6 +241,20 @@ func previewChecks(t *testing.T, host, box, cfg string) {
 	}
 }
 
+func startMinIO(t *testing.T, host string) func() {
+	t.Helper()
+	// Secrets go over stdin into root-only files: sudo logs command lines.
+	sshInput(t, host, "admin", fmt.Sprintf("MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-minio.env")
+	sshInput(t, host, "admin", backupSecret+"\n"+backupPassword+"\n", "sudo install -m 600 /dev/stdin /root/kb-e2e-patterns")
+	// curl signs requests to MinIO with this, to damage a snapshot file.
+	sshInput(t, host, "admin", fmt.Sprintf("user = \"%s:%s\"\naws-sigv4 = \"aws:amz:us-east-1:s3\"\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-curl.cfg")
+	must(t, host, "admin", "sudo docker run -d --name e2e-minio -p 127.0.0.1:9000:9000 --env-file /root/kb-e2e-minio.env "+minioImage+" server /data >/dev/null && "+
+		"for i in $(seq 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && break; sleep 2; done")
+	return func() {
+		_, _ = sshRun(t, host, "admin", nil, "sudo docker rm -f e2e-minio; sudo rm -f /root/kb-e2e-minio.env /root/kb-e2e-patterns /root/kb-e2e-curl.cfg")
+	}
+}
+
 // backupChecks: back up the agent's home to a MinIO bucket on the box,
 // list, restore into a new directory and compare, then delete a file and
 // restore over the original. Then back up with no status file, and with
@@ -249,16 +263,7 @@ func previewChecks(t *testing.T, host, box, cfg string) {
 func backupChecks(t *testing.T, host, box, cfg string) {
 	t.Helper()
 	ok := func(format string, args ...any) { logf(t, "PASS "+format, args...) }
-	// Secrets go over stdin into root-only files: sudo logs command lines.
-	sshInput(t, host, "admin", fmt.Sprintf("MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-minio.env")
-	sshInput(t, host, "admin", backupSecret+"\n"+backupPassword+"\n", "sudo install -m 600 /dev/stdin /root/kb-e2e-patterns")
-	// curl signs requests to MinIO with this, to damage a snapshot file.
-	sshInput(t, host, "admin", fmt.Sprintf("user = \"%s:%s\"\naws-sigv4 = \"aws:amz:us-east-1:s3\"\n", backupKeyID, backupSecret), "sudo install -m 600 /dev/stdin /root/kb-e2e-curl.cfg")
-	must(t, host, "admin", "sudo docker run -d --name e2e-minio -p 127.0.0.1:9000:9000 --env-file /root/kb-e2e-minio.env "+minioImage+" server /data >/dev/null && "+
-		"for i in $(seq 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && break; sleep 2; done")
-	defer func() {
-		_, _ = sshRun(t, host, "admin", nil, "sudo docker rm -f e2e-minio; sudo rm -f /root/kb-e2e-minio.env /root/kb-e2e-patterns /root/kb-e2e-curl.cfg")
-	}()
+	defer startMinIO(t, host)()
 
 	must(t, host, "agent", "mkdir -p ~/projects/e2e-backup/node_modules/x ~/projects/e2e-backup/src && echo keep-me > ~/projects/e2e-backup/a.txt && "+
 		"head -c 1048576 /dev/urandom > ~/projects/e2e-backup/src/blob && echo skip > ~/projects/e2e-backup/node_modules/x/big.js")
@@ -443,5 +448,41 @@ func sshInput(t *testing.T, host, user, input, remote string) {
 	cmd.Stdin = strings.NewReader(input)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", remote, err, out)
+	}
+}
+
+// TestPartialBackup checks the pinned tar/restic pipeline against a real
+// permission error and a mount in the agent's tree on its own LXD VM.
+func TestPartialBackup(t *testing.T) {
+	ensureKey(t)
+	build(t)
+	cfg, host := minimalBox(t, "agents: []\nruntime: {node: false, gh: false}\naccess: {tailscale: {enabled: false}}\n"+
+		backupConfig(t, "partial")+"  paths: [/home/agent/data]\n", "")
+	defer startMinIO(t, host)()
+	box := strings.TrimSuffix(filepath.Base(cfg), ".yaml")
+	must(t, host, "agent", "mkdir -p data/mount && echo keep > data/private")
+	out, err := kb(t, "backup", cfg)
+	match := regexp.MustCompile(`snapshot ([a-f0-9]{8}),`).FindStringSubmatch(out)
+	if err != nil || match == nil {
+		t.Fatalf("first backup: %v\n%s", err, out)
+	}
+	must(t, host, "agent", `cd data && mv private "$(printf 'private\033[2J\nname')" && chmod 000 private*`)
+	must(t, host, "admin", "sudo mount -t tmpfs -o size=1m tmpfs /home/agent/data/mount")
+	defer func() { _, _ = sshRun(t, host, "admin", nil, "sudo umount /home/agent/data/mount") }()
+	for range 2 {
+		out, err = kb(t, "backup", cfg)
+		if err == nil || !strings.Contains(out, "2 skipped") || !strings.Contains(out, "private") || !strings.Contains(out, "mount") || strings.ContainsRune(out, '\x1b') {
+			t.Fatalf("partial backup: %v\n%q", err, out)
+		}
+	}
+	for _, cmd := range []string{"doctor", "status"} {
+		out, err = kb(t, cmd, cfg)
+		if err != nil || !strings.Contains(out, "partial backup, 2 skipped") || !strings.Contains(out, "keelbox backup "+box+" --list") || strings.Contains(out, "private\\033") {
+			t.Errorf("%s: %v\n%s", cmd, err, out)
+		}
+	}
+	out, err = kb(t, "backup", cfg, "--list")
+	if err != nil || !strings.Contains(out, "mount") || !strings.Contains(out, "private") || !strings.Contains(out, "\n"+match[1]+" ") {
+		t.Errorf("missing warning or last complete snapshot: %v\n%s", err, out)
 	}
 }

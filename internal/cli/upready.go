@@ -32,6 +32,7 @@ func (w *wizard) ready(cfg *config.Config, st upState) {
 	}
 	_, reached := loadRecord(cfg)
 	fmt.Fprint(w.out, readyScreen(w.st, cfg, st, reached, took))
+	fmt.Fprintf(w.out, "See every step again with keelbox plan %s.\n", cfg.Box)
 }
 
 // readyScreen is what ready prints. reached says this computer has applied
@@ -204,14 +205,14 @@ func reachSentence(ss ui.Style, cfg *config.Config, st upState, reached bool) st
 	if local {
 		lead, it, itLower = "The box is this machine. ", "It", "it"
 	}
-	const open = "SSH stays open to the LAN and the internet"
+	const open = "SSH stays open subject to your firewall rules"
 	lan := cfg.PublicSSHMode() == config.PublicSSHLAN
 	joined := !contains(st.Left, "tailscale")
 	switch {
 	case !cfg.Tailscale() && local:
 		return lead + "Without Tailscale its " + open + "."
 	case !cfg.Tailscale():
-		return "Without Tailscale you reach the box over SSH, which stays open to the LAN and the internet."
+		return "Without Tailscale you reach the box over SSH, which stays open subject to your firewall rules."
 	case cfg.PublicSSHMode() == config.PublicSSHOpen && joined:
 		return lead + it + " is on your tailnet; " + open + " (host.firewall.public_ssh: open)."
 	case cfg.PublicSSHMode() == config.PublicSSHOpen:
@@ -222,11 +223,11 @@ func reachSentence(ss ui.Style, cfg *config.Config, st upState, reached bool) st
 			closes = "It closes at the next keelbox apply from another machine on the tailnet, after " + login
 		}
 		if lan {
-			closes += "; your LAN keeps SSH"
+			closes += ". Your LAN keeps SSH where UFW permits it"
 		}
-		return lead + it + " is not on your tailnet yet, so SSH from the internet is still open. " + closes + "."
+		return lead + it + " is not on your tailnet yet, so public SSH still depends on your firewall. " + closes + "."
 	case reached && !local && lan:
-		return "SSH from the internet is closed and your LAN keeps it; the box is on your tailnet."
+		return "The box is on your tailnet. SSH from the internet is closed. LAN access depends on your firewall."
 	case reached && !local:
 		return "SSH from the internet is closed; the box is on your tailnet."
 	}
@@ -237,7 +238,7 @@ func reachSentence(ss ui.Style, cfg *config.Config, st upState, reached bool) st
 	s := lead + it + " is on your tailnet. SSH from the internet closes once " + apply + " reaches " + itLower + " over the tailnet" + from +
 		"; " + ss.Cmd("keelbox doctor "+box) + " says whether it has."
 	if lan {
-		s += " Your LAN keeps SSH."
+		s += " Your LAN keeps SSH where UFW permits it."
 	}
 	return s
 }

@@ -83,9 +83,13 @@ func ubuntuBwrapProfile(ctx context.Context, e *engine.Env) (profile []byte, ver
 	missing := func(version string) error {
 		return fmt.Errorf("the %s package (%s) from Ubuntu has no bwrap-userns-restrict profile, so Codex and Claude Code cannot run sandboxed commands on %s. Ubuntu added it in an update to 24.04: turn on the box's updates source (noble-updates) and run: keelbox apply %s", bwrapProfilePkg, version, e.Cfg.Box, e.Cfg.Box)
 	}
+	have, err := engine.InstalledPackages(ctx, e, []string{bwrapProfilePkg})
+	if err != nil {
+		return nil, "", err
+	}
 	if st, err := e.X.Stat(ubuntuBwrapExtra); err != nil {
 		return nil, "", err
-	} else if st.Exists {
+	} else if st.Exists && have[bwrapProfilePkg] {
 		version, err = system.Output(ctx, e.X, system.C("dpkg-query", "-W", "-f=${Version}", bwrapProfilePkg))
 		if err != nil {
 			return nil, "", err

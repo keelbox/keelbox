@@ -31,12 +31,20 @@ type Env struct {
 	// Adopt is set by --adopt: the user accepts that keelbox replaces
 	// conflicting software it found on the box (Ubuntu's docker.io).
 	Adopt bool
+	// AcceptImpact covers the wizard review, excluding local grants.
+	AcceptImpact bool
 
 	// SSHConnection is $SSH_CONNECTION of the session this run arrived
 	// over ("client port server port"), passed by the remote script. Empty
 	// when keelbox runs on the box directly. The public SSH steps use it as
 	// the proof that the laptop reached sshd over the tailnet.
 	SSHConnection string
+
+	// LocalSSHConnection is the shell's SSH_CONNECTION on the box itself.
+	// Only UFW admission may use it. It proves no admin or tailnet login.
+	// SSHClientUnknown means we could not rule out an SSH session after sudo.
+	LocalSSHConnection string
+	SSHClientUnknown   bool
 
 	// SSHAddrs is where the laptop reaches this box's sshd: the address
 	// that session's ssh connected to and the box's address outside the
@@ -86,6 +94,15 @@ type Step struct {
 	// recorded and later steps still apply. Only for steps nothing later
 	// depends on, such as one agent CLI from a vendor's moving installer.
 	Soft bool
+	// VerifiedSeparately skips a duplicate drift report for a guard
+	// whose checks already have individual doctor findings.
+	VerifiedSeparately bool
+	// NeedsAdminSSH marks changes a local apply would defer.
+	NeedsAdminSSH bool
+	// GuardsModule prevents even read-only checks later in this module
+	// (including Verify) until the guard passes. For example a version
+	// probe can start an agent binary. Another module reports the findings.
+	GuardsModule bool
 	// User is the non-root account whose files or session the step
 	// changes. Its failure stops only that account's later steps, which are
 	// recorded as skipped; the box's own steps carry on. An account that
@@ -181,6 +198,9 @@ func Plan(ctx context.Context, e *Env, mods []Module) []PlanItem {
 		for _, s := range m.Steps(e) {
 			st, err := s.Check(ctx, e)
 			out = append(out, PlanItem{Change: Change{Module: m.Name(), Step: s.Name, Detail: plain.Text(st.Detail)}, OK: err == nil && st.OK, Err: err})
+			if s.GuardsModule && (err != nil || !st.OK) {
+				break
+			}
 		}
 	}
 	return out
@@ -295,13 +315,26 @@ func ApplyStep(ctx context.Context, e *Env, module string, s Step) (*Change, err
 // (steps apply would change) as warnings unless the check reports a failure.
 func Doctor(ctx context.Context, e *Env, mods []Module) []Finding {
 	var out []Finding
-	apply := "keelbox apply " + e.Cfg.Box
+modules:
 	for _, m := range mods {
 		if !m.Enabled(e.Cfg) {
 			continue
 		}
 		for _, s := range m.Steps(e) {
+			if s.GuardsModule {
+				if st, err := s.Check(ctx, e); err != nil || !st.OK {
+					continue modules
+				}
+				continue
+			}
+			if s.VerifiedSeparately {
+				continue
+			}
 			st, err := s.Check(ctx, e)
+			apply := "keelbox apply " + e.Cfg.Box
+			if s.NeedsAdminSSH && e.SSHConnection == "" {
+				apply += " from another computer as " + e.Cfg.Users.Admin.Name
+			}
 			switch {
 			case err != nil && s.User != "":
 				// apply skips this account's steps until it is fixed.

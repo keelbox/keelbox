@@ -22,6 +22,9 @@ target:
 {{- if eq .Provider "ssh"}}
   ssh:
     {{pad 35 (print "host: " (q .SSHHost))}}# {{if .HostPlaceholder}}change to the server's address or DNS name{{else}}the server's address or DNS name{{end}}
+    {{- if .SSHPort}}
+    port: {{.SSHPort}}
+    {{- end}}
     {{if .SSHUser}}{{pad 35 (print "user: " (q .SSHUser))}}{{else}}{{pad 35 "# user: admin"}}{{end}}# defaults to users.admin.name
     {{if .IdentityFile}}identity_file: {{q .IdentityFile}}{{else}}# identity_file: ~/.ssh/id_ed25519{{end}}
     {{if .HostKey}}{{pad 35 (print "host_key: " (q .HostKey))}}{{else}}{{pad 35 "# host_key: \"SHA256:...\""}}{{end}}# pins the host key; read it from the provider console
@@ -152,17 +155,17 @@ host:
   # orderly reboot, Claude Code and Codex conversations in tmux open again.
   auto_reboot: {{q .AutoReboot}}
   firewall:
-    enabled: true                      # UFW: deny inbound except SSH, tailscale0 and allow, Docker ports included
-    {{pad 35 (print "public_ssh: " .PublicSSH)}}# auto: SSH from outside the tailnet, the LAN included, closes once
-                                       #   keelbox reaches sshd over the tailnet; lan: as auto, but the LAN keeps SSH;
-                                       # open: never closed; closed: as auto, and kept closed
+    enabled: true                      # UFW keeps your rules. Fresh defaults admit SSH, tailscale0 and allow
+    {{pad 35 (print "public_ssh: " .PublicSSH)}}# auto closes SSH after an admin apply over Tailscale.
+                                       # lan also accepts LAN logins. open skips closure.
+                                       # closed keeps it closed. Your UFW restrictions still apply.
 {{- if .Allow}}
-    allow:                             # kept open to the LAN; the tailnet reaches every port
+    allow:                             # kept open to the LAN; existing UFW restrictions still apply
     {{- range .Allow}}
       - {{allow .}}
     {{- end}}
 {{- else}}
-    # allow:                           # ports kept open to the LAN; the tailnet reaches every port
+    # allow:                           # ports kept open to the LAN; existing UFW restrictions still apply
     #   - {name: plex, port: 32400}    # proto: tcp (default) or udp; from: lan (default) or a CIDR
     #   - {port: 8000-8010}            # a range
     #   - {service: unifi}             # a known service's ports: https://keelbox.dev/docs/reference/services
@@ -172,26 +175,35 @@ host:
 
 users:
   # Cloud images ship a default account (ubuntu) with your key and sudo
-  # without a password. keelbox locks it once the admin account works.
+  # without a password. keelbox locks it once the admin account works
+  # unless target.ssh.user still names it.
 {{- if .KeepCloudUser}}
   # Off: keelbox up runs on this machine from that account, yours.
   lock_cloud_user: false
 {{- else}}
   lock_cloud_user: true
 {{- end}}
-  # Admin: you. Key-only SSH, sudo without a password (the account has none).
+  # For an existing account, review its keys with keelbox plan {{.Box}} --impact.
+  # Choose a new name or copy reuse_existing under the account you accept.
+  # Admin: you. Anyone who can log in gets sudo without a password.
   admin:
-    name: admin
+    name: {{q .AdminName}}
+{{- if .ReuseAdmin}}
+    reuse_existing: {{q .ReuseAdmin}}
+{{- end}}
 {{- template "keys" .}}
   # Agent: runs the agents, its own rootless Docker and your projects.
-  # Never in the docker group. permissions is what it may change on the box:
+  # permissions sets what it may change on the box:
   #   auto    installs Ubuntu packages itself with keelbox install, which a
   #           root service checks; no sudo (the default)
   #   manual  asks first; you approve with keelbox approve {{.Box}}
   #   full    sudo: it can change anything, and none of keelbox's limits on
   #           the agent then hold
   agent:
-    name: agent
+    name: {{q .AgentName}}
+{{- if .ReuseAgent}}
+    reuse_existing: {{q .ReuseAgent}}
+{{- end}}
 {{- template "keys" .}}
 {{- if .ExplicitPermissions}}
     permissions: {{.Permissions}}

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,35 +130,47 @@ func installBinary(e *engine.Env, src, dst string) error {
 	return e.X.CopyFile(src, dst, 0o755, "root", "root")
 }
 
-// keyFingerprint returns the primary key fingerprint of an OpenPGP key file.
-func keyFingerprint(ctx context.Context, e *engine.Env, path string) (string, error) {
+// checkKeyring checks every primary, in either order. GnuPG also prints
+// fpr records for subkeys. Those neither grant nor satisfy a primary pin.
+func checkKeyring(ctx context.Context, e *engine.Env, path, current string, allowed []string) error {
 	out, err := system.Output(ctx, e.X, system.C("gpg", "--batch", "--quiet", "--show-keys", "--with-colons", path))
 	if err != nil {
-		return "", err
+		return err
 	}
-	for _, l := range strings.Split(out, "\n") {
-		if strings.HasPrefix(l, "fpr:") {
-			f := strings.Split(l, ":")
-			if len(f) > 9 {
-				return f[9], nil
+	found, primary := false, false
+	for line := range strings.SplitSeq(out, "\n") {
+		kind, _, _ := strings.Cut(line, ":")
+		if primary {
+			f := strings.Split(line, ":")
+			if kind != "fpr" || len(f) <= 9 || f[9] == "" {
+				return errors.New("missing primary fingerprint")
+			}
+			if f[9] == current {
+				found = true
+			} else if !slices.Contains(allowed, f[9]) {
+				return fmt.Errorf("unexpected primary fingerprint %s", f[9])
 			}
 		}
+		if kind == "sec" {
+			return errors.New("unexpected secret key")
+		}
+		primary = kind == "pub"
 	}
-	return "", fmt.Errorf("no fingerprint in %s", path)
+	if primary || !found {
+		return fmt.Errorf("missing required primary fingerprint %s", current)
+	}
+	return nil
 }
 
-// aptKeyStep installs a repository signing key after checking it against
-// the fingerprint pinned in the release manifest, so a tampered key server
-// response is refused rather than trusted.
-func aptKeyStep(name, url, dest, fingerprint string) engine.Step {
+// aptKeyStep applies the same rules to an installed keyring and a download.
+func aptKeyStep(name, url, dest, current string, allowed ...string) engine.Step {
 	return engine.Step{
 		Name: name,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			if st, _ := e.X.Stat(dest); !st.Exists {
 				return engine.Pending("install signing key %s", dest), nil
 			}
-			fpr, err := keyFingerprint(ctx, e, dest)
-			if err != nil || fpr != fingerprint {
+			if err := checkKeyring(ctx, e, dest, current, allowed); err != nil {
 				return engine.Pending("replace signing key %s (fingerprint mismatch)", dest), nil
 			}
 			return engine.Converged(), nil
@@ -172,12 +185,8 @@ func aptKeyStep(name, url, dest, fingerprint string) engine.Step {
 			if _, err := e.X.Run(ctx, curl(url, tmp)); err != nil {
 				return err
 			}
-			fpr, err := keyFingerprint(ctx, e, tmp)
-			if err != nil {
-				return err
-			}
-			if fpr != fingerprint {
-				return fmt.Errorf("signing key from %s has fingerprint %s, expected %s; refusing to trust it", url, fpr, fingerprint)
+			if err := checkKeyring(ctx, e, tmp, current, allowed); err != nil {
+				return fmt.Errorf("refusing signing key from %s: %w. Check the vendor's keys and update keelbox before running keelbox apply %s", url, err, e.Cfg.Box)
 			}
 			// Through CopyFile, flushed before the rename: an empty key
 			// would fail every apt update, unattended upgrades included.

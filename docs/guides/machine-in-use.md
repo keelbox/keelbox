@@ -5,21 +5,27 @@ keelbox up                    # lists what it would change on the machine, then 
 keelbox plan acme --impact    # the same list for a config you wrote; changes nothing
 ```
 
-Setting up a box turns on a firewall, limits SSH to keys and can restart Docker. On a machine that already runs other software, keelbox first lists what that would cut off, replace or restart, and asks.
-
 ## This machine
-
-To set up the Ubuntu machine you are on:
 
 ```sh
 curl -fsSL https://get.keelbox.dev | sh -s -- up
 ```
 
-Choose option 2, "This machine". In an LXC container, keelbox first checks nesting and the TUN device, which only the container's host can change: [an LXC container](troubleshooting.md#an-lxc-container). Your own account keeps its password and sudo. `admin` and `agent` get the keys in your `~/.ssh/authorized_keys`, or a public key file keelbox asks for. SSH takes keys only, so keep your terminal open until `admin` has logged in with your key. SSH from the internet stays open until a `keelbox apply` from another computer reaches the box over your tailnet.
+Choose option 2, "This machine". For containers see [an LXC container](troubleshooting.md#an-lxc-container). Without `--ssh-key`, Review identifies the login and keys copied from `~/.ssh/authorized_keys` to both accounts. Each key grants passwordless sudo as the admin.
+
+If SSH remains active after server removal, run the displayed `sudo systemctl stop` command at the console. It names only active units. SSH access ends until setup finishes.
+
+If SSH is idle, setup requires keys before OpenSSH Server starts. A retained `/etc/ssh/sshd_config` must start with `Include /etc/ssh/sshd_config.d/*.conf`. An existing listener, including `ssh.socket`, can still accept passwords on newly admitted ports. To finish, [connect from another computer](adopting-a-box.md) as `admin` and run `keelbox apply acme`.
+
+## Existing accounts
+
+Review asks separately about each existing admin or agent account marked `!`. It shows SSH key fingerprints and comments, plus the agent's groups and sudo access. Keys outside the managed block stay. Anyone who can log in as the admin gets root. If in doubt, decline and choose a fresh name.
+
+Without a terminal, set `users.admin.name` or `users.agent.name` to a free name, or copy that account's `reuse_existing` value from `keelbox plan acme --impact` into its config section. Neither `--yes` nor `--adopt` accepts an account. A box already set up remembers the choice. After an unfinished setup, run `keelbox up acme` to review any accounts without records.
 
 ## What keelbox up asks
 
-At step 4 keelbox reads the machine as root, changes nothing, and lists what listens on the network, with the process or container behind each port. The firewall would block all of it, so it asks:
+On a new computer, `up` copies the box's saved `host.firewall.allow`. Step 4 asks which other services to admit.
 
 | Question | Preselected | Written to the config |
 |---|---|---|
@@ -28,23 +34,35 @@ At step 4 keelbox reads the machine as root, changes nothing, and lists what lis
 | `Keep SSH open to your LAN as well?` | Yes | `host.firewall.public_ssh: lan` |
 | `Limit the agent to 75% of CPU and memory, so the other services keep the rest?` | Yes | `users.agent.limits` |
 
-The service question comes once per [known service](../reference/services.md) and covers all its ports. With Tailscale, everything stays reachable over the tailnet. Ports your UFW rules already block or admit are not asked about, and your rules stay. The limit covers everything the agent runs, its containers included.
+Limits include agent containers. One answer covers each [known service](../reference/services.md). UFW keeps your rules, logging and outgoing policy. A restrictive outgoing default stops setup.
+
+Setup stops if UFW might block your SSH client. If keelbox cannot identify it, open a fresh SSH shell outside tmux, screen, mosh and your editor. Run keelbox without sudo. It calls sudo itself. At the console, leave tmux first.
+
+`ufw show added` can omit the IPv4-only restriction. To keep IPv6, set `IPV6=yes` in `/etc/default/ufw`, then re-add your SSH rule. For unrestricted SSH on port 22, run `sudo ufw allow 22/tcp`.
+
+Address and interface restrictions stand even if UFW is off. Tailscale setup adds a rule unless one already names `tailscale0` for inbound traffic. [Closing public SSH](public-ssh.md) removes only keelbox's public rules.
+
+Before changing address, substitute the new address and port in `sudo ufw prepend allow from 203.0.113.5 to any port 22 proto tcp`. After closure, also set `host.firewall.public_ssh: open` and run `keelbox apply acme`.
+
+If `iptables-persistent` or `netfilter-persistent` is installed, set `host.firewall.enabled: false` and remove `host.firewall.allow`, or back up the rules and remove those packages first.
 
 ## What the Review step lists
 
-A third Review card lists what keelbox found in use:
+Type `plan` at `Go ahead?` for every step.
 
 | Group | What it lists |
 |---|---|
-| Cuts off | Services and published container ports blocked from the LAN; accounts that log in over SSH with a password; the image's default account; processes connected to a link-local address; a resolver only root would reach |
+| Cuts off | LAN services, published container ports, DNAT forwards, password SSH logins, the image's default account, link-local connections and DNS only root would reach |
 | Replaces | Ubuntu's `docker.io`; an agent CLI the agent account already has |
 | Restarts | the system Docker daemon, and the containers that stay stopped, at the apply and at each unattended Docker update (listed, not marked `*`); tailscaled at each Tailscale update |
 | Changes | root's SSH login, the agent's limits, doctor's scheduled check, the network limits, nightly reboots |
 | Keeps | your UFW rules, the ports you kept, the system Docker containers, your accounts |
 
-The network limits stop every account but root from reaching link-local addresses (`169.254.0.0/16`, `fe80::/10`, a cloud's metadata service among them) and the machine's own SSH port, so a metadata query or `ssh localhost` needs sudo. `host.firewall.link_local_accounts` keeps an account's access.
+Only root can reach the machine's SSH ports and link-local addresses, including cloud metadata. `host.firewall.link_local_accounts` keeps an account's link-local access.
 
-The first apply stops for items marked `*`. With any marked, the question reads `Go ahead, accepting the 2 items marked *?`, with No preselected, and a no changes nothing. Each marked item says how to keep what it would cut off.
+Review checks DNAT routes with `ip route get`. It misses native nftables forwards and flags unreadable NAT tables. **Cuts off** lists up to five [Docker guard](../security-model.md#unintended-public-ports) risks, including unknown routes, and counts the rest.
+
+**Cuts off** lists networks losing SSH or a managed port and how to keep access. Unattended `up` needs `--adopt` even on a configured box.
 
 ## plan --impact and --adopt
 
@@ -52,12 +70,12 @@ For a config you wrote by hand:
 
 ```sh
 keelbox plan acme --impact    # the same groups, plus the YAML that keeps the marked ports
-keelbox apply acme --adopt    # accept everything still marked
+keelbox apply acme --adopt    # accept changes marked *
 ```
 
-`plan --impact` reads reachability from the firewall's state; it does not test from your LAN. A first `keelbox apply` with an item still marked changes nothing and exits 1. After `--adopt`, later applies do not stop for those items.
+`plan --impact` reads firewall rules without probing your LAN. A first apply stops for `*` changes (exit 1). Restricting SSH or dropping an optional second factor always needs acceptance. A required challenge stops setup.
 
-Replacing Ubuntu's Docker packages with Docker Engine always needs `--adopt`. Images and volumes under `/var/lib/docker` are kept, and the containers are left stopped. `runtime.docker: false` leaves Docker alone, and the agent then has none.
+Replacing Ubuntu's Docker with Docker Engine requires `--adopt`. Containers stop. Images, volumes, `log-driver` and its options stay. `runtime.docker: false` skips Docker setup and keeps an installed guard updated. Outside `full`, [privileged access](troubleshooting.md#the-agents-sudo-rights) blocks agent installation even with Docker setup off.
 
 Every file keelbox writes is in [files on the box](../reference/box-files.md).
 
@@ -71,7 +89,7 @@ host:
     sleep: never
 ```
 
-The machine then refuses every suspend, a closed lid included; shutdowns still work, and doctor fails if it can still suspend. Nightly reboots for updates wait until the agent and logged-in users are idle; `host.auto_reboot: never` stops them.
+The machine refuses suspend even with the lid closed. Shutdown still works. Nightly reboots wait for the agent and users to become idle. `host.auto_reboot: never` stops them.
 
 ## After a power cut or crash
 

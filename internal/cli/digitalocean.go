@@ -100,8 +100,8 @@ func (d *doCloud) sweep(ctx context.Context, logf func(string, ...any)) {
 	}
 }
 
-func (d *doCloud) firewall(ctx context.Context, _ *cloudServer, publicSSH *bool) ([]string, string, error) {
-	f, changes, err := digitalocean.EnsureFirewall(ctx, d.cl, d.cfg.Box, publicSSH)
+func (d *doCloud) firewall(ctx context.Context, srv *cloudServer, publicSSH *bool) ([]string, string, error) {
+	f, changes, err := digitalocean.EnsureFirewall(ctx, d.cl, d.cfg.Box, publicSSH, srv.sshPorts...)
 	if err != nil {
 		return changes, "", err
 	}
@@ -133,8 +133,8 @@ func (d *doCloud) doctor(ctx context.Context, srv *cloudServer, publicSSH func()
 		row("warn", "cloud-firewall", f.Name+" applies to tag "+tag+" ("+rules+"); could not read the box's SSH state: "+err.Error()+". Restore SSH access and run keelbox doctor "+box)
 		return 0
 	}
-	if !digitalocean.SameRules(f.Inbound, digitalocean.InboundRules(open)) || !digitalocean.SameRules(f.Outbound, digitalocean.OutboundRules()) {
-		row("FAIL", "cloud-firewall", f.Name+" rules ("+rules+") differ from what the box needs ("+digitalocean.DescribeRules(digitalocean.InboundRules(open))+", all outbound). Run keelbox apply "+box)
+	if !digitalocean.SameRules(f.Inbound, digitalocean.InboundRules(open, srv.sshPorts...)) || !digitalocean.SameRules(f.Outbound, digitalocean.OutboundRules()) {
+		row("FAIL", "cloud-firewall", f.Name+" rules ("+rules+") differ from what the box needs ("+digitalocean.DescribeRules(digitalocean.InboundRules(open, srv.sshPorts...))+", all outbound). Run keelbox apply "+box)
 		return 1
 	}
 	ssh := "SSH admitted until the tailnet is proven"

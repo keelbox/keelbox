@@ -112,7 +112,7 @@ var DenyList = []DenyFamily{
 		Name: "remote login",
 		// keelbox's sshd settings (keys only, no root, no agent forwarding
 		// for the agent, tailnet-only once public SSH closes) and the
-		// agent network table are written for OpenSSH on port 22.
+		// agent network table are written for the ports OpenSSH reports.
 		Why:   "keelbox hardens the box's sshd and refuses the agent's connections to it; another login server would not carry those settings",
 		Names: []string{"openssh-server*", "openssh-sftp-server", "ssh", "dropbear*", "tinysshd", "lsh-server", "shellinabox", "ttyd", "telnetd*", "inetutils-telnetd", "rsh-server", "rsh-redone-server"},
 	},

@@ -104,6 +104,12 @@ func TestResumeAfterTheReboot(t *testing.T) {
 	}
 
 	bootIs(t, b, "boot-2")
+	b.OK("(as agent) tmux list-panes", "main:1.1\tbash\t/home/agent/app\nbad")
+	resumeConversations(ctx, b.e, night.Add(time.Minute))
+	if r, ok := readResume(t, b); !ok || len(r.Panes) != 3 || len(sent(b)) != 0 {
+		t.Fatal("An unreadable listing must leave the note and all panes alone.")
+	}
+	b.OK("(as agent) tmux list-panes", "main:1.1\tbash\t/home/agent/app\nwork:2.1\tbash\t/home/agent\nold:1.1\tsleep\t\n")
 	resumeConversations(ctx, b.e, night.Add(2*time.Minute))
 	typed := sent(b)
 	want := []string{

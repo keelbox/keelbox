@@ -231,6 +231,21 @@ func resumeCommand(e *engine.Env, p agentProc) []string {
 	return nil
 }
 
+// Both listings need all three fields before a note can change. A pane
+// kept open after its program ended (remain-on-exit) has no directory:
+// its last field is empty, and missing where the output was trimmed. It
+// has nothing to resume, so callers skip it.
+func paneFields(line string) ([]string, error) {
+	f := strings.SplitN(line, "\t", 3) // a directory name can hold a tab
+	if len(f) == 2 {
+		f = append(f, "")
+	}
+	if len(f) != 3 || f[0] == "" || f[1] == "" {
+		return nil, errors.New("unexpected tmux pane format")
+	}
+	return f, nil
+}
+
 // conversations lists the tmux panes that run an agent CLI, each with the
 // command that resumes it. An error means tmux could not be asked, which
 // is not the same as no panes. At shutdown the command runs without a
@@ -243,19 +258,22 @@ func conversations(ctx context.Context, e *engine.Env, atShutdown bool) ([]Resum
 	list := system.As(agent.Name, "tmux", "list-panes", "-a", "-F", "#{session_name}:#{window_index}.#{pane_index}\t#{pane_pid}\t#{pane_current_path}")
 	list.NoScope = atShutdown
 	out, err := bounded(ctx, e.X, list)
-	if err != nil {
+	if err != nil || out == "" {
 		return nil, err
 	}
 	procs := agentProcs(ctx, e)
 	var panes []ResumePane
 	for _, l := range strings.Split(out, "\n") {
-		f := strings.Split(l, "\t")
-		if len(f) != 3 {
+		f, err := paneFields(l)
+		if err != nil {
+			return nil, err
+		}
+		if f[2] == "" {
 			continue
 		}
 		pid, err := strconv.Atoi(f[1])
-		if err != nil {
-			continue
+		if err != nil || pid <= 0 {
+			return nil, errors.New("invalid tmux pane PID")
 		}
 		// The CLI is the pane's own process, or a child of its shell.
 		for _, p := range procs {
@@ -390,9 +408,11 @@ func resumeConversations(ctx context.Context, e *engine.Env, now time.Time) {
 	type paneNow struct{ command, dir string }
 	live := map[string]paneNow{}
 	for _, l := range strings.Split(out, "\n") {
-		if f := strings.Split(l, "\t"); len(f) == 3 {
-			live[f[0]] = paneNow{f[1], f[2]}
+		f, err := paneFields(l)
+		if err != nil {
+			return
 		}
+		live[f[0]] = paneNow{f[1], f[2]}
 	}
 	var left []ResumePane
 	for _, p := range r.Panes {

@@ -424,6 +424,13 @@ func signInStates(ctx context.Context, cfg *config.Config, o options, only strin
 			}
 			a = &account{}
 			a.sh, a.err = boxShell(ctx, cfg, o, user, io.Discard, stderr)
+			// The agent's status checks need only one login. End it before
+			// handing a terminal to any sign-in.
+			if o.inUp && !si.admin && only == "" && a.err == nil && a.sh.ssh != nil {
+				if done, err := a.sh.ssh.Share(); err == nil {
+					defer done()
+				}
+			}
 			accounts[si.admin] = a
 		}
 		st := signInState{signIn: si, sh: a.sh}

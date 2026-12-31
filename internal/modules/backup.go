@@ -175,6 +175,13 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	limit := e.Cfg.BackupStaleAfter()
 	retry := ". Run keelbox backup " + e.Cfg.Box
 	switch {
+	case st.Skipped > 0:
+		detail := partialSummary(st, e.Cfg.Box)
+		if !st.LastSuccess.IsZero() && time.Since(st.LastSuccess) > limit {
+			out = append(out, flaky(fail(mod, "last-backup", detail)))
+		} else {
+			out = append(out, warn(mod, "last-backup", detail))
+		}
 	case !found || st.LastSuccess.IsZero():
 		detail := "no successful backup yet"
 		if found && st.Error != "" {
@@ -211,14 +218,29 @@ func (Backup) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	return out
 }
 
+// Filenames stay out of scheduled doctor's findings and notifications.
+func partialSummary(st backup.Status, box string) string {
+	last := "no complete backup yet"
+	if !st.LastSuccess.IsZero() {
+		last = fmt.Sprintf("last complete backup %s ago", time.Since(st.LastSuccess).Round(time.Minute))
+	}
+	return fmt.Sprintf("partial backup, %d skipped, %s. See keelbox backup %s --list", st.Skipped, last, box)
+}
+
 // BackupSummary is one line for keelbox status.
 func BackupSummary(e *engine.Env) string {
 	st, found := backup.ReadStatus(e)
 	switch {
+	case st.Skipped > 0:
+		return partialSummary(st, e.Cfg.Box)
+	case st.Error != "":
+		last := "no successful backup yet"
+		if !st.LastSuccess.IsZero() {
+			last = fmt.Sprintf("last success %s ago", time.Since(st.LastSuccess).Round(time.Minute))
+		}
+		return last + ". Latest attempt failed. Run keelbox backup " + e.Cfg.Box
 	case !found || st.LastSuccess.IsZero():
 		return "no successful backup yet"
-	case st.Error != "":
-		return fmt.Sprintf("last success %s ago; latest attempt failed", time.Since(st.LastSuccess).Round(time.Minute))
 	case st.RetentionError != "":
 		return fmt.Sprintf("last success %s ago; retention policy failed", time.Since(st.LastSuccess).Round(time.Minute))
 	}

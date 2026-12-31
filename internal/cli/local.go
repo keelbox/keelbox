@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ import (
 	"github.com/keelbox/keelbox/internal/watch"
 )
 
-const lockPath = runlock.Path
+var lockPath = runlock.Path
 
 // exitInterrupted is the exit code of an apply stopped by Ctrl-C (128 +
 // SIGINT, as a shell reports it).
@@ -73,8 +74,7 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 		fail(stderr, err)
 		return 2
 	}
-	resolved.Target = config.Target{Provider: config.ProviderLocal}
-	resolved.ApplyDefaults()
+	resolved.UseLocalTarget()
 	x := &system.Real{}
 	if o.verbose {
 		x.Log = stdout
@@ -88,12 +88,62 @@ func runLocal(ctx context.Context, cmd string, cfg *config.Config, o options, st
 	// the path it was started from, which may be in a user's home.
 	env.Self = "/proc/self/exe"
 	env.Facts.InvokingUser = os.Getenv("SUDO_USER")
-	// Set by the remote script from the SSH session's own $SSH_CONNECTION.
 	env.SSHConnection = os.Getenv("KEELBOX_SSH_CONNECTION")
+	if (cmd == "plan" || cmd == "apply") && env.SSHConnection == "" && env.Cfg.FirewallEnabled() {
+		setSSHSession(ctx, env)
+	}
 	// Set by the remote script: where the laptop reaches this box's sshd.
 	env.SSHAddrs = os.Getenv(provider.EnvSSHAddrs)
 	env.Adopt = o.adopt
+	env.AcceptImpact = o.acceptImpact
 	return runLocalCommand(ctx, cmd, env, o, stdout, stderr)
+}
+
+// A manually invoked sudo can strip SSH_CONNECTION. Follow our ancestors
+// until a root sshd monitor or a terminal server hides the client. A
+// terminal server also outlives its login, so an address it passed on
+// can be an old one.
+func setSSHSession(ctx context.Context, e *engine.Env) {
+	e.LocalSSHConnection = os.Getenv("SSH_CONNECTION")
+	inherited := e.LocalSSHConnection != ""
+	e.SSHClientUnknown = !inherited
+	out, err := system.Output(ctx, e.X, system.C("ps", "-eo", "pid=,ppid=,uid=,comm="))
+	if err != nil {
+		return
+	}
+	parents, terminals := map[int]int{}, map[int]bool{}
+	for line := range strings.SplitSeq(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		pid, _ := strconv.Atoi(f[0])
+		switch strings.Join(f[3:], " ") {
+		case "sshd", "sshd-session":
+			if f[2] == "0" {
+				continue
+			}
+		case "tmux: server", "screen", "SCREEN", "mosh-server",
+			"node", "MainThread", "node-MainThread": // editors' remote terminals
+			terminals[pid] = true
+			continue
+		}
+		if parent, err := strconv.Atoi(f[1]); err == nil && parent >= 0 {
+			parents[pid] = parent
+		}
+	}
+	// A process started by the container host can have parent 0.
+	// A missing row still leaves the session unknown.
+	for pid := os.Getpid(); pid > 1; {
+		parent, ok := parents[pid]
+		if !ok {
+			e.SSHClientUnknown = !inherited || terminals[pid]
+			return
+		}
+		delete(parents, pid)
+		pid = parent
+	}
+	e.SSHClientUnknown = false
 }
 
 func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options, stdout, stderr io.Writer) int {
@@ -118,6 +168,19 @@ func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options
 			fail(stderr, err)
 			return 1
 		}
+		if err := modules.CheckAccounts(ctx, env); err != nil {
+			fail(stderr, err)
+			return 2
+		}
+		if err := modules.CheckApplyAccess(ctx, env); err != nil {
+			// On the first local apply, firstApplyGate shows all changes
+			// that need consent together. Hard refusals still stop here.
+			_, consent := errors.AsType[*modules.AccessConsent](err)
+			if !consent || env.SSHConnection != "" || !neverApplied(env) {
+				fail(stderr, err)
+				return 1
+			}
+		}
 		if !keysGate(env, o.removeKeys, stderr) {
 			return 1
 		}
@@ -130,6 +193,10 @@ func runLocalCommand(ctx context.Context, cmd string, env *engine.Env, o options
 			return 1
 		}
 		defer unlock()
+		if err := modules.CheckAccounts(ctx, env); err != nil {
+			fail(stderr, err)
+			return 2
+		}
 		from, err := releaseGuard(env, o.allowDowngrade)
 		if err != nil {
 			fail(stderr, err)
@@ -291,6 +358,9 @@ func Plan(ctx context.Context, e *engine.Env, mods []engine.Module, out io.Write
 			fmt.Fprintf(out, "  !  %-30s check failed: %s\n", it.Step, plain.Text(it.Err.Error()))
 		case it.OK:
 			fmt.Fprintf(out, "  =  %s\n", it.Step)
+			if it.Detail != "" {
+				fmt.Fprintf(out, "     %s\n", it.Detail)
+			}
 		default:
 			changes++
 			fmt.Fprintf(out, "  +  %-30s %s\n", it.Step, it.Detail)
@@ -323,6 +393,21 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	// recording the size at the end would hide that from the watch run.
 	host := snapshot.ReadHost(ctx, e.X)
 	res, err := engine.Apply(ctx, e, mods)
+	var warnings []string
+	if err == nil {
+		for _, m := range mods {
+			if m.Name() != "host" {
+				continue
+			}
+			for _, f := range modules.AfterApplyChecks(ctx, e) {
+				if f.Level == engine.LevelFail && f.Module != "host" {
+					err = errors.Join(err, errors.New(plain.Line(f.Detail)))
+				} else if f.Level != engine.LevelOK {
+					warnings = append(warnings, plain.Line(f.Detail))
+				}
+			}
+		}
+	}
 	if err == nil {
 		if sizeErr := watch.RecordSize(ctx, e, host); sizeErr != nil {
 			err = fmt.Errorf("record the box's size: %w. Run keelbox apply %s", sizeErr, e.Cfg.Box)
@@ -361,16 +446,6 @@ func Apply(ctx context.Context, e *engine.Env, mods []engine.Module, fromRelease
 	}
 	for _, f := range res.Failed {
 		fmt.Fprintf(errOut, "keelbox: %s/%s failed: %s\n", f.Module, f.Step, strings.TrimPrefix(f.Detail, f.Module+"/"+f.Step+": "))
-	}
-	var warnings []string
-	for _, m := range mods {
-		if m.Name() == "host" {
-			for _, f := range modules.AfterApplyChecks(ctx, e) {
-				if f.Level != engine.LevelOK {
-					warnings = append(warnings, plain.Line(f.Detail))
-				}
-			}
-		}
 	}
 	took := res.Duration.Round(time.Second)
 	switch {
@@ -478,10 +553,13 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 		}
 		row("tailnet", st)
 		ssh := modules.PublicSSHOpen(e.X)
+		rec, _ := modules.ReadPublicSSHStatus(e.X)
 		switch {
-		case modules.PublicSSHClosed(e) && e.Cfg.PublicSSHMode() == config.PublicSSHLAN:
-			ssh = "closed to the internet: tailnet and LAN only"
-		case modules.PublicSSHClosed(e):
+		case rec.State == "restricted":
+			ssh = "restricted by UFW"
+		case rec.State == "closed" && e.Cfg.PublicSSHMode() == config.PublicSSHLAN:
+			ssh = "closed to the internet. LAN access depends on your firewall."
+		case rec.State == "closed":
 			ssh = "closed: tailnet only"
 		}
 		row("ssh", ssh)
@@ -523,7 +601,7 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 	if len(agents) > 0 {
 		row("agents", strings.Join(agents, ", "))
 	}
-	projectRows(out, projects.Probe(ctx, e.X, e.Cfg))
+	projectRows(out, e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg))
 	installRows(ctx, e, out)
 	for _, r := range watch.StatusRows(e.X, e.Cfg.Watchdog()) {
 		row(r[0], r[1])
@@ -534,14 +612,16 @@ func Status(ctx context.Context, e *engine.Env, out io.Writer) int {
 // projectRows prints the agent's projects: a summary row, then a line for
 // each under the value column. The names are the agent's; they were made
 // plain where they were read and are again here.
-func projectRows(out io.Writer, p *snapshot.Projects) {
+func projectRows(out io.Writer, box string, p *snapshot.Projects) {
+	summary := p.Summary()
 	if p == nil {
-		return
+		summary = "unknown. Check the projects directory with keelbox ssh " + box
 	}
-	fmt.Fprintf(out, "%-10s %s\n", "projects", plain.Line(p.Summary()))
+	fmt.Fprintf(out, "%-10s %s\n", "projects", plain.Line(summary))
 	for _, l := range p.Rows() {
 		fmt.Fprintf(out, "%-10s %s\n", "", plain.Line(l))
 	}
+	fmt.Fprintf(out, "%-10s %s\n", "", workLimits)
 }
 
 // StatusJSON prints the box's status snapshot, collected now, as one line

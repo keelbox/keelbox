@@ -40,8 +40,8 @@ type upState struct {
 	// the ones it signs in.
 	Left []string `json:"left,omitempty"`
 	// Adopt is set when the owner accepted, at the go-ahead, what the
-	// first apply would cut off or replace on a machine in use: the first
-	// apply then runs with --adopt (ADR 0038).
+	// first apply would cut off or replace on a machine in use. The
+	// review never authorises changing local grants (ADRs 0038 and 0143).
 	Adopt bool `json:"adopt,omitempty"`
 	// OfferRemoteControl is set when up asks about Claude Code Remote
 	// Control after the Claude Code sign-in rather than with the other

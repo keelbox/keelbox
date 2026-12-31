@@ -265,6 +265,6 @@ PATH="${work}/nosudo:${PATH}" "${bin}/keelbox" plan acme.yaml 2>err </dev/null
 code=$?
 set -e
 if [[ ${code} -ne 1 ]] || ! grep -q "plan needs root, and sudo asks for a password; in a terminal run: keelbox plan" err; then fail "plan: exit ${code}: $(cat err)"; fi
-grep -q "^-n env KEELBOX_CHILD=1 .*/keelbox plan acme.yaml$" "${work}/sudo-calls" || fail "plan did not run itself with sudo: $(cat "${work}/sudo-calls")"
+grep -q -- "^-n --preserve-env=SSH_CONNECTION env KEELBOX_CHILD=1 .*/keelbox plan acme.yaml$" "${work}/sudo-calls" || fail "plan did not run itself with sudo: $(cat "${work}/sudo-calls")"
 echo "plan runs itself with sudo -n, and says what to do when sudo needs a password"
 step "ok"

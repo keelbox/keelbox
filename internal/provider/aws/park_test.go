@@ -1002,3 +1002,13 @@ func TestTimeFormats(t *testing.T) {
 		t.Errorf("null: %v, %v", got.Time, err)
 	}
 }
+
+func TestSnapshotCustomSSHPorts(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		want := PortRules(open, 2022, 2222)
+		s := &Snapshot{Tags: []Tag{{Key: TagPublicSSH, Value: sshTag(want, 2222)}}}
+		if got := portsOf(s); !SamePorts(got, want) {
+			t.Errorf("wanted %v after resume, got %v", want, got)
+		}
+	}
+}

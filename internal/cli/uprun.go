@@ -54,7 +54,17 @@ func (realRunner) apply(ctx context.Context, cfg *config.Config, o options, stdo
 	}
 	// The child gets Ctrl-C from the terminal itself and stops after its
 	// current step, so it is not killed when ctx is cancelled.
-	args := append([]string{"env", envChild + "=1", self, "apply", "--local", o.configFile}, remoteExtra(o)...)
+	// Resume approvals live only in memory until root records them.
+	if cfg.Users.Admin.ReuseExisting != "" || cfg.Users.Agent.ReuseExisting != "" {
+		path, err := temporaryConfig(cfg)
+		if err != nil {
+			fail(stderr, err)
+			return 1
+		}
+		defer os.Remove(path)
+		o.configFile = path
+	}
+	args := append([]string{"--preserve-env=SSH_CONNECTION", "env", envChild + "=1", self, "apply", "--local", o.configFile}, remoteExtra(o)...)
 	if !prompt.IsTerminal(os.Stdin) {
 		args = append([]string{"-n"}, args...)
 	}
@@ -67,53 +77,82 @@ func (realRunner) apply(ctx context.Context, cfg *config.Config, o options, stdo
 
 func (realRunner) impact(ctx context.Context, cfg *config.Config, o options) (impactReport, error) {
 	o.impact, o.json = true, true
-	var out, errOut bytes.Buffer
-	code := 0
-	switch {
-	case cfg.Target.Provider == config.ProviderSSH:
-		code = runSSH(ctx, "plan", cfg, addr{cfg.Target.SSH.Host, cfg.Target.SSH.Port}, o, &out, &errOut)
-	case os.Geteuid() == 0:
-		code = runLocal(ctx, "plan", cfg, o, &out, &errOut)
-	default:
-		// The config is not written yet: the impact runs on a copy.
-		data, err := cfg.Marshal()
-		if err != nil {
-			return impactReport{}, err
-		}
-		f, err := os.CreateTemp("", "keelbox-impact-*.yaml")
-		if err != nil {
-			return impactReport{}, err
-		}
-		defer os.Remove(f.Name())
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			return impactReport{}, err
-		}
-		f.Close()
-		self, err := os.Executable()
-		if err != nil {
-			return impactReport{}, err
-		}
-		cmd := exec.CommandContext(ctx, "sudo", "-n", "env", envChild+"=1", self, "plan", "--local", f.Name(), "--impact", "--json")
-		cmd.Stdout, cmd.Stderr = &out, &errOut
-		code = exitCode(cmd.Run(), &errOut)
-	}
-	if code != 0 && code != 1 {
-		return impactReport{}, fmt.Errorf("plan --impact exited %d: %s", code, strings.TrimSpace(errOut.String()))
+	b, err := (realRunner{}).plan(ctx, cfg, o)
+	if err != nil {
+		return impactReport{}, err
 	}
 	var r impactReport
-	b := out.Bytes()
 	if i := bytes.IndexByte(b, '{'); i >= 0 {
 		b = b[i:]
 	}
 	if err := json.Unmarshal(b, &r); err != nil || r.Impact != 1 {
-		return impactReport{}, fmt.Errorf("plan --impact gave no report: %s", strings.TrimSpace(errOut.String()))
+		return impactReport{}, fmt.Errorf("plan --impact gave no report. Check keelbox plan %s", cfg.Box)
 	}
 	return r, nil
 }
 
+func temporaryConfig(cfg *config.Config) (string, error) {
+	data, err := cfg.Marshal()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "keelbox-up-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// Run against the proposed config before the wizard writes anything.
+func (realRunner) plan(ctx context.Context, cfg *config.Config, o options) ([]byte, error) {
+	var out, errOut bytes.Buffer
+	code := 0
+	switch {
+	case isCloud(cfg.Target.Provider):
+		code = runCloud(ctx, "plan", cfg, o, os.Stdin, &out, &errOut)
+	case cfg.Target.Provider == config.ProviderSSH || cfg.Target.Provider == config.ProviderVM:
+		a := publicAddr(cfg, "")
+		if o.inUp {
+			a = reach(ctx, cfg, a, &errOut)
+		}
+		code = runSSH(ctx, "plan", cfg, a, o, &out, &errOut)
+	case os.Geteuid() == 0:
+		code = runLocal(ctx, "plan", cfg, o, &out, &errOut)
+	default:
+		// The config is not written yet: the impact runs on a copy.
+		file, err := temporaryConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(file)
+		self, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		args := []string{"-n", "--preserve-env=SSH_CONNECTION", "env", envChild + "=1", self, "plan", "--local", file}
+		if o.impact {
+			args = append(args, "--impact", "--json")
+		}
+		cmd := exec.CommandContext(ctx, "sudo", args...)
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		code = exitCode(cmd.Run(), &errOut)
+	}
+	if code != 0 && (code != 1 || out.Len() == 0) {
+		return nil, fmt.Errorf("plan exited %d (%s). Retry keelbox up %s", code, strings.TrimSpace(errOut.String()), cfg.Box)
+	}
+	return out.Bytes(), nil
+}
+
 func (realRunner) reachable(ctx context.Context, cfg *config.Config, host, user string) bool {
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second+quietFor) // a limited port gets one wait
 	defer cancel()
 	_, err := sshTarget(cfg, addr{host, cfg.Target.SSH.Port}, options{sshUser: user}, io.Discard, io.Discard).Output(cctx, "true")
 	return err == nil
@@ -147,6 +186,7 @@ func (realRunner) firstContact(ctx context.Context, cfg *config.Config, hostKey 
 		case <-time.After(5 * time.Second):
 		}
 	}
+	s.Connected(ctx)
 	if hostKey == "" {
 		if err := s.TrustHost(ctx); err != nil {
 			return err
@@ -400,6 +440,7 @@ func (realRunner) inspect(ctx context.Context, cfg *config.Config, user string, 
 	if err := sshAnswers(ctx, addr{s.Host, s.Port}); err != nil {
 		return machineFacts{}, sshProblem(err, s.User, s.Host, s.Port)
 	}
+	s.Connected(ctx)
 	// No time limit here: the user may be reading the fingerprint. ssh and
 	// ssh-keyscan give up on a host that does not answer by themselves.
 	if err := s.TrustHost(ctx); err != nil {
@@ -483,7 +524,7 @@ func sshProblem(err error, user, host string, port int) error {
 	case strings.Contains(msg, "Could not resolve") || strings.Contains(low, "no such host"):
 		return &noAnswer{fmt.Sprintf("%s does not resolve to an address; check the name, or use the IP address", host)}
 	case strings.Contains(low, "connection refused"):
-		return &noAnswer{fmt.Sprintf("%s refuses SSH on port %d; check SSH runs there (sudo systemctl status ssh) and the port: ssh %s", host, firstPort(port), dest)}
+		return &noAnswer{fmt.Sprintf("%s refuses SSH on port %d; check SSH runs there (sudo systemctl status ssh) and the port: ssh %s. If its firewall limits SSH connections (LIMIT in sudo ufw status), wait 35 seconds and try again", host, firstPort(port), dest)}
 	case strings.Contains(low, "timed out") || strings.Contains(low, "timeout") || strings.Contains(low, "no route") || strings.Contains(low, "deadline exceeded") ||
 		strings.Contains(low, "unreachable") || strings.Contains(msg, "ssh-keyscan"):
 		return &noAnswer{fmt.Sprintf("%s does not answer on port %d; check it is on and reachable from here: ssh %s", host, firstPort(port), dest)}

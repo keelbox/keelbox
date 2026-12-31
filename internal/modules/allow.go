@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
+	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/system"
 )
 
@@ -31,7 +33,15 @@ func (r allowRule) args() []string {
 	return []string{"from", r.src, "to", "any", "port", r.port.Colon(), "proto", r.proto}
 }
 
-func (r allowRule) key() string { return fmt.Sprintf("%s %s/%s", r.src, r.port, r.proto) }
+// UFW displays a /32 or /128 as a single address.
+func ufwSource(src string) string {
+	if p, err := netip.ParsePrefix(src); err == nil && p.IsSingleIP() {
+		return p.Addr().String()
+	}
+	return src
+}
+
+func (r allowRule) key() string { return fmt.Sprintf("%s %s/%s", ufwSource(r.src), r.port, r.proto) }
 
 func (r allowRule) v6() bool {
 	p, err := netip.ParsePrefix(r.src)
@@ -40,18 +50,17 @@ func (r allowRule) v6() bool {
 
 // wantAllow is the UFW rules the config asks for. IPv6 sources are left
 // out when UFW has IPv6 off, which would refuse them.
-func wantAllow(e *engine.Env) []allowRule {
-	ipv6 := true
-	if data, err := e.X.ReadFile("/etc/default/ufw"); err == nil {
-		ipv6 = engine.ParseEnvFile(string(data))["IPV6"] != "no"
-	}
+func wantAllow(e *engine.Env, ports ...int) []allowRule {
+	_, ipv6, _ := ufwDefaults(e)
 	var out []allowRule
 	seen := map[string]bool{}
 	rules := e.Cfg.AllowRules()
 	if e.Cfg.PublicSSHMode() == config.PublicSSHLAN && e.Cfg.Tailscale() {
 		// public_ssh: lan keeps SSH open to the LAN once the public rule
 		// goes (publicssh.go); while it is open, the public rule covers it.
-		rules = append([]config.Allow{{Name: "ssh-lan", Port: config.Port(22)}}, rules...)
+		for _, p := range ports {
+			rules = append(rules, config.Allow{Name: "ssh-lan", Port: config.Port(p)})
+		}
 	}
 	for _, a := range rules {
 		for _, src := range a.Sources() {
@@ -68,13 +77,8 @@ func wantAllow(e *engine.Env) []allowRule {
 
 var addedAllowRe = regexp.MustCompile(`^ufw allow from (\S+) to any port (\d+)(?::(\d+))? proto (tcp|udp) comment 'keelbox allow ([^']*)'$`)
 
-// haveAllow is keelbox's allow rules UFW has now, from `ufw show added`,
-// which lists rules in the form they were added in, active or not.
-func haveAllow(ctx context.Context, e *engine.Env) ([]allowRule, error) {
-	out, err := system.Output(ctx, e.X, system.C("ufw", "show", "added"))
-	if err != nil {
-		return nil, nil // UFW not installed yet: nothing added
-	}
+// managedAllows reads our LAN rules from ufw show added.
+func managedAllows(out string) []allowRule {
 	var rules []allowRule
 	for _, l := range strings.Split(out, "\n") {
 		m := addedAllowRe.FindStringSubmatch(strings.TrimSpace(l))
@@ -88,7 +92,7 @@ func haveAllow(ctx context.Context, e *engine.Env) ([]allowRule, error) {
 		}
 		rules = append(rules, allowRule{src: m[1], port: config.Ports(first, last), proto: m[4], label: m[5]})
 	}
-	return rules, nil
+	return rules
 }
 
 // allowDiff is what to add and what to remove.
@@ -114,13 +118,100 @@ func allowDiff(want, have []allowRule) (add, remove []allowRule) {
 	return add, remove
 }
 
+// AppliedAllow returns only the firewall entries from root's applied
+// config for this box. An unreadable copy leaves the live rules for review.
+func AppliedAllow(e *engine.Env) []config.Allow {
+	raw, _ := rootRecord(e, ConfigPath)
+	if !strings.HasPrefix(raw, appliedHeader) {
+		return nil
+	}
+	old, err := config.Parse([]byte(raw), ConfigPath)
+	if err != nil || old.Box != e.Cfg.Box {
+		return nil
+	}
+	return old.Host.Firewall.Allow
+}
+
+// Review the same removals as firewall-allow, even on a default-deny
+// firewall or when nothing is currently listening on the port.
+func removedAllowImpact(e *engine.Env, inv *inventory.Inventory) []engine.ImpactItem {
+	want := wantAllow(e, inv.SSHD.Ports...)
+	_, removed := allowDiff(want, managedAllows(inv.UFW.Added))
+	var lost []config.Allow
+	for _, r := range removed {
+		if r.label == "ssh-lan" && r.proto == "tcp" && slices.Contains(inv.SSHD.Ports, r.port.First) {
+			continue // SSH is governed by public_ssh.
+		}
+		a := config.Allow{Port: r.port, Proto: r.proto, From: r.src}
+		if addr, err := netip.ParseAddr(r.src); err == nil {
+			a.From = netip.PrefixFrom(addr, addr.BitLen()).String()
+		}
+		if r.label != a.Label() {
+			a.Name = r.label
+		}
+		if !e.Cfg.CoversAllow(a) { // A change of label alone cuts nothing off.
+			lost = append(lost, a)
+		}
+	}
+
+	// Collapse the private ranges only when the whole LAN permission
+	// goes. Otherwise suggest just the original CIDR, never a wider one.
+	var out []engine.ImpactItem
+	for _, a := range lost {
+		if slices.Contains(config.LANRanges, a.From) {
+			all := true
+			for _, src := range config.LANRanges {
+				b := a
+				b.From = src
+				if !slices.Contains(lost, b) {
+					all = false
+					break
+				}
+			}
+			if all {
+				if a.From != config.LANRanges[0] {
+					continue
+				}
+				a.From = ""
+			}
+		}
+		out = append(out, engine.ImpactItem{Group: engine.ImpactCuts, Gate: true, Subject: a.Key(), RemovesAllow: true, Keep: &a,
+			Detail: "Removing this keelbox rule cuts off access from " + fromWhere(a) + "."})
+	}
+	return out
+}
+
 func firewallAllowStep() engine.Step {
 	diff := func(ctx context.Context, e *engine.Env) ([]allowRule, []allowRule, error) {
-		have, err := haveAllow(ctx, e)
+		ports, err := sshPorts(ctx, e)
 		if err != nil {
 			return nil, nil, err
 		}
-		add, remove := allowDiff(wantAllow(e), have)
+		s, err := readUFW(ctx, e)
+		if err != nil {
+			return nil, nil, err
+		}
+		add, remove := allowDiff(wantAllow(e, ports...), managedAllows(s.added))
+		// Adding an identical endpoint can replace the owner's comment or
+		// action. Other overlaps are handled in UFW order. Never suppress a
+		// deletion of one of our own rules.
+		add = slices.DeleteFunc(add, func(a allowRule) bool {
+			if a.label == "ssh-lan" && !slices.Contains(s.ssh, a.port.First) && s.ownerSSH(a.port.First) {
+				return true
+			}
+			for _, r := range s.rules {
+				if r.Action == "allow" && strings.HasPrefix(r.Comment, "keelbox allow ") {
+					continue
+				}
+				if r.Interface != "" || r.SourcePort != "" || r.To != "" && r.To != "any" {
+					continue
+				}
+				if ufwSource(r.From) == ufwSource(a.src) && r.Port == a.port.Colon() && r.Proto == a.proto {
+					return true
+				}
+			}
+			return false
+		})
 		return add, remove, nil
 	}
 	return engine.Step{
@@ -170,7 +261,7 @@ func dockerGuardAllow(rules []config.Allow) (v4, v6 []string) {
 	seen := map[string]bool{}
 	for _, a := range rules {
 		for _, src := range a.Sources() {
-			line := fmt.Sprintf("$ipt -A KEELBOX-DOCKER -s %s -p %s -m conntrack --ctorigdstport %s -j RETURN", src, a.Protocol(), a.Port.Colon())
+			line := fmt.Sprintf("-A KEELBOX-DOCKER -s %s -p %s -m conntrack --ctorigdstport %s -j RETURN", src, a.Protocol(), a.Port.Colon())
 			if seen[line] {
 				continue
 			}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/provider/vm"
+	"github.com/keelbox/keelbox/internal/testguard"
 )
 
 // TestMain keeps every test off real boxes: destroy's Tailscale sign-out
@@ -29,7 +30,5 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	skillHome = func() (string, error) { return empty, nil }
-	code := m.Run()
-	_ = os.RemoveAll(empty)
-	os.Exit(code)
+	testguard.Main(m, func() { _ = os.RemoveAll(empty) })
 }

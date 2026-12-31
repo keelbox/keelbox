@@ -87,6 +87,14 @@ Needs a working `lxc` with KVM; it never changes LXD's own configuration. Becaus
 
 `make e2e` runs every test in `test/e2e`, one after another: about 2 h 45 min on LXD. `KEELBOX_E2E_JOBS=6 make e2e` runs six at a time, each test as its own process with its own prefix (`kb-box-`, `kb-notify-`), and finishes in about 40 minutes; logs go to `e2e-logs/lxd-<time>/<test>.log` with a `summary` beside them. Each VM takes 2 vCPU and 2 GiB and some tests use two, so allow about 5 GiB of free memory per job. A test that fails only in a parallel run (a download or a name lookup that timed out) should be run again alone before it is believed: `KEELBOX_E2E_TARGET=lxd KEELBOX_E2E_VM_PREFIX=kb-name- go test -tags e2e -run 'TestName$' -v ./test/e2e/`. The cloud targets always run one test at a time.
 
+Run each existing-account check on its own LXD VM. These check review before changes, privileged access with Docker setup off and continued access through the configured login.
+
+```sh
+KEELBOX_E2E_TARGET=lxd mise exec -- go test -tags e2e -run '^TestExistingAccountReview$' -count=1 -timeout 30m ./test/e2e/
+KEELBOX_E2E_TARGET=lxd mise exec -- go test -tags e2e -run '^TestExistingAccountGrants$' -count=1 -timeout 30m ./test/e2e/
+KEELBOX_E2E_TARGET=lxd mise exec -- go test -tags e2e -run '^TestExistingConfiguredLogin$' -count=1 -timeout 30m ./test/e2e/
+```
+
 Knobs: `KEELBOX_E2E_IMAGE=24.04`, `KEELBOX_E2E_KEEP=1` (keep the VM for debugging; delete it yourself), `KEELBOX_E2E_UPGRADE_FROM=<commit>` (apply with keelbox built from that commit first, publish a preview with it on the stand-in tailnet, then upgrade with your tree: the upgrade must leave the preview's Caddy config current, rewriting one an older keelbox wrote, end its run log `ok` and update Remote Control's unit; with `KEELBOX_E2E_IMAGE=24.04` it must also load the bwrap profile, replacing the copy an older keelbox wrote with Ubuntu's own).
 
 Public SSH (`publicssh_test.go`), last in the run because everything before it uses the VM's public address: a stand-in `tailscale` reports a running tailnet at 100.100.1.1, which the test host cannot reach, and apply must leave SSH open ("no proof, no close"). Then tailscaled moves to userspace networking, a macvlan named `tailscale0` gets a second address on the LXD network, and an nftables DNAT sends its port 22 to 100.100.1.1; with that address in `target.ssh.tailnet_host`, apply closes public SSH, the public port stops answering, `apply`, `doctor`, `status` and `sessions` work over the stand-in, and `public_ssh: open` reopens it. Remote Control is enabled in the e2e config and checked waiting for a sign-in (installed, inactive, no restarts, doctor and `sessions` say so); a live Remote Control run needs a real claude.ai sign-in and is not tested.

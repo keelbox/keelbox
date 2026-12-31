@@ -34,12 +34,20 @@ type ImpactItem struct {
 	Module  string      `json:"module"`
 	Subject string      `json:"subject"` // what it is about: "8080/tcp", "sam", "docker"
 	Detail  string      `json:"detail"`
-	// Gate is set when the first apply stops for it until it is kept by
-	// config or accepted with --adopt (ADR 0038).
-	Gate bool `json:"gate,omitempty"`
+	// Gate marks a change requiring acceptance. Accounts always require
+	// a separate answer (ADRs 0038 and 0143).
+	Gate       bool `json:"gate,omitempty"`
+	NeedsAdopt bool `json:"needs_adopt,omitempty"` // removing the owner's packages
+	// Account is the role of an existing login. Reuse is its individual
+	// approval value. A general --adopt never answers this question.
+	Account string `json:"account,omitempty"`
+	Reuse   string `json:"reuse_existing,omitempty"`
 	// Keep is the host.firewall.allow entry that keeps a port reachable:
 	// a port, or a known service ({service: unifi}).
 	Keep *config.Allow `json:"keep,omitempty"`
+	// RemovesAllow needs review even on a second computer. The LAN
+	// question for new listeners cannot preserve a specific source.
+	RemovesAllow bool `json:"removes_allow,omitempty"`
 	// Ports are the ports a service item is about ("8080/tcp").
 	Ports []string `json:"ports,omitempty"`
 	// KeepSSH is the host.firewall.public_ssh value that keeps SSH.

@@ -24,12 +24,17 @@ func CheckOnBoxSecrets(e *engine.Env) error {
 	return nil
 }
 
+const appliedHeader = "# Applied by keelbox; edit the source config and re-apply.\n"
+
 // appliedCopy keeps the installed YAML when the only differences are
 // key formatting and references to the same installed secrets. No old
 // path is ever used as input to a step.
 func appliedCopy(e *engine.Env) []byte {
-	data, _ := e.Cfg.Marshal()
-	formatted := append([]byte("# Applied by keelbox; edit the source config and re-apply.\n"), data...)
+	// Approval is local to first use. Root now has the account records.
+	cfg := *e.Cfg
+	cfg.Users.Admin.ReuseExisting, cfg.Users.Agent.ReuseExisting = "", ""
+	data, _ := cfg.Marshal()
+	formatted := append([]byte(appliedHeader), data...)
 	raw, err := e.X.ReadFile(ConfigPath)
 	if err != nil || bytes.Equal(raw, formatted) {
 		return formatted

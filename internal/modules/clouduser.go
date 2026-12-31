@@ -69,6 +69,9 @@ func cloudUserLockStep() engine.Step {
 	unlocked := func(e *engine.Env) ([]string, error) {
 		var out []string
 		for _, u := range CloudUsers(e) {
+			if u == e.Cfg.Target.SSH.User {
+				continue
+			}
 			locked, err := shadowLocked(e, u)
 			if err != nil {
 				return nil, err
@@ -80,7 +83,7 @@ func cloudUserLockStep() engine.Step {
 		return out, nil
 	}
 	return engine.Step{
-		Name: "cloud-user-locked",
+		Name: "cloud-user-locked", NeedsAdminSSH: true,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			u, err := unlocked(e)
 			if err != nil || len(u) == 0 {
@@ -93,10 +96,8 @@ func cloudUserLockStep() engine.Step {
 			if err != nil {
 				return err
 			}
-			for _, u := range users {
-				if u == e.Facts.InvokingUser {
-					return engine.Defer("keelbox is running as %s; the next apply as %s locks it", u, e.Cfg.Users.Admin.Name)
-				}
+			if err := requireAdmin(e); err != nil {
+				return err
 			}
 			for _, u := range users {
 				if _, err := e.X.Run(ctx, system.C("usermod", "--lock", "--expiredate", "1", u)); err != nil {

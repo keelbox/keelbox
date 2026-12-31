@@ -1,6 +1,10 @@
 package backup
 
 import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,7 +38,7 @@ func TestAccountFor(t *testing.T) {
 func TestReaderRunsAsTheOwnerWithACleanEnvironment(t *testing.T) {
 	cmd := ReaderCommand(Source{Path: "/home/agent", Account: "agent", Label: "home-agent"}, []string{"node_modules", "a b"})
 	got := strings.Join(cmd, " ")
-	if !strings.HasPrefix(got, "/usr/sbin/runuser -u agent -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/sh -c ") {
+	if !strings.HasPrefix(got, "/usr/sbin/runuser -u agent -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE= /bin/sh -c ") {
 		t.Errorf("reader does not start as the agent with a clean environment: %s", got)
 	}
 	if cmd[len(cmd)-1] != "--exclude=a b" || cmd[len(cmd)-3] != "/home/agent" {
@@ -113,5 +117,76 @@ func TestUnreadableReadsResticsErrors(t *testing.T) {
 	}
 	if unreadable(nil) != "" {
 		t.Error("unreadable(nil)")
+	}
+}
+
+// Exercise the actual reader without switching accounts. Tar still produces
+// an archive on a failed read. The diagnostic is what distinguishes it
+// from a file that changed while being archived.
+func TestReaderWarnings(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode 000 files")
+	}
+	if out, _ := exec.Command("tar", "--version").Output(); !strings.Contains(string(out), "GNU tar") {
+		t.Skip("needs GNU tar")
+	}
+	dir := t.TempDir()
+	write := func(name string, data []byte, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("busy", make([]byte, 128*1024), 0o600)
+	write("excluded", nil, 0)
+	write("vanishes", nil, 0600)
+	run := func() Status {
+		t.Helper()
+		args := ReaderCommand(Source{Account: "root", Path: dir}, []string{"excluded"})
+		args = append(args, "--sort=name", "--checkpoint=2", "--checkpoint-action=exec=touch busy; rm -f vanishes")
+		var diag strings.Builder
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Stderr = &diag
+		cmd.Stdout = io.Discard // A pipe as in restic. Tar skips reading file data for /dev/null.
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("tar: %v: %s", err, diag.String())
+		}
+		var st Status
+		st.tarWarnings(dir, diag.String())
+		return st
+	}
+	if st := run(); st.Skipped != 0 {
+		t.Errorf("live file or exclusion counted: %+v", st)
+	}
+	write("hidden\x1b[2J\nname", nil, 0)
+	st := run()
+	if st.Skipped != 1 || len(st.Examples) != 1 || !strings.Contains(st.Examples[0], "hidden") || strings.ContainsAny(st.Examples[0], "\n\x1b") {
+		t.Errorf("missing or unquoted warning: %+v", st)
+	}
+}
+
+func TestTarWarningsBounded(t *testing.T) {
+	var st Status
+	st.tarWarnings("/first", strings.Repeat("subprocess env: tar: ./bad\x1b[2J: Warning: Cannot open: Permission denied\n", 9))
+	st.tarWarnings("/second", `subprocess /usr/sbin/runuser: tar: "./volume/": file is on a different filesystem; not dumped
+subprocess /usr/sbin/runuser: tar: "./busy": file changed as we read it
+restic retry
+`)
+	var out strings.Builder
+	st.printSkipped(&out)
+	if st.Skipped != 10 || strings.Count(out.String(), "bad") != 3 || !strings.Contains(out.String(), "volume") || strings.ContainsAny(out.String(), "\x1b") {
+		t.Errorf("unexpected warnings: %q", out.String())
+	}
+}
+
+func TestTarVanished(t *testing.T) {
+	var st Status
+	st.tarWarnings("/home/agent", `subprocess env: tar: "./gone": File removed before we read it
+subprocess env: tar: "./gone2": Warning: Cannot stat: No such file or directory
+tar: "./gone3": Warning: Cannot open: No such file or directory
+tar: "./private": Warning: Cannot open: Permission denied
+`)
+	if st.Skipped != 1 || len(st.Examples) != 1 || !strings.Contains(st.Examples[0], "private") {
+		t.Fatalf("live tree: %+v", st)
 	}
 }

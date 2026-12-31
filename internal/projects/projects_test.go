@@ -55,8 +55,10 @@ func TestParse(t *testing.T) {
 	if len(p.OnlyHere()) != 5 || p.Unlisted() != 3 {
 		t.Errorf("only here %d, unlisted %d", len(p.OnlyHere()), p.Unlisted())
 	}
-	if _, ok := Parse("P " + hx("a") + " repo 0 0 1\n"); ok {
-		t.Error("output cut before its total line parsed")
+	for _, bad := range []string{"P " + hx("a") + " repo 0 0 1\n", "T bad", "T -1", "T 1\nT 0", "P 61 repo -1 0 1\nT 1"} {
+		if _, ok := Parse(bad); ok {
+			t.Errorf("accepted incomplete or malformed report %q", bad)
+		}
 	}
 	long, _ := Parse("P " + hx(strings.Repeat("n", 200)) + " norepo 0 0 0\nT 1\n")
 	if n := len([]rune(long.List[0].Name)); n != nameMax {
@@ -104,7 +106,7 @@ func TestProbeRunsAsTheAgent(t *testing.T) {
 // The script against real git: one project in each state, and the things
 // an account could plant.
 func TestScript(t *testing.T) {
-	for _, bin := range []string{"git", "sh", "timeout", "od"} {
+	for _, bin := range []string{"git", "sh", "timeout", "/usr/bin/python3"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skip("no " + bin)
 		}
@@ -125,21 +127,29 @@ func TestScript(t *testing.T) {
 		return out.String()
 	}
 	sh(root, `set -e
-mkdir projects outside && cd projects
+mkdir projects outside empty && cd projects
 git init -q --bare -b main ../remote.git
 mkdir plain && echo x > plain/file
 git init -q -b main fresh
 git init -q -b main noremote && (cd noremote && echo a > a && git add a && git commit -qm a)
 git init -q -b main pushed && (cd pushed && echo a > a && git add a && git commit -qm a && git remote add origin ../../remote.git && git push -q -u origin main)
+git -C pushed worktree add -q --detach "../also pushed"
+git -C pushed worktree add -q --detach ../../outside/gone && rm -r ../outside/gone
 git clone -q ../remote.git ahead && (cd ahead && echo b > b && git add b && git commit -qm b && echo c > c && git add c && git commit -qm c)
 git clone -q ../remote.git dirty && (cd dirty && echo d >> a && echo new > untracked)
 git clone -q ../remote.git detached && (cd detached && git checkout -q --detach && echo z > z && git add z && git commit -qm z)
-git clone -q ../remote.git ignored && (cd ignored && echo build > .gitignore && git add .gitignore && git commit -qm i && git push -q && mkdir build && echo o > build/o)
+git clone -q ../remote.git ignored && (cd ignored && printf "build\nnode_modules\n" > .gitignore && git add .gitignore && git commit -qm i && git push -q && mkdir -p build "a b/node_modules" && echo o > build/o && echo o > "a b/node_modules/o")
+git clone -q ../remote.git ignoredfile && (cd ignoredfile && echo build >> .git/info/exclude && echo mine > build)
 git init -q -b main unfetched && (cd unfetched && echo a > a && git add a && git commit -qm a && git remote add origin ../../remote.git)
 mkdir -- '-dash' 'two words' .hidden
 mkdir "$(printf 'esc\033[31m\nline')"
 git init -q -b main ../outside/repo && ln -s ../outside/repo linked
-touch afile
+touch afile .notes
+git init -q client/app
+git clone -q ../remote.git stashed && (cd stashed && echo x >> a && git stash -q)
+git clone -q ../remote.git linkedtree && git -C linkedtree worktree add -q --detach ../../outside/tree
+echo work > ../outside/tree/local
+git clone -q ../remote.git env && (cd env && echo .env >> .git/info/exclude && touch .env)
 `)
 	// Nothing in the directory changes: git status is run without its
 	// optional index refresh.
@@ -155,16 +165,28 @@ touch afile
 	got := map[string]string{}
 	for _, pr := range p.List {
 		got[pr.Name] = pr.State()
+		if clean := pr.Name == "pushed" || pr.Name == "also pushed" || pr.Name == "ignored"; pr.OnlyHere() == clean {
+			t.Errorf("%s: only here %v", pr.Name, pr.OnlyHere())
+		}
 	}
 	want := map[string]string{
 		"plain":            "not a git repository",
 		"fresh":            "no remote",
 		"noremote":         "no remote",
 		"pushed":           "clean and pushed",
+		"also pushed":      "clean and pushed",
 		"ahead":            "2 commits not pushed",
 		"dirty":            "2 uncommitted changes",
 		"detached":         "1 commit not pushed",
 		"ignored":          "clean and pushed",
+		"ignoredfile":      "1 ignored path",
+		"env":              "1 ignored path",
+		"stashed":          "1 stash",
+		"linkedtree":       "1 other worktree not checked",
+		".hidden":          "not a git repository",
+		"client":           "not a git repository",
+		"afile":            "loose file",
+		".notes":           "loose file",
 		"unfetched":        "1 commit not pushed",
 		"-dash":            "not a git repository",
 		"two words":        "not a git repository",
@@ -175,8 +197,7 @@ touch afile
 			t.Errorf("%s: %q, want %q", name, got[name], state)
 		}
 	}
-	// A symlink out of the directory, a hidden directory and a file are
-	// not projects.
+	// Skip the symlink. A non-repository parent covers its nested repo.
 	if len(got) != len(want) || p.Total != len(want) {
 		t.Errorf("%d projects, total %d, want %d:\n%v", len(got), p.Total, len(want), got)
 	}
@@ -196,7 +217,7 @@ touch afile
 			unchecked = append(unchecked, pr)
 		}
 	}
-	if len(unchecked) != 8 || !unchecked[0].OnlyHere() {
+	if len(unchecked) != 13 || !unchecked[0].OnlyHere() {
 		t.Errorf("no budget: %d unchecked", len(unchecked))
 	}
 	// A repository whose git does not come back (here, a hook of the
@@ -207,9 +228,33 @@ touch afile
 	if len(p.List) != 1 || !p.List[0].Unchecked || time.Since(began) > 10*time.Second {
 		t.Errorf("a hanging git: %+v after %s", p.List, time.Since(began))
 	}
-	for _, d := range []string{filepath.Join(root, "missing"), filepath.Join(root, "outside", "repo", ".git", "hooks")} {
+	for _, d := range []string{filepath.Join(root, "missing"), filepath.Join(root, "empty")} {
 		if p, ok := Parse(sh(root, script, d, "50", "8", "3")); !ok || p.Total != 0 || len(p.List) != 0 {
 			t.Errorf("%s: %+v", d, p)
+		}
+	}
+}
+
+func TestProjectsInaccessibleIsUnknown(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	for _, mode := range []os.FileMode{0, 0o100, 0o400} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "only-copy"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command("sh", "-s", "--", dir, "50", "8", "3")
+		c.Stdin = strings.NewReader(script)
+		out, err := c.Output()
+		if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
+			t.Fatal(chmodErr)
+		}
+		if p, ok := Parse(string(out)); err == nil && ok {
+			t.Errorf("mode %o gave %q (%+v), want unknown", mode, out, p)
 		}
 	}
 }

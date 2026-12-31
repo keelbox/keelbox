@@ -88,21 +88,36 @@ func TestGitIdentityUnset(t *testing.T) {
 // Doctor has one finding for the agent's projects: a warning with counts
 // and the command that lists them, never a failure and never a name.
 func TestDoctorProjects(t *testing.T) {
-	if _, found := verifyProjects("acme", nil); found {
-		t.Error("a finding without a probe")
+	if f := verifyProjects("acme", nil); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "keelbox ssh acme") {
+		t.Errorf("no probe: %+v", f)
 	}
 	clean := &snap.Projects{Dir: "~/projects", Total: 1, List: []snap.Project{{Name: "site", Repo: true}}}
-	if f, _ := verifyProjects("acme", clean); f.Level != engine.LevelOK || f.Detail != "1 in ~/projects, all clean and pushed" {
+	if f := verifyProjects("acme", clean); f.Level != engine.LevelOK || f.Detail != "1 in ~/projects, all clean and pushed" {
 		t.Errorf("clean: %+v", f)
+	}
+	many := &snap.Projects{Dir: "~/projects", Total: 51, List: make([]snap.Project, 50)}
+	for i := range many.List {
+		many.List[i].Repo = true
+	}
+	if f := verifyProjects("acme", many); f.Level != engine.LevelOK || !strings.Contains(f.Detail, "1 entr") {
+		t.Errorf("scan limit: %+v", f)
+	}
+	env := &snap.Projects{Dir: "~/projects", Total: 1, List: []snap.Project{{Name: "site", Repo: true, Uncommitted: 1, Ignored: 1}}}
+	if f := verifyProjects("acme", env); f.Level != engine.LevelOK {
+		t.Errorf("an ignored .env file would warn for ever: %+v", f)
+	}
+	env.List[0].Uncommitted = 2
+	if f := verifyProjects("acme", env); f.Level != engine.LevelWarn {
+		t.Errorf("a stash or change beside an ignored file: %+v", f)
 	}
 	p := &snap.Projects{Dir: "~/projects", Total: 6, List: []snap.Project{
 		{Name: "secret-name"}, {Name: "b", Repo: true, NoRemote: true, Uncommitted: 2}, {Name: "c", Repo: true, Uncommitted: 1},
 		{Name: "d", Repo: true, Unpushed: 3}, {Name: "e", Repo: true, Unchecked: true}, {Name: "f", Repo: true}}}
-	f, found := verifyProjects("acme", p)
+	f := verifyProjects("acme", p)
 	want := "5 of 6 in ~/projects hold work that exists only on this box (1 not a git repository, 1 with no remote, 1 with uncommitted changes, " +
 		"1 with commits not pushed, 1 that could not be checked). " +
 		"List them with keelbox status acme, then copy them off or commit and push from keelbox ssh acme"
-	if !found || f.Level != engine.LevelWarn || !f.Flaky || f.Module != "runtime" || f.Check != "projects" || f.Detail != want {
+	if f.Level != engine.LevelWarn || !f.Flaky || f.Module != "runtime" || f.Check != "projects" || f.Detail != want {
 		t.Errorf("finding:\n got %+v\nwant %s", f, want)
 	}
 	if strings.Contains(f.Detail, "secret-name") {
@@ -124,5 +139,17 @@ func TestDoctorProjects(t *testing.T) {
 	}
 	if got.Level != engine.LevelWarn || !strings.Contains(got.Detail, "1 of 1 in ~/projects") || !strings.Contains(got.Detail, "keelbox status testbox") {
 		t.Errorf("doctor on the box: %+v", got)
+	}
+}
+
+func TestDoctorOmitsLooseAndHiddenEntries(t *testing.T) {
+	p := &snap.Projects{Dir: "~/projects", Total: 3, List: []snap.Project{{Name: ".cache"}, {Name: ".private", Repo: true, Uncommitted: 1}, {Name: "notes", File: true}}}
+	if f := verifyProjects("acme", p); f.Level != engine.LevelOK || strings.Contains(f.Detail, "only on this box") || len(p.OnlyHere()) != 3 {
+		t.Errorf("Doctor should ignore these entries while destroy retains them. Got %+v.", f)
+	}
+	p.List = append(p.List, snap.Project{Name: "work"})
+	p.Total++
+	if f := verifyProjects("acme", p); f.Level != engine.LevelWarn || !strings.Contains(f.Detail, "1 of 1 ") {
+		t.Errorf("Only the visible project should count. Got %+v.", f)
 	}
 }

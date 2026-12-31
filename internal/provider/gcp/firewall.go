@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // The box's firewall, kept like the Hetzner and DigitalOcean ones
@@ -114,9 +116,14 @@ func specs(list []PortSpec) []string {
 
 // AllowSpecs are the protocols and ports a box admits, as gcloud's
 // --rules takes them.
-func AllowSpecs(publicSSH bool) []string {
+func AllowSpecs(publicSSH bool, sshPorts ...int) []string {
 	if publicSSH {
-		return []string{"tcp:22", "udp:" + TailscalePort}
+		var specs []string
+		for _, p := range provider.SSHPorts(sshPorts) {
+			specs = append(specs, "tcp:"+strconv.Itoa(p))
+		}
+		sort.Strings(specs)
+		return append(specs, "udp:"+TailscalePort)
 	}
 	return []string{"udp:" + TailscalePort}
 }
@@ -126,27 +133,29 @@ type Firewall struct {
 	Allow, Deny *Rule
 }
 
-// HasPublicSSH reports whether the allow rule admits TCP port 22.
-func (f *Firewall) HasPublicSSH() bool {
-	if f.Allow == nil {
-		return false
-	}
-	for _, s := range f.Allow.Allowed {
-		if s.IPProtocol == "all" || (s.IPProtocol == "tcp" && len(s.Ports) == 0) {
-			return true
+// HasPublicSSH reports whether the allow rule admits any of the SSH ports.
+func (f *Firewall) HasPublicSSH(sshPorts ...int) bool {
+	for _, port := range provider.SSHPorts(sshPorts) {
+		if f.Allow == nil {
+			return false
 		}
-		if s.IPProtocol != "tcp" {
-			continue
-		}
-		for _, p := range s.Ports {
-			lo, hi, ranged := strings.Cut(p, "-")
-			if !ranged {
-				hi = lo
-			}
-			l, err1 := strconv.Atoi(lo)
-			h, err2 := strconv.Atoi(hi)
-			if err1 == nil && err2 == nil && l <= 22 && 22 <= h {
+		for _, s := range f.Allow.Allowed {
+			if s.IPProtocol == "all" || (s.IPProtocol == "tcp" && len(s.Ports) == 0) {
 				return true
+			}
+			if s.IPProtocol != "tcp" {
+				continue
+			}
+			for _, p := range s.Ports {
+				lo, hi, ranged := strings.Cut(p, "-")
+				if !ranged {
+					hi = lo
+				}
+				l, err1 := strconv.Atoi(lo)
+				h, err2 := strconv.Atoi(hi)
+				if err1 == nil && err2 == nil && l <= port && port <= h {
+					return true
+				}
 			}
 		}
 	}
@@ -164,9 +173,9 @@ func shaped(r *Rule, priority int) bool {
 
 // InStep reports whether both rules exist as keelbox writes them, with
 // SSH admitted or not.
-func (f *Firewall) InStep(publicSSH bool) bool {
+func (f *Firewall) InStep(publicSSH bool, sshPorts ...int) bool {
 	return f.Allow != nil && f.Deny != nil &&
-		shaped(f.Allow, AllowPriority) && len(f.Allow.Denied) == 0 && strings.Join(specs(f.Allow.Allowed), ",") == strings.Join(AllowSpecs(publicSSH), ",") &&
+		shaped(f.Allow, AllowPriority) && len(f.Allow.Denied) == 0 && strings.Join(specs(f.Allow.Allowed), ",") == strings.Join(AllowSpecs(publicSSH, sshPorts...), ",") &&
 		shaped(f.Deny, DenyPriority) && len(f.Deny.Allowed) == 0 && strings.Join(specs(f.Deny.Denied), ",") == "all"
 }
 
@@ -266,20 +275,31 @@ func (c *Client) createRule(ctx context.Context, name, what, box, action string,
 // EnsureFirewall makes the box's two rules exist as keelbox writes them.
 // publicSSH nil keeps what the allow rule admits now (SSH is admitted by
 // a new one). It returns the rules and a description of each change made.
-func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool) (*Firewall, []string, error) {
+func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool, sshPorts ...int) (*Firewall, []string, error) {
 	f, err := FindFirewall(ctx, cl, box)
 	if err != nil {
 		return nil, nil, err
 	}
-	ssh := f.Allow == nil || f.HasPublicSSH()
+	if publicSSH == nil && len(sshPorts) > 0 {
+		var specs []string
+		if f.Allow != nil {
+			for _, r := range f.Allow.Allowed {
+				if r.IPProtocol == "tcp" {
+					specs = append(specs, r.Ports...)
+				}
+			}
+		}
+		sshPorts = provider.RestoreSSHPorts(sshPorts, specs)
+	}
+	ssh := f.Allow == nil || f.HasPublicSSH(sshPorts...)
 	if publicSSH != nil {
 		ssh = *publicSSH
 	}
-	if f.InStep(ssh) {
+	if f.InStep(ssh, sshPorts...) {
 		return f, nil, nil
 	}
 	var changes []string
-	want := AllowSpecs(ssh)
+	want := AllowSpecs(ssh, sshPorts...)
 	// The deny rule first: the box is never more open than keelbox means.
 	switch {
 	case f.Deny == nil:
@@ -312,7 +332,7 @@ func EnsureFirewall(ctx context.Context, cl *Client, box string, publicSSH *bool
 	if err != nil {
 		return nil, changes, err
 	}
-	if !f.InStep(ssh) {
+	if !f.InStep(ssh, sshPorts...) {
 		return f, changes, fmt.Errorf("the firewall rules %s and %s are not as keelbox set them (%s); delete both and run the command again: gcloud compute firewall-rules delete %s %s%s",
 			AllowRuleName(box), DenyRuleName(box), f.Describe(), AllowRuleName(box), DenyRuleName(box), cl.projectFlag())
 	}

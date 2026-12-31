@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -54,26 +53,43 @@ func (r Runtime) Steps(e *engine.Env) []engine.Step {
 			aptKeyStep("docker-key", dockerBaseURL+"/gpg", dockerKeyring, e.M.Docker.GPGFingerprint),
 			dockerSourceStep(e),
 			engine.FileStep("docker-series-pin", engine.File{Path: dockerPin, Content: []byte(dockerPinConfig(e.M.Docker.Series)), Mode: 0o644}),
+		)
+		// Package installation itself can start Docker, as can the restart
+		// for daemon.json. Install the early guard before either.
+		steps = append(steps, dockerGuardSteps(e.Cfg)...)
+		steps = append(steps,
 			dockerPackagesStep(),
 			daemonJSONStep("docker-daemon-json", dockerDaemon, "root", func(ctx context.Context, e *engine.Env) error {
 				// Only when the file changed: a restart stops running containers.
-				if !system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "docker.service")) {
+				if !dockerRunning(ctx, e.X) {
 					return nil
 				}
 				_, err := e.X.Run(ctx, system.C("systemctl", "restart", "docker.service"))
 				return err
 			}),
 			dockerServiceStep(),
+			dockerGuardServiceStep(),
 		)
-		steps = append(steps, dockerGuardSteps(e.Cfg)...)
 		steps = append(steps, rootlessSteps(e)...)
 	} else {
-		// keelbox leaves an existing Docker alone, without holding it.
 		steps = append(steps, absentStep("docker-series-pin", dockerPin))
+		// An old guard still filters routed traffic after Docker setup is
+		// switched off. Keep it current without installing or starting Docker.
+		// An owner who disabled the unit wants it off, so leave that alone.
+		ctx := context.Background()
+		if dockerGuardEnabled(ctx, e.X) {
+			steps = append(steps, dockerGuardSteps(e.Cfg)...)
+			if dockerRunning(ctx, e.X) {
+				steps = append(steps, dockerGuardServiceStep())
+			} else {
+				// Starting the late guard could activate docker.socket.
+				steps = append(steps, unitEnabledStep("docker-guard-service", dockerGuardName))
+			}
+		}
 	}
 	if e.Cfg.GH() {
 		steps = append(steps,
-			aptKeyStep("gh-key", ghRepoURL+"/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint),
+			aptKeyStep("gh-key", ghRepoURL+"/githubcli-archive-keyring.gpg", ghKeyring, e.M.GitHubCLI.GPGFingerprint, e.M.GitHubCLI.PreviousGPGFingerprint),
 			aptSourceStep("gh-repo", ghSources, fmt.Sprintf("# Managed by keelbox.\ndeb [arch=%s signed-by=%s] %s stable main\n", e.Facts.Arch, ghKeyring, ghRepoURL)),
 			engine.PackagesStep("gh-package", func(*engine.Env) []string { return []string{"gh"} }),
 		)
@@ -114,7 +130,7 @@ func dockerConflictsStep() engine.Step {
 			if !e.Adopt {
 				return fmt.Errorf("this box already has %s, which conflicts with Docker Engine from Docker's repository; "+
 					"keelbox would remove it, stopping its containers (images and volumes under /var/lib/docker are kept). "+
-					"Re-run with --adopt to replace it, or set runtime.docker: false", strings.Join(p, " "))
+					"Set runtime.docker: false to keep it. To replace it, run keelbox apply %s --adopt", strings.Join(p, " "), e.Cfg.Box)
 			}
 			// Stop the old daemon and its socket first. Removing the package
 			// leaves docker.socket active with no listening socket, and
@@ -187,7 +203,9 @@ func dockerPackagesStep() engine.Step {
 				missing = append(missing, p)
 			}
 		}
-		engineVer, _ = system.Output(ctx, e.X, system.C("dpkg-query", "-W", "-f=${Version}", "docker-ce"))
+		if have["docker-ce"] {
+			engineVer, _ = system.Output(ctx, e.X, system.C("dpkg-query", "-W", "-f=${Version}", "docker-ce"))
+		}
 		return missing, engineVer
 	}
 	inSeries := func(e *engine.Env, v string) bool { return strings.HasPrefix(v, "5:"+e.M.Docker.Series+".") }
@@ -230,31 +248,35 @@ func dockerPackagesStep() engine.Step {
 	}
 }
 
-// mergeDaemonJSON overlays keelbox's keys on an existing daemon.json,
-// keeping unrelated settings.
-func mergeDaemonJSON(path string, existing []byte) ([]byte, bool, error) {
+func parseDaemonJSON(path string, existing []byte) (map[string]any, error) {
 	cur := map[string]any{}
 	if len(strings.TrimSpace(string(existing))) > 0 {
 		if err := json.Unmarshal(existing, &cur); err != nil {
-			return nil, false, fmt.Errorf("%s is not valid JSON: %w", path, err)
+			return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
 		}
 	}
-	changed := false
-	for k, v := range dockerLogOpts {
-		if !reflect.DeepEqual(normalise(cur[k]), normalise(v)) {
-			cur[k] = v
-			changed = true
-		}
+	if cur == nil {
+		return nil, fmt.Errorf("%s contains null. Set it to a JSON object such as {}", path)
 	}
-	out, err := json.MarshalIndent(cur, "", "  ")
-	return append(out, '\n'), changed, err
+	return cur, nil
 }
 
-func normalise(v any) any {
-	b, _ := json.Marshal(v)
-	var out any
-	_ = json.Unmarshal(b, &out)
-	return out
+// mergeDaemonJSON overlays keelbox's keys on an existing daemon.json,
+// keeping unrelated settings.
+func mergeDaemonJSON(path string, existing []byte) ([]byte, bool, error) {
+	cur, err := parseDaemonJSON(path, existing)
+	if err != nil {
+		return nil, false, err
+	}
+	// Options belong to their driver. Even json-file may be tuned.
+	if _, ok := cur["log-driver"]; ok {
+		return existing, false, nil
+	}
+	for k, v := range dockerLogOpts {
+		cur[k] = v
+	}
+	out, err := json.MarshalIndent(cur, "", "  ")
+	return append(out, '\n'), true, err
 }
 
 // daemonJSONStep bounds container logs in a daemon.json, keeping other keys,
@@ -726,6 +748,8 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	var out []engine.Finding
 	if e.Cfg.Docker() {
 		out = append(out, verifyDocker(ctx, e)...)
+	} else if dockerGuardEnabled(ctx, e.X) {
+		out = append(out, verifyDockerGuard(ctx, e))
 	}
 	if e.Cfg.GH() {
 		if v, err := versionOf(ctx, e, "gh"); err != nil {
@@ -755,10 +779,7 @@ func (Runtime) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 	}
 	out = append(out, verifyGitIdentity(ctx, e))
-	if f, found := verifyProjects(e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg)); found {
-		out = append(out, f)
-	}
-	return out
+	return append(out, verifyProjects(e.Cfg.Box, projects.Probe(ctx, e.X, e.Cfg)))
 }
 
 // miseSelection is what mise ls --current says the agent's mise selects

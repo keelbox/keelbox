@@ -23,7 +23,7 @@ const (
 // the box can connect to. It matches on the owner of the socket. Two things
 // are refused, to every account but root:
 //
-//   - SSH to the box itself: port 22 on any address of the box, and each
+//   - SSH to the box itself: each SSH port on any address of the box, and each
 //     address and port in outside, where keelbox has reached the box's sshd
 //     from outside and which no interface carries (a cloud's public address,
 //     a router's forwarded port; outsideaddrs.go). The agent shares a box
@@ -54,8 +54,15 @@ const (
 //
 // The table is replaced as a whole, so editing it never leaves stale rules.
 // The same input always renders the same text.
-func AgentNetRules(uids []uidRange, allowed []linkLocalUID, outside []netip.AddrPort) string {
+func AgentNetRules(uids []uidRange, allowed []linkLocalUID, outside []netip.AddrPort, ports ...int) string {
+	if len(ports) == 0 {
+		ports = []int{22}
+	}
 	var ssh strings.Builder
+	for _, port := range ports {
+		fmt.Fprintf(&ssh, `		tcp dport %d fib daddr type local meta skuid != 0 counter reject with tcp reset comment "only root may ssh into this box"
+`, port)
+	}
 	for _, a := range outside {
 		family := "ip"
 		if a.Addr().Is6() {
@@ -88,7 +95,6 @@ table inet keelbox_agent {
 	}
 	chain output {
 		type filter hook output priority filter; policy accept;
-		tcp dport 22 fib daddr type local meta skuid != 0 counter reject with tcp reset comment "only root may ssh into this box"
 %[3]s		ip daddr 169.254.0.0/16 jump linklocal
 		ip6 daddr { fe80::/10, fd00:ec2::254 } jump linklocal
 	}
@@ -258,9 +264,13 @@ func agentNetRulesStep(agent string) engine.Step {
 		if err != nil {
 			return engine.Step{}, err
 		}
+		ports, err := sshPorts(ctx, e)
+		if err != nil {
+			return engine.Step{}, err
+		}
 		p, err := wantOutsideAddrs(ctx, e)
 		return engine.FileStep("agent-net-rules", engine.File{
-			Path: agentNetRules, Content: []byte(AgentNetRules(uids, allowed, p.want)), Mode: 0o644,
+			Path: agentNetRules, Content: []byte(AgentNetRules(uids, allowed, p.want, ports...)), Mode: 0o644,
 			Validate: func(ctx context.Context, e *engine.Env) error {
 				_, err := e.X.Run(ctx, system.C("nft", "--check", "-f", agentNetRules))
 				return err
@@ -318,7 +328,11 @@ func verifyAgentNet(ctx context.Context, e *engine.Env) engine.Finding {
 		return fail("host", "agent-net", "network limits not loaded (systemctl status "+agentNetName+"): "+fix)
 	}
 	loaded := readLoadedNet(e.X, out)
-	if !loaded.everyAccount() {
+	ports, err := sshPorts(ctx, e)
+	if err != nil {
+		return fail("host", "agent-net", err.Error()+", then "+fix)
+	}
+	if !loaded.everyAccount(ports...) {
 		return fail("host", "agent-net", "the loaded network limits do not refuse the box's SSH port and link-local addresses to every account but root "+
 			"(the rules of an older keelbox limited the agent alone): "+fix)
 	}
@@ -438,8 +452,8 @@ func linkLocalNames(allowed []linkLocalUID) []string {
 // quoted name), so the rules are read by their parts and not compared as
 // text.
 type loadedNet struct {
-	// ssh: port 22 on the box's own addresses is refused to every uid but root.
-	ssh bool
+	// Local TCP ports refused to every uid but root.
+	ssh []string
 	// jump4 and jump6: 169.254.0.0/16, and fe80::/10 with fd00:ec2::254, go
 	// to the link-local chain.
 	jump4, jump6 bool
@@ -454,7 +468,17 @@ type loadedNet struct {
 
 // everyAccount reports whether both rejects reach every account but root.
 // The table of a keelbox from before ADR 0076 has neither part.
-func (n loadedNet) everyAccount() bool { return n.ssh && n.jump4 && n.jump6 && n.rest }
+func (n loadedNet) everyAccount(ports ...int) bool {
+	if len(ports) == 0 {
+		ports = []int{22}
+	}
+	for _, p := range ports {
+		if !contains(n.ssh, strconv.Itoa(p)) {
+			return false
+		}
+	}
+	return n.jump4 && n.jump6 && n.rest
+}
 
 func readLoadedNet(x system.Executor, listing string) loadedNet {
 	var n loadedNet
@@ -480,7 +504,9 @@ func readLoadedNet(x system.Executor, listing string) loadedNet {
 			n.allowed = append(n.allowed, listedException(f, chain, uids, hasUID && !negated))
 		case !contains(f, "reject"):
 		case chain == "output":
-			n.ssh = n.ssh || (allButRoot && follows(f, "dport", "22") && follows(f, "type", "local") && !contains(f, "saddr"))
+			if allButRoot && len(f) > 3 && f[0] == "tcp" && f[1] == "dport" && f[3] == "fib" && follows(f, "type", "local") && !contains(f, "saddr") {
+				n.ssh = append(n.ssh, f[2])
+			}
 		case chain == "linklocal" && allButRoot:
 			n.rest = n.rest || !narrowed
 		case chain == "linklocal" && hasUID && !negated && !narrowed:

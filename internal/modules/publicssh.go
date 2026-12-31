@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +20,7 @@ import (
 // an apply whose SSH session arrived at one of the box's Tailscale
 // addresses on tailscale0, as the admin. The box records it, and keelbox
 // then refuses SSH on every other address twice: UFW drops the public
-// 22/tcp rule, and sshd refuses any login whose local address is not on
+// SSH rules, and sshd refuses any login whose local address is not on
 // the tailnet or loopback.
 const (
 	PublicSSHStatusPath = "/var/lib/keelbox/public-ssh.json"
@@ -70,7 +72,8 @@ type PublicSSHProof struct {
 // (nothing in it is secret); the laptop reads it to set the Hetzner Cloud
 // Firewall.
 type PublicSSHStatus struct {
-	State  string          `json:"state"` // open or closed
+	Ports  []int           `json:"ports,omitempty"`
+	State  string          `json:"state"` // open, restricted by UFW, or closed
 	Reason string          `json:"reason"`
 	Proof  *PublicSSHProof `json:"proof,omitempty"`
 }
@@ -90,7 +93,7 @@ func ReadPublicSSHStatus(x system.FS) (PublicSSHStatus, bool) {
 
 // sshPlan is what this run does with public SSH.
 type sshPlan struct {
-	closed bool
+	closed, restricted bool
 	// deferred is set when the config asks for closed but nothing proves
 	// the tailnet: SSH stays open and the step waits.
 	deferred string
@@ -101,6 +104,9 @@ type sshPlan struct {
 func (p sshPlan) state() string {
 	if p.closed {
 		return "closed"
+	}
+	if p.restricted {
+		return "restricted"
 	}
 	return "open"
 }
@@ -200,7 +206,23 @@ func planPublicSSH(ctx context.Context, e *engine.Env) sshPlan {
 		return sshPlan{reason: "access.tailscale is disabled"}
 	}
 	rec, _ := ReadPublicSSHStatus(e.X)
-	return decidePublicSSH(mode, readTailnetFacts(ctx, e), rec.Proof, e.SSHConnection, e.Facts.InvokingUser, e.Cfg.Users.Admin.Name, time.Now().UTC())
+	t := readTailnetFacts(ctx, e)
+	p := decidePublicSSH(mode, t, rec.Proof, e.SSHConnection, e.Facts.InvokingUser, e.Cfg.Users.Admin.Name, time.Now().UTC())
+	client, server, over := parseSSHConnection(e.SSHConnection)
+	if mode != config.PublicSSHLAN || !p.closed || !over || t.isTailnetAddr(server) || !e.Cfg.FirewallEnabled() {
+		return p
+	}
+	// The LAN exception in sshd is not enough. The ordered rules for
+	// this peer must admit a new connection even without our public
+	// rule. Do not rely on a LAN rule that has yet to be installed.
+	port, _ := strconv.Atoi(strings.Fields(e.SSHConnection)[3])
+	s, err := readUFW(ctx, e)
+	if err == nil && !s.unreadable {
+		if allowed, _ := s.admits(e, port, true, false, false); allowed {
+			return p
+		}
+	}
+	return sshPlan{reason: fmt.Sprintf("public SSH stays open because UFW may block %s to %s on %d/tcp after closure. Check sudo ufw show added", client, server, port)}
 }
 
 // decidePublicSSH is planPublicSSH's rule, without the box:
@@ -208,12 +230,13 @@ func planPublicSSH(ctx context.Context, e *engine.Env) sshPlan {
 //     admin, proves the tailnet: public SSH closes (auto and closed).
 //   - A run that arrived at any other address shows the laptop is not
 //     using the tailnet: auto opens public SSH again and forgets the proof;
-//     closed keeps an earlier proof that still holds, and otherwise waits.
+//     lan retains a valid proof on the LAN, subject to the UFW check
+//     above. Closed retains an existing proof.
 //   - A run on the box itself keeps an earlier proof while the tailnet is
 //     up and the address is still the box's. With the tailnet down, auto
 //     opens public SSH (so the box stays reachable) and closed stays closed.
 func decidePublicSSH(mode config.PublicSSHMode, t tailnetFacts, rec *PublicSSHProof, sshConn, invoking, admin string, now time.Time) sshPlan {
-	recValid := rec != nil && t.running && t.isTailnetAddr(rec.Address)
+	recValid := rec != nil && rec.User == admin && t.running && t.isTailnetAddr(rec.Address)
 	keep := func(reason string) sshPlan { return sshPlan{closed: true, reason: reason, proof: rec} }
 	wait := func(reason string) sshPlan {
 		return sshPlan{deferred: reason, reason: reason, proof: rec}
@@ -223,19 +246,21 @@ func decidePublicSSH(mode config.PublicSSHMode, t tailnetFacts, rec *PublicSSHPr
 		return sshPlan{closed: true, reason: fmt.Sprintf("%s reached sshd over the tailnet at %s", admin, server),
 			proof: &PublicSSHProof{Address: server, Client: client, User: admin, Time: now}}
 	}
-	if over && t.running && !t.isTailnetAddr(server) {
-		switch {
-		case mode == config.PublicSSHClosed && recValid:
-			return keep("host.firewall.public_ssh is closed and the tailnet proof of " + rec.Time.Format("2006-01-02") + " still holds")
-		case mode == config.PublicSSHClosed:
-			return wait("host.firewall.public_ssh is closed, but nothing proves the tailnet yet: run keelbox apply from a machine on the tailnet")
+	if mode == config.PublicSSHLAN && sshConn != "" && !over {
+		return sshPlan{reason: "public SSH stays open because the SSH connection addresses are unknown"}
+	}
+	if mode != config.PublicSSHClosed && over && t.running && !t.isTailnetAddr(server) {
+		// A forwarded internet connection can arrive at a private
+		// address. Both ends must be in the ranges sshd keeps.
+		if mode == config.PublicSSHLAN && recValid && lanSource(client) && lanSource(server) {
+			return keep("this connection from " + client + " to " + server + " uses the LAN and the tailnet proof still holds")
 		}
-		return sshPlan{reason: "this run reached sshd at " + server + ", not over the tailnet, so public SSH stays open"}
+		return sshPlan{reason: "this run reached sshd from " + client + " at " + server + " outside the proven path, so public SSH stays open"}
 	}
 	switch {
 	case recValid:
 		return keep(fmt.Sprintf("%s reached sshd over the tailnet at %s on %s", rec.User, rec.Address, rec.Time.Format("2006-01-02")))
-	case mode == config.PublicSSHClosed && rec != nil && !t.running:
+	case mode == config.PublicSSHClosed && rec != nil && rec.User == admin && !t.running:
 		return keep("host.firewall.public_ssh is closed; the tailnet is down, so the box is reachable only from its provider's console")
 	case mode == config.PublicSSHClosed:
 		return wait("host.firewall.public_ssh is closed, but keelbox has not reached sshd over the tailnet yet: run keelbox apply from a machine on the tailnet")
@@ -263,16 +288,12 @@ func sshdTailnetOnlyStep() engine.Step {
 	present := func(e *engine.Env) engine.Step {
 		return engine.FileStep("sshd-tailnet-only", engine.File{
 			Path: sshdTailnetOnly, Content: []byte(sshdClosedConfig(e.Cfg)), Mode: 0o644,
-			Validate: func(ctx context.Context, e *engine.Env) error {
-				_ = e.X.MkdirAll("/run/sshd", 0o755, "root", "root")
-				_, err := e.X.Run(ctx, system.C("sshd", "-t"))
-				return err
-			},
+			Validate: validateSSHD,
 			OnChange: reloadSSHD,
 		})
 	}
 	return engine.Step{
-		Name: "sshd-tailnet-only",
+		Name: "sshd-tailnet-only", NeedsAdminSSH: true,
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
 			if planPublicSSH(ctx, e).closed {
 				return present(e).Check(ctx, e)
@@ -281,10 +302,23 @@ func sshdTailnetOnlyStep() engine.Step {
 			if err != nil || !st.Exists {
 				return engine.Converged(), err
 			}
-			return engine.Pending("remove %s: public SSH opens again", sshdTailnetOnly), nil
+			return engine.Pending("Remove the sshd address restriction in %s.", sshdTailnetOnly), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
 			if planPublicSSH(ctx, e).closed {
+				if client, server, over := parseSSHConnection(e.SSHConnection); over && e.Cfg.PublicSSHMode() == config.PublicSSHClosed {
+					// An earlier proof still holds, but this session would lose
+					// its way back in. The LAN keeps access until a tailnet run.
+					// Not only the admin's: a deferred step would still let the
+					// firewall step remove the LAN rules.
+					addr, err := netip.ParseAddr(server)
+					if (err != nil || !addr.Unmap().IsLoopback()) && !readTailnetFacts(ctx, e).isTailnetAddr(server) {
+						return fmt.Errorf("host.firewall.public_ssh: closed would refuse your own connection from %s. SSH stays as it was. Run keelbox apply %s over Tailscale", client, e.Cfg.Box)
+					}
+				}
+				if err := requireAdmin(e); err != nil {
+					return err
+				}
 				return present(e).Apply(ctx, e)
 			}
 			if err := e.X.Remove(sshdTailnetOnly); err != nil {
@@ -299,8 +333,26 @@ func sshdTailnetOnlyStep() engine.Step {
 // laptop (which sets the Hetzner Cloud Firewall from it) and later runs on
 // the box. It defers while the config asks for closed without a proof.
 func publicSSHStateStep() engine.Step {
-	same := func(cur PublicSSHStatus, ok bool, p sshPlan) bool {
-		if !ok || cur.State != p.state() || (cur.Proof == nil) != (p.proof == nil) {
+	plan := func(ctx context.Context, e *engine.Env, ports []int) (sshPlan, error) {
+		p := planPublicSSH(ctx, e)
+		if !p.closed && e.Cfg.FirewallEnabled() {
+			s, err := readUFW(ctx, e)
+			if err != nil {
+				return p, err
+			}
+			// The firewall step opens ports without an owner policy.
+			s.active, s.denyIn = true, true
+			kept := slices.DeleteFunc(slices.Clone(ports), func(port int) bool {
+				return !slices.Contains(s.ssh, port) && !s.ownerSSH(port)
+			})
+			if note := s.sshRestriction(kept, false); note != "" {
+				p.restricted, p.reason = true, note
+			}
+		}
+		return p, nil
+	}
+	same := func(cur PublicSSHStatus, ok bool, p sshPlan, ports []int) bool {
+		if !ok || !slices.Equal(cur.Ports, ports) || cur.State != p.state() || (cur.Proof == nil) != (p.proof == nil) {
 			return false
 		}
 		return cur.Proof == nil || (cur.Proof.Address == p.proof.Address && cur.Proof.User == p.proof.User)
@@ -308,10 +360,17 @@ func publicSSHStateStep() engine.Step {
 	return engine.Step{
 		Name: "public-ssh-state",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			p := planPublicSSH(ctx, e)
+			ports, err := sshPorts(ctx, e)
+			if err != nil {
+				return engine.Status{}, err
+			}
+			p, err := plan(ctx, e, ports)
+			if err != nil {
+				return engine.Status{}, err
+			}
 			cur, ok := ReadPublicSSHStatus(e.X)
 			switch {
-			case !same(cur, ok, p):
+			case !same(cur, ok, p, ports):
 				return engine.Pending("record public SSH %s: %s", p.state(), p.reason), nil
 			case p.deferred != "":
 				return engine.Pending("close public SSH: %s", p.deferred), nil
@@ -319,9 +378,16 @@ func publicSSHStateStep() engine.Step {
 			return engine.Converged(), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			p := planPublicSSH(ctx, e)
-			if cur, ok := ReadPublicSSHStatus(e.X); !same(cur, ok, p) {
-				data, err := json.MarshalIndent(PublicSSHStatus{State: p.state(), Reason: p.reason, Proof: p.proof}, "", "  ")
+			ports, err := sshPorts(ctx, e)
+			if err != nil {
+				return err
+			}
+			p, err := plan(ctx, e, ports)
+			if err != nil {
+				return err
+			}
+			if cur, ok := ReadPublicSSHStatus(e.X); !same(cur, ok, p, ports) {
+				data, err := json.MarshalIndent(PublicSSHStatus{Ports: ports, State: p.state(), Reason: p.reason, Proof: p.proof}, "", "  ")
 				if err != nil {
 					return err
 				}
@@ -359,15 +425,63 @@ func PublicSSHOpen(x system.FS) string {
 	if inVM(x) {
 		return "open (to the host it runs on)"
 	}
-	return "open (LAN and internet)"
+	return "open subject to firewall rules"
+}
+
+// A private source is within the LAN exception only if the entire
+// prefix fits. A destination on a private network can still receive NAT.
+func lanSource(src string) bool {
+	if ip, err := netip.ParseAddr(src); err == nil {
+		return ip.IsPrivate()
+	}
+	p, err := netip.ParsePrefix(src)
+	return err == nil && slices.ContainsFunc(config.LANRanges, func(block string) bool {
+		lan := netip.MustParsePrefix(block)
+		return p.Bits() >= lan.Bits() && lan.Contains(p.Addr())
+	})
+}
+
+func (s ufwState) ownerOpen(port int, lan bool) bool {
+	for _, r := range s.rules {
+		if r.Unknown || !r.TCP(port) || r.Interface == "tailscale0" || s.localOnly(r) || managedInbound(r) || lan && lanSource(r.From) {
+			continue
+		}
+		if r.Action == "allow" || r.Action == "limit" {
+			return true
+		}
+	}
+	return false
 }
 
 // verifyPublicSSH reports the state, and when closed checks UFW and sshd
 // enforce it.
 func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
+	ports, err := sshPorts(ctx, e)
+	if err != nil {
+		return []engine.Finding{fail("host", "public-ssh", err.Error()+", then keelbox apply "+e.Cfg.Box)}
+	}
 	p := planPublicSSH(ctx, e)
 	mode := e.Cfg.PublicSSHMode()
+	lan := mode == config.PublicSSHLAN
+	var s ufwState
+	if e.Cfg.FirewallEnabled() {
+		s, err = readUFW(ctx, e)
+		s.unreadable = s.unreadable || err != nil
+	}
+	var restriction string
+	if s.active && s.denyIn {
+		restriction = s.sshRestriction(ports, p.closed && lan)
+	}
+	if s.unreadable {
+		restriction = "Cannot read UFW. Check sudo ufw status verbose, then run keelbox apply " + e.Cfg.Box + "."
+	}
 	if !p.closed {
+		if restriction != "" {
+			if s.unreadable || p.deferred != "" {
+				return []engine.Finding{fail("host", "public-ssh", strings.TrimSpace(restriction+" "+p.deferred))}
+			}
+			return []engine.Finding{warn("host", "public-ssh", restriction)}
+		}
 		if mode == config.PublicSSHOpen || !e.Cfg.Tailscale() || inVM(e.X) {
 			return []engine.Finding{ok("host", "public-ssh", PublicSSHOpen(e.X)+": "+p.reason)}
 		}
@@ -384,34 +498,60 @@ func verifyPublicSSH(ctx context.Context, e *engine.Env) []engine.Finding {
 		}
 		return []engine.Finding{finding("host", "public-ssh", detail)}
 	}
-	lan := mode == config.PublicSSHLAN
 	closed := "closed: "
-	if lan {
-		closed = "closed to the internet, open to the LAN: "
+	if lan && restriction != "" {
+		closed = "closed to the internet. LAN access depends on UFW. "
+	} else if lan {
+		closed = "closed to the internet, open to the LAN where UFW permits it: "
 	}
 	out := []engine.Finding{ok("host", "public-ssh", closed+p.reason)}
 	if e.Cfg.FirewallEnabled() {
-		s, _ := readUFW(ctx, e)
-		if s.ssh {
-			out = append(out, fail("host", "public-ssh-firewall", "ufw still admits 22/tcp from anywhere, so run keelbox apply "+e.Cfg.Box))
+		if s.unreadable {
+			out = append(out, fail("host", "public-ssh-firewall", restriction))
+		} else if len(s.ssh) > 0 {
+			var fixes []string
+			for _, port := range s.ssh {
+				fixes = append(fixes, fmt.Sprintf("sudo ufw delete allow %d/tcp", port))
+			}
+			out = append(out, fail("host", "public-ssh-firewall", "The UFW rule marked 'keelbox ssh' still admits "+sshPortList(s.ssh)+" from anywhere. After confirming tailnet access, run "+strings.Join(fixes, " && ")))
+		} else if open := slices.DeleteFunc(slices.Clone(ports), func(p int) bool { return !s.ownerOpen(p, lan) }); len(open) > 0 {
+			detail := "Your UFW rules still admit traffic on " + sshPortList(open) + " where sshd refuses logins. Check sudo ufw show added."
+			for _, port := range open {
+				rule := fmt.Sprintf("allow %d/tcp", port)
+				if strings.Contains("\n"+s.added+"\n", "\nufw "+rule+"\n") {
+					detail += " If 'ufw " + rule + "' was your temporary recovery rule, confirm a tailnet login before running sudo ufw delete " + rule + "."
+				}
+			}
+			out = append(out, warn("host", "public-ssh-firewall", detail+" To allow logins under your rules, set host.firewall.public_ssh: open and run keelbox apply "+e.Cfg.Box))
+		} else if lan && restriction != "" {
+			out = append(out, warn("host", "public-ssh-firewall", restriction))
 		} else {
 			out = append(out, ok("host", "public-ssh-firewall", map[bool]string{false: "ufw admits SSH only on tailscale0", true: "ufw admits SSH only on tailscale0 and from the LAN"}[lan]))
 		}
 	}
 	admin := e.Cfg.Users.Admin.Name
-	public, _ := system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=192.0.2.1,laddr=192.0.2.2,lport=22")
-	tailnet, _ := system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=100.64.0.1,laddr="+p.proof.Address+",lport=22")
-	fromLAN := ""
-	if lan {
-		fromLAN, _ = system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=192.168.1.10,laddr=192.0.2.2,lport=22")
-	}
-	switch {
-	case lan && strings.Contains(fromLAN, "denyusers *"):
-		out = append(out, fail("host", "public-ssh-sshd", "sshd refuses logins from the LAN, which host.firewall.public_ssh: lan keeps, so run keelbox apply "+e.Cfg.Box))
-	case strings.Contains(public, "denyusers *") && !strings.Contains(tailnet, "denyusers *"):
-		out = append(out, ok("host", "public-ssh-sshd", map[bool]string{false: "sshd refuses logins that do not arrive over the tailnet or loopback", true: "sshd refuses logins that do not arrive over the tailnet or loopback, or come from the LAN"}[lan]))
-	default:
-		out = append(out, fail("host", "public-ssh-sshd", "sshd's effective config does not refuse logins on public addresses, so run keelbox apply "+e.Cfg.Box))
+	for _, port := range ports {
+		public, pubErr := system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=192.0.2.1,laddr=192.0.2.2,lport="+fmt.Sprint(port))
+		tailnet, tailErr := system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=100.64.0.1,laddr="+p.proof.Address+",lport="+fmt.Sprint(port))
+		fromLAN := ""
+		var lanErr error
+		if lan {
+			fromLAN, lanErr = system.SSHDConfig(ctx, e.X, "-C", "user="+admin+",host=keelbox-check,addr=192.168.1.10,laddr=192.0.2.2,lport="+fmt.Sprint(port))
+		}
+		switch {
+		case pubErr != nil || tailErr != nil || lanErr != nil:
+			out = append(out, fail("host", "public-ssh-sshd", fmt.Sprintf("cannot read sshd on %d/tcp. Check sudo sshd -T, then keelbox apply %s", port, e.Cfg.Box)))
+		case lan && strings.Contains(fromLAN, "denyusers *"):
+			out = append(out, fail("host", "public-ssh-sshd", "sshd refuses private addresses despite host.firewall.public_ssh: lan. To restore access, "+adminApply(e)))
+		case strings.Contains(public, "denyusers *") && !strings.Contains(tailnet, "denyusers *"):
+			if lan && restriction != "" {
+				out = append(out, ok("host", "public-ssh-sshd", "sshd refuses internet logins. LAN access depends on UFW."))
+				continue
+			}
+			out = append(out, ok("host", "public-ssh-sshd", map[bool]string{false: "sshd refuses logins that do not arrive over the tailnet or loopback", true: "sshd refuses logins that do not arrive over the tailnet or loopback, or come from the LAN"}[lan]))
+		default:
+			out = append(out, fail("host", "public-ssh-sshd", "sshd's effective config does not refuse logins on public addresses. To restore the restriction, "+adminApply(e)))
+		}
 	}
 	return out
 }

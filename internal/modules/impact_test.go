@@ -228,7 +228,7 @@ func TestImpactDockerIO(t *testing.T) {
 			t.Errorf("a replaced daemon is not also a restart: %+v", it)
 		}
 	}
-	if rep == nil || !rep.Gate || !strings.Contains(rep.Detail, "docker.io containerd runc is replaced") || !strings.Contains(rep.Detail, "3 running containers (db, scratch, web) stop") {
+	if rep == nil || !rep.Gate || !rep.NeedsAdopt || !strings.Contains(rep.Detail, "docker.io containerd runc is replaced") || !strings.Contains(rep.Detail, "3 running containers (db, scratch, web) stop") {
 		t.Errorf("replaces: %+v", rep)
 	}
 }
@@ -237,6 +237,7 @@ func TestImpactExistingAgentAccount(t *testing.T) {
 	s := homeServer(t)
 	s.AddUser("agent", 1002)
 	s.groups["sudo"] = append(s.groups["sudo"], "agent")
+	s.groups["docker"] = []string{"agent"}
 	s.OK("getent passwd", "agent:x:1002:1002::/home/agent:/bin/bash\n")
 	s.OK("getent group", "sudo:x:27:agent\ndocker:x:990:agent\n")
 	var it *engine.ImpactItem
@@ -245,7 +246,7 @@ func TestImpactExistingAgentAccount(t *testing.T) {
 			it = &x
 		}
 	}
-	if it == nil || !it.Gate || !strings.Contains(it.Detail, "leaves the sudo and docker groups") {
+	if it == nil || !it.Gate || it.Account != "agent" || it.Reuse == "" || !strings.Contains(it.Detail, "Groups: docker, sudo") || !strings.Contains(it.Detail, "sudo lists a rule") {
 		t.Errorf("agent: %+v", it)
 	}
 }
@@ -431,5 +432,144 @@ func TestImpactUnattendedRestarts(t *testing.T) {
 	}
 	if it := find(items, "tailscaled"); it != nil {
 		t.Errorf("unattended_upgrades: false: %+v", it)
+	}
+}
+
+func TestImpactManagedAllowRemoval(t *testing.T) {
+	s := newSim(t)
+	const rules = "host: {firewall: {allow: [{name: media, port: 8096}, {port: 9000-9002, proto: udp, from: 192.168.1.5/32}]}}\n"
+	e := simEnv(t, s, testConfig(t, rules))
+	applyVia(t, e, overPublic, "admin")
+	s.ufwAdded = append(s.ufwAdded, "ufw allow 1234/tcp comment 'owner'")
+	cuts := func(extra string) []string {
+		var got []string
+		for _, it := range impactOf(t, s, extra) {
+			if it.Group == engine.ImpactCuts && it.Gate && it.Keep != nil {
+				got = append(got, it.Subject+" "+fromWhere(*it.Keep))
+				if !strings.Contains(it.Detail, fromWhere(*it.Keep)) {
+					t.Errorf("Review omitted who loses access. Got %+v.", it)
+				}
+			}
+		}
+		sort.Strings(got)
+		return got
+	}
+	if got := strings.Join(cuts(""), ", "); got != "8096/tcp the LAN, 9000-9002/udp 192.168.1.5/32" {
+		t.Errorf("Review must list each lost permission once, even without listeners. Got %q.", got)
+	}
+	if got := cuts(strings.Replace(rules, "media", "renamed", 1)); len(got) != 0 {
+		t.Errorf("A new label does not cut off access. Got %v.", got)
+	}
+}
+
+func TestImpactPortForwards(t *testing.T) {
+	s := newSim(t)
+	s.OK("iptables -w 10 -t nat -S", `
+-A DOCKER -p tcp --dport 8181 -j DNAT --to-destination 172.17.0.2:80
+-A DOCKER-INGRESS -p tcp --dport 8182 -j DNAT --to-destination 172.17.0.3:80
+-A OUTPUT -p tcp --dport 8183 -j DNAT --to-destination 10.1.0.2:80
+-A PREROUTING -i tailscale0 -p tcp --dport 8184 -j DNAT --to-destination 10.1.0.2:80
+-A PREROUTING ! -i docker0 -p tcp -m tcp --dport 8443 -m comment --comment "old --dport 123" -j DNAT --to-destination 10.1.0.3:443
+-A MY-VM -p udp -m multiport --dports 53,5353 -j DNAT --to-destination 10.1.0.4
+-A POSTROUTING -j MASQUERADE`)
+	s.OK("ip6tables -w 10 -t nat -S", "-A PREROUTING -p tcp --dport 2222 -j DNAT --to-destination [fd00::2]:22")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Group == engine.ImpactCuts && it.Module == "runtime" {
+			cuts = append(cuts, it.Subject+" "+it.Detail)
+		}
+	}
+	if len(cuts) != 3 {
+		t.Fatalf("Want only the owner's three forwards, got %v", cuts)
+	}
+	for _, want := range []string{"8443/tcp", "10.1.0.3:443", "53,5353/udp", "10.1.0.4", "2222/tcp", "[fd00::2]:22"} {
+		if !strings.Contains(strings.Join(cuts, "\n"), want) {
+			t.Errorf("Missing %s in %v", want, cuts)
+		}
+	}
+	s.Fail("ip6tables -w 10 -t nat -S")
+	var report string
+	for _, it := range impactOf(t, s, "") {
+		if it.Group == engine.ImpactCuts {
+			report += it.Subject + " " + it.Detail + "\n"
+		}
+	}
+	if !strings.Contains(report, "could not check") || !strings.Contains(report, "ip6tables") || !strings.Contains(report, "10.1.0.3:443") {
+		t.Errorf("One unreadable family: %s", report)
+	}
+	for _, it := range impactOf(t, s, "runtime: {docker: false}\n") {
+		if it.Module == "runtime" && it.Group == engine.ImpactCuts {
+			t.Errorf("No guard: %+v", it)
+		}
+	}
+}
+
+func TestImpactForwardRoutes(t *testing.T) {
+	s := homeServer(t)
+	s.OK("iptables -w 10 -t nat -S", `
+-A KUBE-SEP-API -p tcp -j DNAT --to-destination 192.0.2.11:6443
+-A PREROUTING -p tcp -j DNAT --to-destination 127.0.0.53:53
+-A KUBE-SEP-ONE -p tcp -j DNAT --to-destination 10.1.0.1:8000
+-A PREROUTING -j DNAT --to-destination 10.1.0.2
+-A PREROUTING -j DNAT --to-destination 10.1.0.3:80
+-A KUBE-SEP-TWO -j DNAT --to-destination 10.1.0.4:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.5:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.6:80
+-A PREROUTING -j DNAT --to-destination 10.1.0.7-10.1.0.9`)
+	s.OK("ip6tables -w 10 -t nat -S", `
+-A KUBE-SEP-V6 -j DNAT --to-destination [fd00::1]:80
+-A PREROUTING -j DNAT --to-destination fd00::2`)
+	s.OK("docker -H "+inventory.DockerSocket+" network ls", "abc\n")
+	s.OK("docker -H "+inventory.DockerSocket+" network inspect", "lxdbr7\n")
+	s.OK("ip route get 192.0.2.11", "local 192.0.2.11 dev lo src 192.0.2.11 uid 0\n    cache <local>\n")
+	s.OK("ip route get 127.0.0.53", "local 127.0.0.53 dev lo src 127.0.0.1 uid 0\n    cache <local>\n")
+	s.OK("ip route get 10.1.0.1", "10.1.0.1 dev cali123 src 10.1.0.254")
+	s.OK("ip route get 10.1.0.2", "10.1.0.2 via 10.1.0.1 dev enp1s0")
+	s.OK("ip route get 10.1.0.3", "10.1.0.3 dev lxdbr7")
+	s.OK("ip route get 10.1.0.4", "10.1.0.4 dev br-custom")
+	s.Fail("ip route get 10.1.0.5")
+	s.OK("ip route get 10.1.0.6", "unreachable")
+	s.OK("ip route get fd00::1", "fd00::1 dev cni0 metric 256")
+	s.OK("ip route get fd00::2", "fd00::2 dev wg0")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Subject == "DNAT" {
+			cuts = append(cuts, it.Detail)
+		}
+	}
+	if len(cuts) != 5 || s.Ran("ip route get 10.1.0.7") {
+		t.Errorf("Want only the discovered Docker bridge, br-, failed, unknown and range: %v", cuts)
+	}
+	for _, want := range []string{"10.1.0.3:80", "10.1.0.4:80", "10.1.0.5:80", "10.1.0.6:80", "10.1.0.7-10.1.0.9"} {
+		if !strings.Contains(strings.Join(cuts, "\n"), want) {
+			t.Errorf("Missing %s in %v", want, cuts)
+		}
+	}
+}
+
+func TestImpactManyForwardRoutes(t *testing.T) {
+	s := newSim(t)
+	s.OK("iptables -w 10 -t nat -S", strings.Repeat("-A KUBE-SEP-ONE -j DNAT --to-destination 10.1.0.1:80\n", 105))
+	s.Fail("ip route get 10.1.0.1")
+	var cuts []string
+	for _, it := range engine.Gated(impactOf(t, s, "")) {
+		if it.Subject == "DNAT" {
+			cuts = append(cuts, it.Detail)
+			if !strings.Contains(it.Hint, "before the first apply") {
+				t.Errorf("Misleading guard opt-out: %s", it.Hint)
+			}
+		}
+	}
+	if len(cuts) != 6 || !strings.Contains(cuts[5], "100 more") {
+		t.Errorf("Want five forwards and a count, got %d items", len(cuts))
+	}
+	n := 0
+	for _, c := range s.Calls {
+		if c.String() == "ip route get 10.1.0.1" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("Got %d lookups for one address", n)
 	}
 }

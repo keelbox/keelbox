@@ -26,7 +26,7 @@ In return you run and pay for the machine, and the [security model](../security-
 
 keelbox works on either. A box can be a cloud server, a VM on your own computer, a home server, or an LXC container with nesting and the TUN device. The VM or container keeps the agent off your own computer, and keelbox sets up what goes inside it:
 
-- the agent in its own account without sudo, with its own rootless Docker, apart from your admin account;
+- the agent in a separate account with rootless Docker and checks for sudo grants by default,
 - key-only SSH, a firewall and Tailscale, with public SSH closed once the tailnet works;
 - tmux sessions that come back after a reboot, with Claude Code and Codex conversations reopened;
 - previews, backups, notifications, and unattended security updates, also from the vendor repositories keelbox adds, with a reboot at night when one needs it;

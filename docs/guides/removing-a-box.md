@@ -9,19 +9,19 @@ keelbox forget acme     # any other machine: stop managing it from this computer
 
 ## Delete a cloud server
 
-destroy first looks for work that exists only on the box:
+Push your work or copy it off before deletion. Check for overlooked files even when destroy finds nothing. Keep secrets out of Git.
 
 ```text
-~/projects on devbox holds work that exists nowhere else:
+~/projects on acme may hold work that exists nowhere else:
   shop   not a git repository
   api    3 uncommitted changes, 2 commits not pushed
   notes  no remote
 ? Delete this work with the server? [y/N]
 ```
 
-It checks git in each directory directly under the agent's `~/projects`, nothing else: not other directories, Docker volumes, databases, stashes or ignored files. To keep work, push it as the agent (`keelbox ssh acme`) or copy it off first. If it finds work, or the box does not answer, it asks, with No preselected. Then you type the box name.
+The check covers up to 50 entries in `~/projects`, including hidden directories, loose files and parents of nested repositories. Git reports changes, ignored paths such as `.env`, stashes, missing remotes and unpushed commits. Ignored build output and `node_modules` do not count. Remote-tracking refs may be stale or point back to the box. It flags unscanned worktrees unless Git marks them prunable. Doctor omits hidden entries and loose files from warnings. Destroy asks about unchecked work. Check symlinks, other files, Docker volumes and databases yourself.
 
-`--yes` skips typing the name. `--discard-work` skips the check. Without a terminal, work found or a failed check stops deletion even with `--yes`. An agent gets the command for the owner to run on their terminal.
+A missing directory counts as empty. Unreadable, incomplete or older scans count as unknown. Unknown results or detected work prompt for confirmation (default No) and stop unattended deletion. `--yes` skips typing the name. `--discard-work` skips the check.
 
 For a [local VM](mac-vm.md), start it first with `keelbox start acme`. The same check asks `Delete this work with the VM?`.
 
@@ -32,9 +32,9 @@ For a [local VM](mac-vm.md), start it first with `keelbox start acme`. The same 
 | DigitalOcean | the Droplet, the firewall `keelbox-acme` and the tags keelbox made |
 | Google Cloud | the VM and its disk, the firewall rules `keelbox-acme-allow` and `keelbox-acme-deny`, and the address `keelbox-acme` |
 
-destroy deletes only resources that carry keelbox's label, tag or description for this box. A resource of the same name that keelbox did not make stops the command and is left alone. On a parked box, it deletes the snapshot, after asking `Delete it without knowing?`. On AWS, while Lightsail is still making a snapshot of the box, destroy changes nothing and says when to run it again.
+Only resources marked for this box are deleted. Unmarked namesakes stop deletion. For a parked box, destroy asks `Delete it without knowing?` before deleting the snapshot. On AWS, destroy stops while Lightsail is making a snapshot. Run it again once the snapshot finishes.
 
-Afterwards the config stays, and `keelbox ls` shows `server destroyed` (`VM destroyed` for a VM). `keelbox up acme` creates a new, empty server from it; `keelbox forget acme` removes it.
+The config stays. `keelbox ls` shows `server destroyed` or `VM destroyed`. `keelbox up acme` creates an empty replacement.
 
 ## Forget a box
 
@@ -67,6 +67,12 @@ units=$(ls keelbox-*.timer keelbox-*.path keelbox-*.service 2>/dev/null)
 sudo systemctl disable --now $units
 sudo rm -f $units
 sudo systemctl daemon-reload
+
+# Removing the Docker guard can expose published ports. Close them first.
+# Remove both jumps, both guard chains and the bridge cache. Drop only
+# empty, unreferenced DOCKER-USER chains created by keelbox this boot.
+guard=/usr/local/lib/keelbox/docker-user-guard.sh
+if [ -x "$guard" ]; then sudo "$guard" remove; fi
 
 # remove keelbox's files and state
 sudo rm -rf /etc/keelbox /var/lib/keelbox /var/lib/keelbox-preview /var/cache/keelbox \

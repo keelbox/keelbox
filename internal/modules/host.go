@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,11 +29,11 @@ var BasePackages = []string{
 	"ca-certificates", "curl", "gnupg", "jq", "git", "openssh-server",
 	"build-essential", "pkg-config", "unzip", "zip", "xz-utils", "zstd",
 	"tmux", "ncurses-term", "kitty-terminfo", "htop", "ripgrep", "fd-find", "ncdu",
-	"bubblewrap", "socat", "file", "python3-pil", "unattended-upgrades", "ufw", "nftables", "locales", "acl",
+	"bubblewrap", "socat", "file", "python3-pil", "unattended-upgrades", "nftables", "locales", "acl",
 }
 
 const (
-	sshdDropIn   = "/etc/ssh/sshd_config.d/01-keelbox.conf"
+	sshdDropIn   = system.SSHDDropIn
 	sysctlFile   = "/etc/sysctl.d/60-keelbox.conf"
 	uuLocalFile  = "/etc/apt/apt.conf.d/52keelbox-unattended-upgrades"
 	uuPeriodic   = "/etc/apt/apt.conf.d/21keelbox-auto-upgrades"
@@ -77,9 +78,21 @@ fs.inotify.max_user_instances = 1024
 func (h Host) Steps(e *engine.Env) []engine.Step {
 	c := e.Cfg
 	steps := []engine.Step{
+		accountCheckStep(),
+		accessCheckStep(),
 		staleDownloadsStep(),
+		newSSHDStep(c.Users.Agent.Name),
 		engine.PackagesStep("packages", func(e *engine.Env) []string {
-			return append(append([]string(nil), BasePackages...), e.Cfg.Host.Packages...)
+			pkgs := slices.Clone(BasePackages)
+			if e.Cfg.FirewallEnabled() {
+				pkgs = append(pkgs, "ufw")
+			}
+			for _, pkg := range e.Cfg.Host.Packages {
+				if pkg != "ufw" {
+					pkgs = append(pkgs, pkg)
+				}
+			}
+			return pkgs
 		}),
 		bwrapProfileStep(),
 		terminfoStep(),
@@ -109,31 +122,29 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 
 	admin, agent := c.Users.Admin, c.Users.Agent
 	steps = append(steps,
-		userStep("admin-user", admin.Name),
+		userStep("admin", admin),
 		groupMemberStep("admin-sudo-group", admin.Name, "sudo", true),
-		engine.FileStep("admin-sudoers", engine.File{
-			Path: adminSudoers, Mode: 0o440,
-			Content:  []byte(fmt.Sprintf("# Managed by keelbox. The admin account has no password, so sudo cannot ask for one.\n%s ALL=(ALL:ALL) NOPASSWD:ALL\n", admin.Name)),
-			Validate: visudo(adminSudoers),
-		}),
+		sudoersStep("admin-sudoers", adminSudoers, adminRuleHeader, admin.Name, false),
 		authorizedKeysDir("admin-ssh-dir", e.AdminUser()),
 		authorizedKeysStep("admin-ssh-keys", e.AdminUser(), admin.SSHAuthorizedKeys),
-		userStep("agent-user", agent.Name),
+		userStep("agent", agent.Account),
+	)
+	if c.AgentSudo() {
+		steps = append(steps, sudoersStep("agent-sudoers", agentSudoers, agentRuleHeader, agent.Name, false))
+	} else {
+		steps = append(steps, sudoersStep("agent-no-sudoers", agentSudoers, agentRuleHeader, agent.Name, true))
+		if e.Adopt {
+			steps = append(steps, groupMemberStep("agent-not-sudo", agent.Name, "sudo", false), groupMemberStep("agent-not-in-docker-group", agent.Name, "docker", false))
+		}
+		steps = append(steps, agentAccessStep())
+	}
+	steps = append(steps,
 		authorizedKeysDir("agent-ssh-dir", e.AgentUser()),
 		authorizedKeysStep("agent-ssh-keys", e.AgentUser(), agent.SSHAuthorizedKeys),
 		lingerStep(agent.Name),
 	)
 	steps = append(steps, agentSchedulerSteps(agent.Name)...)
 	steps = append(steps, agentLimitsSteps(e)...)
-	if c.AgentSudo() {
-		steps = append(steps, engine.FileStep("agent-sudoers", engine.File{
-			Path: agentSudoers, Mode: 0o440,
-			Content:  []byte(fmt.Sprintf("# Managed by keelbox: users.agent.permissions is full.\n%s ALL=(ALL:ALL) NOPASSWD:ALL\n", agent.Name)),
-			Validate: visudo(agentSudoers),
-		}))
-	} else {
-		steps = append(steps, absentStep("agent-no-sudoers", agentSudoers), groupMemberStep("agent-not-sudo", agent.Name, "sudo", false))
-	}
 	steps = append(steps, sshdStep(agent.Name), cloudInitKeepStep())
 	steps = append(steps, rootNotExpiredStep(), bootstrapSudoersStep())
 	if c.LockCloudUser() {
@@ -141,9 +152,15 @@ func (h Host) Steps(e *engine.Env) []engine.Step {
 	}
 	steps = append(steps, sshdTailnetOnlyStep())
 	if c.FirewallEnabled() {
-		steps = append(steps, firewallStep(), firewallAllowStep())
+		steps = append(steps, firewallStep())
 	}
+	// Record the SSH decision before adding any new LAN permissions.
+	// A rule added later cannot have protected the incoming session
+	// when we decided whether to remove the public rule.
 	steps = append(steps, publicSSHStateStep())
+	if c.FirewallEnabled() {
+		steps = append(steps, firewallAllowStep())
+	}
 	return append(steps, agentNetSteps(agent.Name)...)
 }
 
@@ -382,27 +399,46 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%dM", n>>20)
 }
 
-func userStep(step, name string) engine.Step {
+func userStep(role string, a config.Account) engine.Step {
+	name := a.Name
 	return engine.Step{
-		Name: step,
+		Name: role + "-user",
 		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			_, err := e.X.LookupUser(name)
+			u, err := e.X.LookupUser(name)
 			if errors.Is(err, system.ErrNoUser) {
 				return engine.Pending("create user %s", name), nil
 			}
-			return engine.Converged(), err
+			if err != nil {
+				return engine.Status{}, err
+			}
+			if record, _ := readAccountRecord(e, role); record == accountRecord(u) {
+				return engine.Converged(), nil
+			}
+			return engine.Pending("record %s as the %s account", name, role), nil
 		},
 		Apply: func(ctx context.Context, e *engine.Env) error {
-			// New accounts get no password (useradd leaves it locked), so the
-			// only way in is an SSH key.
-			args := []string{"--create-home", "--shell", "/bin/bash"}
-			if system.Succeeds(ctx, e.X, system.C("getent", "group", name)) {
-				args = append(args, "--gid", name)
-			} else {
-				args = append(args, "--user-group")
+			u, err := e.X.LookupUser(name)
+			if errors.Is(err, system.ErrNoUser) {
+				args := []string{"--create-home", "--shell", "/bin/bash"}
+				if system.Succeeds(ctx, e.X, system.C("getent", "group", name)) {
+					args = append(args, "--gid", name)
+				} else {
+					args = append(args, "--user-group")
+				}
+				if _, err := e.X.Run(ctx, system.C("useradd", append(args, name)...)); err != nil {
+					return err
+				}
+				u, err = e.X.LookupUser(name)
+			} else if it := accountReview(ctx, e, role, a); it != nil && it.Gate {
+				return errors.New(it.Detail + ". " + it.Hint)
 			}
-			_, err := e.X.Run(ctx, system.C("useradd", append(args, name)...))
-			return err
+			if err != nil {
+				return fmt.Errorf("cannot find %s. Check getent passwd %s", name, name)
+			}
+			if err := e.X.WriteFile(accountPath(role), []byte(accountRecord(u)), 0600, "root", "root"); err != nil {
+				return fmt.Errorf("record %s: %w. Check sudo ls -ld /etc/keelbox and run keelbox apply %s", name, err, e.Cfg.Box)
+			}
+			return nil
 		},
 	}
 }
@@ -442,6 +478,9 @@ func groupMemberStep(step, user, group string, want bool) engine.Step {
 				_, err = e.X.Run(ctx, system.C("usermod", "-aG", group, user))
 			} else {
 				_, err = e.X.Run(ctx, system.C("gpasswd", "-d", user, group))
+				if err != nil {
+					return fmt.Errorf("could not remove %s from %s. Run %s", user, group, adminCommand(e, groupRemoval(ctx, e, group)))
+				}
 			}
 			return err
 		},
@@ -480,6 +519,47 @@ func AuthorizedKeys(u system.User, keys []string) engine.Block {
 	}
 }
 
+func validateSSHD(ctx context.Context, e *engine.Env) error {
+	_ = e.X.MkdirAll("/run/sshd", 0o755, "root", "root")
+	if _, err := e.X.Run(ctx, system.C("sshd", "-t")); err != nil {
+		return err
+	}
+	eff, _, err := system.SSHSettings(ctx, e.X, e.SSHConnection)
+	if err != nil {
+		return err
+	}
+	_, err = loginPolicy(ctx, e, eff)
+	return err
+}
+
+// The exact 0.7.0 drop-in proves account ownership on upgrades. This
+// file can predate account creation, so distinguish it even after a retry.
+func initialSSHFile(agent string) engine.File {
+	content := sshdConfig(agent) + "# Written before OpenSSH Server was installed.\n"
+	return engine.File{Path: sshdDropIn, Content: []byte(content), Mode: 0o644}
+}
+
+// Ubuntu can start SSH during package installation. Put the drop-in in
+// place first, including on a retry after apt failed.
+func newSSHDStep(agent string) engine.Step {
+	s := engine.FileStep("sshd-before-install", initialSSHFile(agent))
+	check := s.Check
+	s.Check = func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+		if e.SSHConnection != "" {
+			return engine.Converged(), nil
+		}
+		if _, _, first, err := system.InspectSSH(ctx, e.X, ""); err != nil || !first {
+			return engine.Converged(), err
+		}
+		st, err := check(ctx, e)
+		if !st.OK && err == nil {
+			st.Detail = "Require keys before OpenSSH Server starts."
+		}
+		return st, err
+	}
+	return s
+}
+
 // sshdStep hardens sshd with a drop-in. It refuses to apply unless the admin
 // account already has a key, validates with sshd -t and rolls back on
 // failure, and reloads rather than restarts so open sessions survive. It
@@ -488,23 +568,43 @@ func AuthorizedKeys(u system.User, keys []string) engine.Block {
 func sshdStep(agent string) engine.Step {
 	f := engine.File{
 		Path: sshdDropIn, Content: []byte(sshdConfig(agent)), Mode: 0o644,
-		Validate: func(ctx context.Context, e *engine.Env) error {
-			_ = e.X.MkdirAll("/run/sshd", 0o755, "root", "root")
-			_, err := e.X.Run(ctx, system.C("sshd", "-t"))
-			return err
-		},
+		Validate: validateSSHD,
 		// Reload acts only on a running unit; with socket activation a
 		// stopped ssh.service reads the new config when the next connection
 		// starts it.
 		OnChange: reloadSSHD,
 	}
 	s := engine.FileStep("sshd-hardening", f)
+	s.NeedsAdminSSH = true
+	check := s.Check
+	s.Check = func(ctx context.Context, e *engine.Env) (engine.Status, error) {
+		st, err := check(ctx, e)
+		if !st.OK && err == nil {
+			if initial, err := engine.FileStep(s.Name, initialSSHFile(agent)).Check(ctx, e); initial.OK || err != nil {
+				return initial, err
+			}
+		}
+		return st, err
+	}
 	apply := s.Apply
 	s.Apply = func(ctx context.Context, e *engine.Env) error {
+		eff, _, err := system.SSHSettings(ctx, e.X, e.SSHConnection)
+		if err != nil {
+			return err
+		}
+		if err := checkLogins(ctx, e, eff); err != nil {
+			return err
+		}
+		if e.Cfg.Target.SSH.User == "root" {
+			return engine.Defer("The configured login still uses root. %s", switchLogin(e))
+		}
+		if err := requireAdmin(e); err != nil {
+			return err
+		}
 		admin := e.AdminUser()
 		data, err := e.FS(admin.Name).ReadFile(admin.Home + "/.ssh/authorized_keys")
 		if err != nil || !hasKey(string(data)) {
-			return fmt.Errorf("refusing to disable SSH passwords: %s has no authorized SSH key yet", admin.Name)
+			return fmt.Errorf("refusing to disable SSH passwords: %s has no authorised SSH key. Set users.admin.ssh_authorized_keys and run keelbox apply %s", admin.Name, e.Cfg.Box)
 		}
 		return apply(ctx, e)
 	}
@@ -521,125 +621,11 @@ func hasKey(authorized string) bool {
 	return false
 }
 
-// ufwRules are the rules keelbox converges, as `ufw status` prints them.
-type ufwState struct {
-	active, denyIn, allowOut, ssh, tailnet bool
-	unreadable                             bool
-}
-
-func readUFW(ctx context.Context, e *engine.Env) (ufwState, error) {
-	out, err := system.Output(ctx, e.X, system.C("ufw", "status", "verbose"))
-	if err != nil {
-		return ufwState{unreadable: true}, nil // apply can install ufw
-	}
-	var s ufwState
-	for _, l := range strings.Split(out, "\n") {
-		l = strings.TrimSpace(l)
-		f := strings.Fields(l)
-		switch {
-		case l == "Status: active":
-			s.active = true
-		case strings.HasPrefix(l, "Default:"):
-			s.denyIn = strings.Contains(l, "deny (incoming)")
-			s.allowOut = strings.Contains(l, "allow (outgoing)")
-		case len(f) >= 4 && f[0] == "22/tcp" && f[1] == "ALLOW" && f[2] == "IN" && f[3] == "Anywhere":
-			s.ssh = true
-		case strings.Contains(l, "on tailscale0") && strings.Contains(l, "ALLOW IN"):
-			s.tailnet = true
-		}
-	}
-	return s, nil
-}
-
-func (s ufwState) finding(e *engine.Env, mod, check string) engine.Finding {
-	fix := ", so run keelbox apply " + e.Cfg.Box
-	switch {
-	case s.unreadable:
-		return fail(mod, check, "could not read the firewall policy with ufw status verbose"+fix)
-	case !s.active:
-		return fail(mod, check, "ufw is inactive"+fix)
-	case !s.denyIn:
-		return fail(mod, check, "ufw does not deny incoming traffic by default"+fix)
-	}
-	return ok(mod, check, "ufw active, default deny incoming")
-}
-
-// firewallStep enables UFW: deny inbound, allow outbound, allow SSH unless
-// public SSH is closed (planPublicSSH), and everything on tailscale0.
-// Existing rules are kept. The system Docker daemon's port forwarding
-// bypasses UFW; the DOCKER-USER guard in runtime covers it. Rootless ports
-// are ordinary sockets.
-func firewallStep() engine.Step {
-	want := func(e *engine.Env, s ufwState, closed bool) []string {
-		var p []string
-		if !s.denyIn {
-			p = append(p, "default deny incoming")
-		}
-		if !s.allowOut {
-			p = append(p, "default allow outgoing")
-		}
-		if !closed && !s.ssh {
-			p = append(p, "allow 22/tcp")
-		}
-		if closed && s.ssh {
-			p = append(p, "remove public 22/tcp")
-		}
-		if e.Cfg.Tailscale() && !s.tailnet {
-			p = append(p, "allow in on tailscale0")
-		}
-		if !s.active {
-			p = append(p, "enable")
-		}
-		return p
-	}
-	return engine.Step{
-		Name: "firewall",
-		Check: func(ctx context.Context, e *engine.Env) (engine.Status, error) {
-			s, err := readUFW(ctx, e)
-			if err != nil {
-				return engine.Status{}, err
-			}
-			if p := want(e, s, planPublicSSH(ctx, e).closed); len(p) > 0 {
-				return engine.Pending("ufw: %s", strings.Join(p, ", ")), nil
-			}
-			return engine.Converged(), nil
-		},
-		Apply: func(ctx context.Context, e *engine.Env) error {
-			s, err := readUFW(ctx, e)
-			if err != nil {
-				return err
-			}
-			closed := planPublicSSH(ctx, e).closed
-			cmds := [][]string{{"default", "deny", "incoming"}, {"default", "allow", "outgoing"}}
-			// The tailnet rule goes first, so closing never leaves a moment
-			// with no way in.
-			if e.Cfg.Tailscale() {
-				cmds = append(cmds, []string{"allow", "in", "on", "tailscale0", "comment", "keelbox tailnet"})
-			}
-			if !closed {
-				cmds = append(cmds, []string{"allow", "22/tcp", "comment", "keelbox ssh"})
-			} else if s.ssh {
-				cmds = append(cmds, []string{"delete", "allow", "22/tcp"})
-			}
-			cmds = append(cmds, []string{"--force", "enable"})
-			for _, args := range cmds {
-				if _, err := e.X.Run(ctx, system.C("ufw", args...)); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}
-}
-
 // AfterApplyChecks reports access settings that can still differ after
 // apply has put keelbox's files and group memberships in place.
 func AfterApplyChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 	out := SSHDChecks(ctx, e)
-	if !e.Cfg.AgentSudo() {
-		out = append(out, verifyAgentSudo(ctx, e))
-	}
-	return out
+	return append(out, agentAccess(ctx, e)...)
 }
 
 // SSHDChecks reads the effective settings for doctor and the warnings at
@@ -650,6 +636,9 @@ func SSHDChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 		return []engine.Finding{fail("host", "sshd-effective", "sshd -T failed: "+err.Error()+". Correct the SSH configuration in "+adminCommand(e, "sudo sshd -t && sudo systemctl reload ssh"))}
 	}
 	var out []engine.Finding
+	if review, _ := loginPolicy(ctx, e, eff); review.agentWarning != "" {
+		out = append(out, warn("host", "agent-ssh", review.agentWarning))
+	}
 	user := e.Cfg.Users.Agent.Name
 	for _, c := range []struct{ check, key, want, problem string }{
 		{"ssh-password-auth", "passwordauthentication", "no", "SSH password authentication is on"},
@@ -674,10 +663,13 @@ func SSHDChecks(ctx context.Context, e *engine.Env) []engine.Finding {
 			out = append(out, ok("host", c.check, setting))
 			continue
 		}
-		fix := ", so run keelbox apply " + e.Cfg.Box
+		fix := ". To apply the SSH settings, " + adminApply(e)
+		if e.Cfg.Target.SSH.User == "root" {
+			fix = ". " + switchLogin(e)
+		}
 		if p := sshdOverride(e, c.key, c.want); p != "" {
 			fix = " because " + p + " overrides " + sshdDropIn + ". Remove the setting with " + adminCommand(e, "sudoedit "+commandPath(p)+", then sudo sshd -t && sudo systemctl reload ssh")
-		} else if data, _ := e.X.ReadFile(sshdDropIn); string(data) == sshdConfig(user) {
+		} else if st, _ := sshdStep(user).Check(ctx, e); st.OK {
 			fix = " despite " + sshdDropIn + ". As owner, check the main file and its includes for " + c.key + " with " + adminCommand(e, "sudoedit /etc/ssh/sshd_config, then sudo sshd -t && sudo systemctl reload ssh")
 		}
 		finding := fail
@@ -735,7 +727,14 @@ func (Host) Verify(ctx context.Context, e *engine.Env) []engine.Finding {
 	listening := system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.socket")) ||
 		system.Succeeds(ctx, e.X, system.C("systemctl", "is-active", "--quiet", "ssh.service"))
 	if listening {
-		out = append(out, ok("host", "ssh-listening", "ssh.socket or ssh.service active"))
+		ports, err := sshPorts(ctx, e)
+		if err != nil {
+			out = append(out, fail("host", "ssh-listening", err.Error()+", then keelbox apply "+e.Cfg.Box))
+		} else if rec, recorded := ReadPublicSSHStatus(e.X); recorded && len(rec.Ports) > 0 && !slices.Equal(ports, rec.Ports) {
+			out = append(out, fail("host", "ssh-listening", "SSH ports changed to "+sshPortList(ports)+". Review sudo sshd -T and run keelbox apply "+e.Cfg.Box))
+		} else {
+			out = append(out, ok("host", "ssh-listening", "ssh.socket or ssh.service active on "+sshPortList(ports)))
+		}
 	} else {
 		out = append(out, fail("host", "ssh-listening", "neither ssh.socket nor ssh.service is active. From the console on "+e.Cfg.Box+", run sudo systemctl enable --now ssh.socket"))
 	}

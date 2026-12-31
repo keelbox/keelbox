@@ -40,7 +40,7 @@
 
 ## Hard constraints
 - keelbox never collects, stores, proxies or automates Claude/OpenAI sign-in or tokens. Login is the user's ceremony: `keelbox login` only starts each vendor's own flow on the user's terminal and reads nothing that passes through.
-- Defaults are hardened: no SSH passwords, no root login, firewall on, agent without sudo or Docker-group access, services on loopback.
+- Defaults are hardened: no SSH passwords, no root login, firewall on, checks for agent sudo grants, privileged groups and system Docker socket access, services on loopback.
 - Never describe a box or agent as secure, safe, sandboxed or contained in an absolute sense. State what is enforced and what is not, as `docs/security-model.md` does.
 - Secrets travel by file path, never on command lines, in output or in the logbook.
 

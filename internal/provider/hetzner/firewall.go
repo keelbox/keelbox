@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/keelbox/keelbox/internal/config"
+	"github.com/keelbox/keelbox/internal/provider"
 )
 
 // The box's Cloud Firewall (docs/adr/0022-hetzner-cloud-firewall.md): one
@@ -28,20 +29,24 @@ var anywhere = []string{"0.0.0.0/0", "::/0"}
 func FirewallName(box string) string { return "keelbox-" + box }
 
 // FirewallRules are the inbound rules for a box.
-func FirewallRules(publicSSH bool) []FirewallRule {
+func FirewallRules(publicSSH bool, sshPorts ...int) []FirewallRule {
 	rules := []FirewallRule{{Direction: "in", Protocol: "udp", Port: TailscalePort, SourceIPs: anywhere, Description: "Tailscale direct connections"}}
 	if publicSSH {
-		rules = append(rules, FirewallRule{Direction: "in", Protocol: "tcp", Port: "22", SourceIPs: anywhere,
-			Description: "SSH until keelbox reaches the box over the tailnet"})
+		for _, p := range provider.SSHPorts(sshPorts) {
+			rules = append(rules, FirewallRule{Direction: "in", Protocol: "tcp", Port: fmt.Sprint(p), SourceIPs: anywhere,
+				Description: "SSH until keelbox reaches the box over the tailnet"})
+		}
 	}
 	return rules
 }
 
 // HasPublicSSH reports whether a firewall admits SSH from anywhere.
-func HasPublicSSH(f *Firewall) bool {
-	for _, r := range f.Rules {
-		if r.Direction == "in" && r.Protocol == "tcp" && r.Port == "22" {
-			return true
+func HasPublicSSH(f *Firewall, sshPorts ...int) bool {
+	for _, port := range provider.SSHPorts(sshPorts) {
+		for _, r := range f.Rules {
+			if r.Direction == "in" && r.Protocol == "tcp" && r.Port == fmt.Sprint(port) {
+				return true
+			}
 		}
 	}
 	return false
@@ -92,7 +97,7 @@ func FindFirewall(ctx context.Context, cl *Client, box string) (*Firewall, error
 // serverID is not 0, attached to the server. publicSSH nil keeps the
 // current SSH rule (SSH is admitted on a new firewall). It returns the
 // firewall and a description of each change made.
-func EnsureFirewall(ctx context.Context, cl *Client, c *config.Config, serverID int64, publicSSH *bool) (*Firewall, []string, error) {
+func EnsureFirewall(ctx context.Context, cl *Client, c *config.Config, serverID int64, publicSSH *bool, sshPorts ...int) (*Firewall, []string, error) {
 	var changes []string
 	f, err := FindFirewall(ctx, cl, c.Box)
 	if err != nil {
@@ -112,25 +117,34 @@ func EnsureFirewall(ctx context.Context, cl *Client, c *config.Config, serverID 
 		if serverID != 0 {
 			to = []FirewallResource{ServerResource(serverID)}
 		}
-		f, acts, err := cl.CreateFirewall(ctx, name, Labels(c), FirewallRules(ssh), to)
+		f, acts, err := cl.CreateFirewall(ctx, name, Labels(c), FirewallRules(ssh, sshPorts...), to)
 		if err != nil {
 			return nil, nil, err
 		}
 		if err := cl.WaitActions(ctx, acts, time.Second); err != nil {
 			return f, nil, err
 		}
-		changes = append(changes, "created firewall "+name+" ("+describeRules(f.Rules, FirewallRules(ssh))+")")
+		changes = append(changes, "created firewall "+name+" ("+describeRules(f.Rules, FirewallRules(ssh, sshPorts...))+")")
 		if serverID != 0 {
 			changes = append(changes, fmt.Sprintf("attached it to server %d", serverID))
 			f.AppliedTo = to
 		}
 		return f, changes, nil
 	}
-	ssh := HasPublicSSH(f)
+	if publicSSH == nil && len(sshPorts) > 0 {
+		var specs []string
+		for _, r := range f.Rules {
+			if r.Direction == "in" && r.Protocol == "tcp" {
+				specs = append(specs, r.Port)
+			}
+		}
+		sshPorts = provider.RestoreSSHPorts(sshPorts, specs)
+	}
+	ssh := HasPublicSSH(f, sshPorts...)
 	if publicSSH != nil {
 		ssh = *publicSSH
 	}
-	if want := FirewallRules(ssh); !SameRules(f.Rules, want) {
+	if want := FirewallRules(ssh, sshPorts...); !SameRules(f.Rules, want) {
 		acts, err := cl.SetFirewallRules(ctx, f.ID, want)
 		if err != nil {
 			return f, changes, err

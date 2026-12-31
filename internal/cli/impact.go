@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/keelbox/keelbox/internal/config"
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/inventory"
 	"github.com/keelbox/keelbox/internal/logbook"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/ui"
 )
 
@@ -22,16 +24,17 @@ import (
 
 // impactReport is plan --impact's result; --json prints it as it is.
 type impactReport struct {
-	Impact     int                  `json:"impact"` // schema version
-	Box        string               `json:"box"`
-	Release    string               `json:"release"`
-	FirstApply bool                 `json:"first_apply"` // no apply recorded yet: the gate applies
-	Machine    *inventory.Inventory `json:"machine"`
-	Items      []engine.ImpactItem  `json:"items"`
-	Keep       impactKeep           `json:"keep"`
-	Steps      int                  `json:"steps"`   // steps apply would change
-	Errors     int                  `json:"errors"`  // checks that failed
-	Adopted    bool                 `json:"adopted"` // run with --adopt
+	Impact       int                  `json:"impact"` // schema version
+	Box          string               `json:"box"`
+	Release      string               `json:"release"`
+	FirstApply   bool                 `json:"first_apply"` // no apply recorded yet: the gate applies
+	Machine      *inventory.Inventory `json:"machine"`
+	Items        []engine.ImpactItem  `json:"items"`
+	AppliedAllow []config.Allow       `json:"applied_allow,omitempty"`
+	Keep         impactKeep           `json:"keep"`
+	Steps        int                  `json:"steps"`   // steps apply would change
+	Errors       int                  `json:"errors"`  // checks that failed
+	Adopted      bool                 `json:"adopted"` // run with --adopt
 }
 
 // impactKeep is the config that keeps what the gated items would cut off.
@@ -40,19 +43,26 @@ type impactKeep struct {
 	PublicSSH string         `json:"public_ssh,omitempty"`
 }
 
-// gated is what the first apply stops for.
+// gated lists changes --adopt can accept. Accounts have their own review.
 func (r impactReport) gated() []engine.ImpactItem {
-	if !r.FirstApply {
-		return nil
+	var items []engine.ImpactItem
+	for _, it := range engine.Gated(r.Items) {
+		if it.Account == "" && (r.FirstApply || sshReview(it) || it.RemovesAllow) {
+			items = append(items, it)
+		}
 	}
-	return engine.Gated(r.Items)
+	return items
+}
+
+func sshReview(it engine.ImpactItem) bool {
+	return it.Subject == "SSH sign-in" || it.Subject == "SSH access"
 }
 
 func collectImpact(ctx context.Context, e *engine.Env, mods []engine.Module) impactReport {
-	inv := inventory.Collect(ctx, e.X)
+	inv := inventory.Collect(ctx, e.X, e.SSHConnection)
 	plan, items := engine.Impact(ctx, e, mods, inv)
 	r := impactReport{Impact: 1, Box: e.Cfg.Box, Release: e.M.Release, FirstApply: neverApplied(e),
-		Machine: inv, Items: items, Adopted: e.Adopt}
+		Machine: inv, Items: items, Adopted: e.Adopt, AppliedAllow: modules.AppliedAllow(e)}
 	if r.Items == nil {
 		r.Items = []engine.ImpactItem{}
 	}
@@ -64,10 +74,10 @@ func collectImpact(ctx context.Context, e *engine.Env, mods []engine.Module) imp
 			r.Steps++
 		}
 	}
-	seen := map[string]bool{}
+	seen := map[config.Allow]bool{}
 	for _, it := range items {
-		if it.Keep != nil && !seen[it.Subject] {
-			seen[it.Subject] = true
+		if it.Keep != nil && !seen[*it.Keep] {
+			seen[*it.Keep] = true
 			r.Keep.Allow = append(r.Keep.Allow, *it.Keep)
 		}
 		if it.KeepSSH != "" {
@@ -129,7 +139,7 @@ func machineLine(r impactReport) string {
 // printImpact writes the report; onlyGated limits it to the gate's items.
 func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 	fmt.Fprintln(out, machineLine(r))
-	marked := false
+	marked, accounts := false, false
 	// The subject column fits the longest subject listed, from 12 to 20
 	// columns; a longer one overflows.
 	width := 12
@@ -151,7 +161,9 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 		fmt.Fprintf(out, "\n%s\n", groupTitle[g])
 		for _, it := range items {
 			mark := "  "
-			if it.Gate && r.FirstApply {
+			if it.Gate && it.Account != "" {
+				mark, accounts = "! ", true
+			} else if it.Gate && (r.FirstApply || sshReview(it)) {
 				mark, marked = "* ", true
 			}
 			d := it.Detail
@@ -167,12 +179,17 @@ func printImpact(out io.Writer, r impactReport, onlyGated bool) {
 	if y := keepYAML(r.Keep); y != "" {
 		fmt.Fprintf(out, "\nTo keep them, add to the config:\n%s", y)
 	}
+	if accounts {
+		fmt.Fprintln(out, "\n! Approve each existing account separately or choose a new name. --adopt does not accept these accounts.")
+	}
 	switch {
+	case marked && !r.FirstApply:
+		fmt.Fprintf(out, "\n* These SSH changes need explicit acceptance. Review before running keelbox apply %s --adopt\n", r.Box)
 	case marked && r.Adopted:
 		fmt.Fprintln(out, "\n* --adopt accepts these on the first apply.")
 	case marked:
 		fmt.Fprintf(out, "\n* The first apply stops before changing anything until each is kept in the config or accepted: keelbox apply %s --adopt\n", r.Box)
-	case !r.FirstApply && len(engine.Gated(r.Items)) > 0:
+	case !accounts && !r.FirstApply && len(engine.Gated(r.Items)) > 0:
 		fmt.Fprintln(out, "\nThe box has been applied before, so apply does not stop for these.")
 	}
 	if !onlyGated {
@@ -220,7 +237,7 @@ func firstApplyGate(ctx context.Context, e *engine.Env, mods []engine.Module, st
 	}
 	r := collectImpact(ctx, e, mods)
 	gated := r.gated()
-	if len(gated) == 0 || e.Adopt {
+	if len(gated) == 0 || e.Adopt || e.AcceptImpact && !slices.ContainsFunc(gated, func(it engine.ImpactItem) bool { return it.NeedsAdopt }) {
 		return true
 	}
 	failf(stderr, "%s is in use, and this first apply would cut off or replace what it runs. Nothing has changed.\n", e.Cfg.Box)

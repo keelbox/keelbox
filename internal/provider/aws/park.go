@@ -379,8 +379,18 @@ func snapshotName(box, kind string) string {
 }
 
 // sshTag is the TagPublicSSH value for an instance's firewall rules.
-func sshTag(ports []Port) string {
-	if HasPublicSSH(ports) {
+func sshTag(ports []Port, configured ...int) string {
+	var specs []string
+	for _, p := range ports {
+		if p.Protocol == "tcp" && p.FromPort == p.ToPort {
+			specs = append(specs, strconv.Itoa(p.FromPort))
+		}
+	}
+	ssh := provider.RestoreSSHPorts(configured, specs)
+	if HasPublicSSH(ports, ssh...) {
+		if len(ssh) > 0 && (len(ssh) > 1 || ssh[0] != 22) && SamePorts(ports, PortRules(true, ssh...)) {
+			return "open:" + strings.Join(specs, ":")
+		}
 		return "open"
 	}
 	return "closed"
@@ -394,7 +404,7 @@ func sshTag(ports []Port) string {
 // the unfinished snapshot is deleted and the error returned; a snapshot
 // Lightsail is still making cannot be deleted, and the error is then an
 // *Unfinished that names it.
-func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, name string, labels map[string]string) (*Snapshot, error) {
+func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, name string, labels map[string]string, configured ...int) (*Snapshot, error) {
 	cur, err := c.own(ctx, box, in.Name)
 	if err != nil {
 		return nil, err
@@ -406,7 +416,7 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 	if err != nil {
 		return nil, err
 	}
-	labels[TagPublicSSH] = sshTag(ports)
+	labels[TagPublicSSH] = sshTag(ports, configured...)
 	// From the create call on a snapshot of that name may exist: on any
 	// failure it is deleted, with a context that is not cancelled. One
 	// still pending is left at once: Lightsail refuses to delete it, and
@@ -493,7 +503,7 @@ func (c *Client) takeSnapshot(ctx context.Context, box string, in *Instance, nam
 // Lightsail reports it available. After an error no snapshot is left,
 // unless the error is an *Unfinished.
 func ParkSnapshot(ctx context.Context, cl *Client, c *config.Config, in *Instance) (*Snapshot, error) {
-	s, err := cl.takeSnapshot(ctx, c.Box, in, snapshotName(c.Box, "parked"), provider.ParkedLabels(c.Box, c.Target.AWS.Tags))
+	s, err := cl.takeSnapshot(ctx, c.Box, in, snapshotName(c.Box, "parked"), provider.ParkedLabels(c.Box, c.Target.AWS.Tags), c.Target.SSH.Port)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +703,19 @@ func (c *Client) fromSnapshot(ctx context.Context, cfg *config.Config, snap *Sna
 // portsOf are the firewall rules for an instance created from the
 // snapshot: SSH admitted unless the snapshot says the box had closed it.
 func portsOf(snap *Snapshot) []Port {
-	return PortRules(snap.Labels()[TagPublicSSH] != "closed")
+	state := snap.Labels()[TagPublicSSH]
+	if list, ok := strings.CutPrefix(state, "open:"); ok {
+		var ports []int
+		for token := range strings.SplitSeq(list, ":") {
+			n, err := strconv.ParseUint(token, 10, 16)
+			if err != nil || n == 0 {
+				return PortRules(false)
+			}
+			ports = append(ports, int(n))
+		}
+		return PortRules(true, ports...)
+	}
+	return PortRules(state != "closed")
 }
 
 // Restore creates the box's instance again from its parked snapshot: the
@@ -864,7 +886,7 @@ func Resize(ctx context.Context, cl *Client, c *config.Config, in *Instance, bun
 	labels := provider.ManagedLabels(box, c.Target.AWS.Tags)
 	labels[TagResize] = "true"
 	logf("saving the disk of instance %s (%d GB) as a snapshot, for up to %s", old.Name, old.DiskGB(), provider.Span(snapshotWait(old.DiskGB())))
-	snap, err := cl.takeSnapshot(ctx, box, old, snapshotName(box, "resize"), labels)
+	snap, err := cl.takeSnapshot(ctx, box, old, snapshotName(box, "resize"), labels, c.Target.SSH.Port)
 	if err != nil {
 		return nil, err
 	}

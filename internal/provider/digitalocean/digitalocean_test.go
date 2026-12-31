@@ -457,3 +457,20 @@ func TestExecWithoutTheCLI(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestCustomSSHPorts(t *testing.T) {
+	_, cl := fake(t)
+	open := true
+	if _, _, err := EnsureFirewall(t.Context(), cl, "acme", &open, 2022, 2222); err != nil {
+		t.Fatal(err)
+	}
+	f, changes, err := EnsureFirewall(t.Context(), cl, "acme", nil, 2222)
+	if err != nil || len(changes) != 0 || !SameRules(f.Inbound, InboundRules(true, 2022, 2222)) {
+		t.Fatalf("resume: %+v %v %v", f, changes, err)
+	}
+	open = false
+	f, _, err = EnsureFirewall(t.Context(), cl, "acme", &open, 2022, 2222)
+	if err != nil || HasPublicSSH(f, 2022, 2222) {
+		t.Fatalf("close: %+v %v", f, err)
+	}
+}

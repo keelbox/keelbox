@@ -19,9 +19,8 @@ import (
 
 // keelbox destroy's check for work that exists only on the box
 // (docs/adr/0064-work-on-the-box.md): before a server is deleted, keelbox
-// reads the agent's projects there and stops when one is not a git
-// repository, has uncommitted changes, commits not pushed or no remote, or
-// when it could not look.
+// reads the agent's projects and stops on possible local work or an
+// incomplete scan (ADR 0144).
 
 // workCheckTimeout bounds the look at the box: a server that is off must
 // not hold the question up for long.
@@ -56,9 +55,6 @@ var boxProjects = func(ctx context.Context, cfg *config.Config, ip string, o opt
 		if err != nil {
 			return nil, err
 		}
-		if s.Projects == nil {
-			return nil, errors.New("the box could not read the agent's projects")
-		}
 		return s.Projects, nil
 	}
 	return nil, errors.New("the box gave no status")
@@ -67,14 +63,22 @@ var boxProjects = func(ctx context.Context, cfg *config.Config, ip string, o opt
 // stdinIsTerminal reports whether a person can answer; tests replace it.
 var stdinIsTerminal = func() bool { return prompt.IsTerminal(os.Stdin) }
 
+const workLimits = "Local Git refs only. Skips symlinks, worktrees outside the scan, the rest of home, Docker volumes and databases."
+
 // destroyWorkCheck returns 0 when the server may be deleted: no project
 // holds work that is only there, or the owner said yes to losing it. --yes
 // does not answer this question; --discard-work skips the check.
 func destroyWorkCheck(ctx context.Context, cfg *config.Config, ip string, o options, ask *prompt.Prompter, stdout, stderr io.Writer) int {
 	st, box := o.style, cfg.Box
 	say(stdout, st, st.Faint(st.Bullet()), fmt.Sprintf("checking %s for work that exists only there", box))
+	sayAsIs(stdout, st, st.Faint(st.Bullet()), workLimits)
 	p, err := boxProjects(ctx, cfg, ip, o)
 	ref, machine := boxRef(cfg, o.configFile), machineNoun(cfg)
+	retry := "Make sure the " + machine + " is running and try again."
+	if err == nil && p == nil {
+		err = errors.New("no confirmed project scan")
+		retry = fmt.Sprintf("Check ~/%s as the agent with keelbox ssh %s.", cfg.ProjectsDir(), ref)
+	}
 	advice := func(action string) string {
 		cmd := "keelbox destroy " + ref
 		if underAgent() {
@@ -85,7 +89,7 @@ func destroyWorkCheck(ctx context.Context, cfg *config.Config, ip string, o opti
 	if err != nil {
 		why := fmt.Sprintf("could not check %s for work that exists only there (%v)", box, err)
 		if !stdinIsTerminal() {
-			failf(stderr, "not deleted: %s. Make sure the %s is running and try again. %s", why, machine, advice("delete it without the check"))
+			failf(stderr, "not deleted: %s. %s %s", why, retry, advice("delete it without the check"))
 			return 1
 		}
 		sayAsIs(stdout, st, st.Bang(), why+". Deleting the "+machine+" deletes whatever is on it.")
@@ -93,12 +97,12 @@ func destroyWorkCheck(ctx context.Context, cfg *config.Config, ip string, o opti
 	}
 	here := p.OnlyHere()
 	if len(here) == 0 && p.Unlisted() == 0 {
-		say(stdout, st, st.Tick(), fmt.Sprintf("no work that is only on %s: %s", box, p.Summary()))
+		say(stdout, st, st.Tick(), fmt.Sprintf("no local work detected on %s: %s", box, p.Summary()))
 		return 0
 	}
 	fmt.Fprint(stdout, workList(st, cfg, ref, p))
 	if !stdinIsTerminal() {
-		failf(stderr, "not deleted: %s holds work that exists nowhere else. Push it or copy it off first. %s", box, advice("delete it with the "+machine))
+		failf(stderr, "not deleted: %s may hold work that exists nowhere else. Push it or copy it off first. %s", box, advice("delete it with the "+machine))
 		return 1
 	}
 	return confirmed(ask, "Delete this work with the "+machine+"?", stdout)
@@ -123,7 +127,7 @@ func confirmed(ask *prompt.Prompter, question string, stdout io.Writer) int {
 func workList(st ui.Style, cfg *config.Config, ref string, p *snapshot.Projects) string {
 	here := p.OnlyHere()
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s on %s holds work that exists nowhere else:\n", p.Dir, cfg.Box)
+	fmt.Fprintf(&b, "%s on %s may hold work that exists nowhere else:\n", p.Dir, cfg.Box)
 	w := 0
 	for i, pr := range here {
 		if i < snapshot.Shown {
@@ -156,6 +160,12 @@ func workList(st ui.Style, cfg *config.Config, ref string, p *snapshot.Projects)
 		fmt.Fprintf(&b, "  and %d more that were not read\n", p.Unlisted())
 	}
 	keep := fmt.Sprintf("Deleting the %s deletes it. To keep it, commit and push as the agent (keelbox ssh %s), or copy it off, before you delete.", machineNoun(cfg), ref)
+	for _, pr := range here {
+		if pr.Ignored > 0 {
+			keep += " Copy any ignored files you need separately. Keep secrets out of Git."
+			break
+		}
+	}
 	if st.Live {
 		keep = ui.Hang(keep, st.Cols(), 0)
 	}

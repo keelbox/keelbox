@@ -106,6 +106,10 @@ const systemScript = `#!/bin/sh
 set -eu
 # Tie the guest watch to this Lima instance on each boot.
 printf '%s\n' "$PARAM_id" > /run/keelbox-vm
+if [ ! -e /etc/keelbox/admin.account ] && [ ! -e /etc/keelbox/keelbox.yaml ]; then
+  install -d -m 755 /etc/keelbox
+  (umask 077; printf '%s\n' '# Managed by keelbox. Bootstrap admin.' '@ADMIN@' > /etc/keelbox/admin.account)
+fi
 # Only the admin touches files in the admin's home.
 runuser -u @ADMIN@ -- /bin/sh -eu <<'ADMIN_KEYS'
 umask 077

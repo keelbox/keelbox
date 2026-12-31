@@ -47,6 +47,11 @@ type fakeRunner struct {
 	notChecked            []string      // sign-ins the check could not run for, as up prints them
 }
 
+func (f *fakeRunner) plan(_ context.Context, cfg *config.Config, o options) ([]byte, error) {
+	f.looks = append(f.looks, "plan "+cfg.Box+" as "+o.sshUser)
+	return []byte("keelbox plan: " + cfg.Box + "\n  +  admin-sudoers\n"), nil
+}
+
 func (f *fakeRunner) impact(_ context.Context, cfg *config.Config, o options) (impactReport, error) {
 	where := " as " + o.sshUser
 	if cfg.Target.Provider == config.ProviderLocal {
@@ -120,6 +125,8 @@ func (f *fakeRunner) apply(_ context.Context, cfg *config.Config, o options, _, 
 	}
 	if o.adopt {
 		user += " --adopt"
+	} else if o.acceptImpact {
+		user += " --accept-impact"
 	}
 	if o.askSudo {
 		user += " (sudo asks)"
@@ -236,7 +243,7 @@ func withLaptopGit(t *testing.T, name, email string) {
 }
 
 // up runs keelbox up with scripted input: interactive when input is not nil.
-func upWith(t *testing.T, r *fakeRunner, input *string, args ...string) (int, string) {
+func upWith(t *testing.T, r upRunner, input *string, args ...string) (int, string) {
 	t.Helper()
 	// The default answer to "where" must not depend on the test machine.
 	defer func(f func() bool) { localLikely = f }(localLikely)
@@ -591,6 +598,9 @@ func TestUpLocalUsesAuthorizedKeys(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
+	if !strings.Contains(out, "from ubuntu") || !strings.Contains(out, keyInfo(strings.Split(keys, "\n")[1]).Fingerprint) || !strings.Contains(out, "you@laptop") || strings.Contains(out, "AAAAIOther") {
+		t.Fatalf("copied keys not identified: %s", out)
+	}
 	cfg, _ := loadBox(t, "home")
 	if len(cfg.Users.Admin.SSHAuthorizedKeys) != 1 || !strings.HasSuffix(cfg.Users.Admin.SSHAuthorizedKeys[0], "you@laptop") {
 		t.Errorf("keys %v", cfg.Users.Admin.SSHAuthorizedKeys)
@@ -679,7 +689,7 @@ func TestUpThisMachineKeepsChosenPortsOpen(t *testing.T) {
 		"Answer all, none, or port numbers such as 53.", "Other ports to keep open on the LAN [all]: ",
 		"80 is not one of those listed",
 		"this machine (nas, Ubuntu 24.04), with sudo", "open to the LAN: plex (32400, 8324, 32469/tcp; 1900, 5353, 32410, 32412-32414/udp), samba (445, 139/tcp; 137, 138/udp)",
-		"SSH takes keys only: password and root logins stop.",
+		"SSH takes keys only. Password and root logins stop.",
 		"Blocked from the network: 53/tcp, 3000/tcp, 8096/tcp, 9100/tcp.",
 		"Your account sam keeps its password and sudo.",
 		"No keelbox command undoes this.",

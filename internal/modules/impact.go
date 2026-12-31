@@ -2,7 +2,9 @@ package modules
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -46,21 +48,53 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
 
+	ports := sshPortList(inv.SSHD.Ports)
+	if ports == "" {
+		ports = "unknown ports"
+	}
+	fw := "SSH uses " + ports + ". UFW keeps your rules, outgoing policy and logging."
+	if c.Tailscale() {
+		fw += " When public SSH closes, keelbox removes only its own public SSH rules."
+	}
+	var consent *AccessConsent
+	var sshCut string
+	pending := false
+	for _, step := range in.Plan {
+		if step.Module == "host" && step.Step == "access-check" {
+			sshCut = step.Detail
+			if sshCut != "" {
+				add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "SSH access", Gate: true, Detail: sshCut})
+			}
+			if step.Err != nil && !errors.As(step.Err, &consent) {
+				add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "access check", Detail: "apply stops before changes. " + step.Err.Error()})
+			}
+		}
+		if step.Module == "host" && step.Step == "firewall" && step.Err == nil {
+			pending = !step.OK
+			if step.Detail != "" {
+				fw += " " + strings.TrimSuffix(step.Detail, " "+sshCut)
+			}
+		}
+	}
+	var cuts []engine.ImpactItem
+	if c.FirewallEnabled() {
+		cuts = removedAllowImpact(e, inv)
+	}
 	switch {
 	case !c.FirewallEnabled():
-		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "ufw", Detail: "host.firewall.enabled is false: keelbox leaves the firewall as it is"})
+		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "ufw", Detail: "host.firewall.enabled is false. Leaves UFW unchanged for SSH on " + ports})
 	case inv.UFW.Blocks():
-		own := "SSH"
-		if c.Tailscale() {
-			own = "SSH and the tailnet"
+		group := engine.ImpactKeeps
+		if pending || len(cuts) > 0 {
+			group = engine.ImpactChanges
 		}
-		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "ufw", Detail: fmt.Sprintf("UFW is on already: its %s %s, and keelbox adds its own for %s", plural(inv.UFW.Rules, "rule", "rules"), verb(inv.UFW.Rules, "stays", "stay"), own)})
+		detail := fmt.Sprintf("UFW is on already: its %s %s under your control. %s", plural(inv.UFW.Rules, "rule", "rules"), verb(inv.UFW.Rules, "stays", "stay"), fw)
+		if len(cuts) > 0 {
+			detail = "UFW is on already. " + fw
+		}
+		add(engine.ImpactItem{Group: group, Subject: "ufw", Detail: detail})
 	default:
-		state := "off"
-		if inv.UFW.Active {
-			state = "on but lets everything in"
-		}
-		add(engine.ImpactItem{Group: engine.ImpactChanges, Subject: "ufw", Detail: "UFW is " + state + " now; keelbox turns it on and refuses inbound connections except SSH, the tailnet and host.firewall.allow"})
+		add(engine.ImpactItem{Group: engine.ImpactChanges, Subject: "ufw", Detail: fw})
 		known := serviceGroups{}
 		for _, l := range inv.Listeners {
 			if l.Published() {
@@ -83,11 +117,28 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 		out = append(out, known.items("")...)
 	}
 
+	out = append(out, cuts...)
+
 	_, sshdChanges := in.Pending("host", "sshd-hardening")
+	if inv.SSHD.NewServer {
+		sshdChanges = false
+		add(engine.ImpactItem{Group: engine.ImpactChanges, Subject: "sshd", Detail: "Setup adds OpenSSH Server on " + ports + " with keys only from the first start. Password and root logins are off."})
+	}
+	if sshdChanges && c.Target.SSH.User == "root" {
+		sshdChanges = false
+		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "root", Detail: "Later commands use root. " + switchLogin(e)})
+	}
 	admin, agent := c.Users.Admin.Name, c.Users.Agent.Name
+	out = append(out, accountReviews(ctx, e)...)
 	cloud := map[string]bool{}
+	keptLogin := ""
 	if c.LockCloudUser() {
 		for _, u := range CloudUsers(e) {
+			if u == c.Target.SSH.User {
+				keptLogin = u
+				add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: u, Detail: "Later commands use this login. " + switchLogin(e) + " to lock it."})
+				continue
+			}
 			if locked, err := shadowLocked(e, u); err == nil && !locked {
 				cloud[u] = true
 			}
@@ -99,26 +150,11 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 			if sshdChanges && inv.SSHD.PermitRootLogin != "no" && inv.SSHD.PermitRootLogin != "" {
 				add(engine.ImpactItem{Group: engine.ImpactChanges, Subject: "root", Detail: "root can no longer log in over SSH; log in as " + admin + " and use sudo"})
 			}
-		case a.Name == admin:
-			add(engine.ImpactItem{Group: engine.ImpactChanges, Subject: a.Name, Detail: "exists: keelbox keeps it and its files, gives it sudo without a password and keeps your keys in a marked block of its authorized_keys"})
-		case a.Name == agent:
-			var lose []string
-			if a.In("sudo") && !c.AgentSudo() {
-				lose = append(lose, "sudo")
-			}
-			if a.In("docker") && c.Docker() {
-				lose = append(lose, "docker")
-			}
-			it := engine.ImpactItem{Group: engine.ImpactChanges, Subject: a.Name, Detail: "exists: keelbox keeps it and its files and makes it the agent account"}
-			if len(lose) > 0 {
-				it.Group, it.Gate = engine.ImpactCuts, true
-				it.Detail += ", which leaves the " + strings.Join(lose, " and ") + " group"
-				if len(lose) > 1 {
-					it.Detail += "s"
-				}
-				it.Hint = "name another account in users.agent.name, or keep sudo with users.agent.permissions: full"
-			}
-			add(it)
+		case a.Name == admin || a.Name == agent:
+			// Look these up directly, including accounts outside the inventory.
+			continue
+		case a.Name == keptLogin:
+			continue
 		case cloud[a.Name]:
 			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: a.Name, Hint: "users.lock_cloud_user: false keeps it",
 				Detail: "the image's default account is locked (SSH and sudo) once " + admin + " logs in with your key"})
@@ -138,8 +174,30 @@ func (Host) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []e
 			add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: a.Name, Detail: keeps})
 		}
 	}
+	global, _ := system.SSHDConfig(ctx, e.X)
+	review, err := loginPolicy(ctx, e, global)
+	if review.agentWarning != "" {
+		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "agent SSH", Detail: review.agentWarning})
+	}
+	// A root login defers hardening, but access-check still requires
+	// consent before the first apply can start.
+	if sshdChanges || consent != nil {
+		methods := review.factor
+		if methods == "" && hasSecondFactor(inv.SSHD.AuthenticationMethods) {
+			methods = inv.SSHD.AuthenticationMethods
+		}
+		if methods != "" {
+			detail := "key-only SSH would switch off a second factor (AuthenticationMethods " + methods + ")."
+			if err != nil {
+				detail += " Batch SSH cannot complete this login. Setup stops."
+			}
+			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "SSH sign-in", Gate: true, Detail: detail})
+		} else if consent != nil {
+			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "SSH sign-in", Gate: true, Detail: consent.Error()})
+		}
+	}
 	if sshdChanges {
-		add(engine.ImpactItem{Group: engine.ImpactRestarts, Subject: "sshd", Detail: "reloads with keys only: no password or root logins (checked with sshd -t first)"})
+		add(engine.ImpactItem{Group: engine.ImpactRestarts, Subject: "sshd", Detail: "reloads on " + ports + " after an outside admin login. Keys only, no password or root logins (checked with sshd -t first)"})
 	}
 	if lan := lanSSHClient(e); lan != "" && c.PublicSSHMode() == config.PublicSSHAuto && c.Tailscale() {
 		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "ssh", KeepSSH: string(config.PublicSSHLAN),
@@ -183,17 +241,83 @@ func lanSSHClient(e *engine.Env) string {
 	return client
 }
 
+// Look up each address once. A route for a range, an ambiguous answer or
+// a failed lookup is no reason to hide a forward from the owner.
+func blockedForwards(ctx context.Context, x system.Executor, inv *inventory.Inventory) []inventory.PortForward {
+	if len(inv.Forwards) == 0 {
+		return nil
+	}
+	bridges := reviewBridges(ctx, x, inv.Docker.Running)
+	returns := make(map[netip.Addr]bool)
+	var blocked []inventory.PortForward
+	for _, f := range inv.Forwards {
+		host := f.Destination
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		addr, err := netip.ParseAddr(host)
+		if err == nil && addr.Zone() == "" {
+			if _, seen := returns[addr]; !seen {
+				dev, local := routeDevice(ctx, x, addr)
+				returns[addr] = local || guardReturns(dev, bridges)
+			}
+			if returns[addr] {
+				continue
+			}
+		}
+		blocked = append(blocked, f)
+	}
+	return blocked
+}
+
+func routeDevice(ctx context.Context, x system.Executor, addr netip.Addr) (dev string, local bool) {
+	out, err := system.Output(ctx, x, system.C("ip", "route", "get", addr.String()))
+	if err != nil {
+		return "", false
+	}
+	fields := strings.Fields(firstLine(out))
+	if len(fields) > 0 && fields[0] == "local" {
+		return "", true // Local delivery goes through INPUT, never FORWARD.
+	}
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "dev" {
+			return fields[i+1], false
+		}
+	}
+	return "", false
+}
+
 // Impact: the system Docker daemon, its containers and what reaches them.
 func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) []engine.ImpactItem {
 	c, inv := e.Cfg, in.Inv
 	if !c.Docker() {
 		if inv.Docker.Running {
-			return []engine.ImpactItem{{Group: engine.ImpactKeeps, Subject: "docker", Detail: "runtime.docker is false: keelbox leaves Docker and its containers alone, and the agent has no Docker"}}
+			return []engine.ImpactItem{{Group: engine.ImpactKeeps, Subject: "docker", Detail: "runtime.docker is false: keelbox skips Docker setup"}}
 		}
 		return nil
 	}
 	var out []engine.ImpactItem
 	add := func(it engine.ImpactItem) { out = append(out, it) }
+	const maxForwards = 5
+	const guardHint = "set runtime.docker: false before the first apply to skip the guard. An installed guard stays enabled"
+	forwards := blockedForwards(ctx, e.X, inv)
+	for i, f := range forwards {
+		if i == maxForwards {
+			add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
+				Detail: plural(len(forwards)-i, "more port forward", "more port forwards") + " the Docker guard may block",
+				Hint:   guardHint})
+			break
+		}
+		// A LAN listener on the same port gets its own question. Accepting
+		// that listener must never silently accept losing this forward.
+		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT", Gate: true,
+			Detail: fmt.Sprintf("the Docker guard blocks new connections on %s/%s forwarded to %s unless an exception applies", f.Port, f.Proto, f.Destination),
+			Hint:   guardHint})
+	}
+	for _, cmd := range inv.UncheckedNAT {
+		add(engine.ImpactItem{Group: engine.ImpactCuts, Subject: "DNAT",
+			Detail: "could not check port forwards the Docker guard may block. Check sudo " + cmd + " -w 10 -t nat -S"})
+	}
 	var back, stay []string
 	for _, ct := range inv.Docker.Containers {
 		if !ct.Running {
@@ -214,7 +338,7 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 	}
 	if d, ok := in.Pending("runtime", "docker-conflicts"); ok {
 		pkgs := strings.TrimSuffix(strings.TrimPrefix(d, "remove "), " (needs --adopt)")
-		add(engine.ImpactItem{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, Hint: "runtime.docker: false leaves Docker alone",
+		add(engine.ImpactItem{Group: engine.ImpactReplaces, Subject: "docker", Gate: true, NeedsAdopt: true, Hint: "runtime.docker: false leaves Docker alone. Replacement requires --adopt",
 			Detail: pkgs + " is replaced by Docker Engine from Docker's repository" + stops + "; images and volumes are kept"})
 		if inv.Docker.Running && c.UnattendedUpgrades() {
 			it := unattendedDockerImpact(e, back, stay)
@@ -254,7 +378,7 @@ func (Runtime) Impact(ctx context.Context, e *engine.Env, in engine.Inspection) 
 		add(unattendedDockerImpact(e, back, stay))
 	}
 	if inv.Docker.Running {
-		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: fmt.Sprintf("the system Docker daemon and its %s stay; the agent gets its own rootless Docker and cannot see them",
+		add(engine.ImpactItem{Group: engine.ImpactKeeps, Subject: "docker", Detail: fmt.Sprintf("the system Docker daemon and its %s stay; the agent gets its own rootless Docker",
 			plural(len(inv.Docker.Containers), "container", "containers"))})
 	}
 	return append(out, dockerPorts(c, inv)...)

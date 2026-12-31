@@ -111,6 +111,7 @@ type Disk struct {
 type Backup struct {
 	LastSuccess *time.Time `json:"last_success,omitempty"`
 	LastFailed  bool       `json:"last_failed"`
+	Skipped     int        `json:"skipped,omitempty"`
 }
 
 // Power is the box's boot and how the last one ended.
@@ -140,32 +141,39 @@ type AgentUsage struct {
 	LastOOMKill   *time.Time `json:"last_oom_kill,omitempty"`
 }
 
-// Projects is each directory directly under the agent's projects directory
+// Projects is each entry directly under the agent's projects directory
 // (internal/projects reads it, as the agent).
 type Projects struct {
+	// Checked distinguishes a completed scan from older probes, which
+	// reported an inaccessible directory as empty. Failed probes omit
+	// Projects entirely so older readers also refuse deletion.
+	Checked bool `json:"checked"`
 	// Dir is the directory, as the agent names it: ~/projects.
 	Dir string `json:"dir"`
-	// Total counts every directory; List has at most the first
+	// Total counts every entry; List has at most the first
 	// projects.Scanned of them, work that is only on the box first.
 	Total int       `json:"total"`
 	List  []Project `json:"list,omitempty"`
 }
 
-// Project is one directory. Its name is the agent's to choose and is made
+// Project is one entry. Its name is the agent's to choose and is made
 // one plain line before it gets here.
 type Project struct {
 	Name string `json:"name"`
 	// Repo is false for a directory that is not a git repository.
 	Repo bool `json:"repo"`
-	// Uncommitted counts changed and untracked paths, as git status
-	// lists them.
-	Uncommitted int `json:"uncommitted,omitempty"`
+	File bool `json:"file,omitempty"`
+	// Uncommitted includes ignored paths and stashes so earlier readers
+	// also see work here. Unchecked includes unexamined linked worktrees.
+	Ignored        int `json:"ignored,omitempty"`
+	Stashes        int `json:"stashes,omitempty"`
+	OtherWorktrees int `json:"other_worktrees,omitempty"`
+	Uncommitted    int `json:"uncommitted,omitempty"`
 	// Unpushed counts commits on local branches that no remote-tracking
 	// ref has. Nothing is fetched: it is as true as the last fetch or push.
 	Unpushed int `json:"unpushed,omitempty"`
 	// NoRemote is a repository with no remote at all.
-	NoRemote bool `json:"no_remote,omitempty"`
-	// Unchecked is a repository git did not answer for in time, or at all.
+	NoRemote  bool `json:"no_remote,omitempty"`
 	Unchecked bool `json:"unchecked,omitempty"`
 }
 
@@ -173,21 +181,33 @@ type Project struct {
 // but on the box, as far as git on the box can tell. One that could not be
 // checked counts: nothing says its work is anywhere else.
 func (p Project) OnlyHere() bool {
-	return !p.Repo || p.Unchecked || p.NoRemote || p.Uncommitted > 0 || p.Unpushed > 0
+	return !p.Repo || p.Unchecked || p.NoRemote || p.Uncommitted > 0 || p.Unpushed > 0 ||
+		p.Ignored > 0 || p.Stashes > 0 || p.OtherWorktrees > 0
 }
 
 // State says it in a few words: "not a git repository", "3 uncommitted
 // changes, 2 commits not pushed", "no remote", "clean and pushed".
 func (p Project) State() string {
 	switch {
+	case p.File:
+		return "loose file"
 	case !p.Repo:
 		return "not a git repository"
-	case p.Unchecked:
+	case p.Unchecked && p.OtherWorktrees == 0:
 		return "could not be checked (git did not answer)"
 	}
 	var s []string
-	if p.Uncommitted > 0 {
-		s = append(s, count(p.Uncommitted, "uncommitted change", "uncommitted changes"))
+	if dirty := p.Uncommitted - p.Ignored - p.Stashes; dirty > 0 {
+		s = append(s, count(dirty, "uncommitted change", "uncommitted changes"))
+	}
+	if p.Ignored > 0 {
+		s = append(s, count(p.Ignored, "ignored path", "ignored paths"))
+	}
+	if p.Stashes > 0 {
+		s = append(s, count(p.Stashes, "stash", "stashes"))
+	}
+	if p.OtherWorktrees > 0 {
+		s = append(s, count(p.OtherWorktrees, "other worktree not checked", "other worktrees not checked"))
 	}
 	switch {
 	case p.NoRemote:
@@ -301,6 +321,9 @@ func Parse(data []byte) (Status, error) {
 		return s, fmt.Errorf("the status snapshot has no schema version")
 	case s.Schema > Schema:
 		return s, fmt.Errorf("the box writes status schema %d, newer than this keelbox reads (%d): upgrade keelbox (keelbox self-update)", s.Schema, Schema)
+	}
+	if p := s.Projects; p != nil && (!p.Checked || p.Total < len(p.List)) {
+		s.Projects = nil
 	}
 	clean(reflect.ValueOf(&s).Elem())
 	return s, nil

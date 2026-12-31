@@ -194,12 +194,7 @@ func (s *SSH) sshArgs(remote string) []string {
 // Output runs a remote command and returns its stdout.
 func (s *SSH) Output(ctx context.Context, remote string) (string, error) {
 	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ssh", s.sshArgs(remote)...)
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if s.Shielded {
-		cmd.SysProcAttr = followAttr()
-	}
-	if err := cmd.Run(); err != nil {
+	if err := s.runSSH(ctx, s.sshArgs(remote), nil, &out, &errb); err != nil {
 		if e := strings.TrimSpace(errb.String()); e != "" {
 			return out.String(), fmt.Errorf("ssh %s: %w: %s", s.dest(), err, e)
 		}
@@ -225,9 +220,7 @@ func (s *SSH) Input(ctx context.Context, remote string, in io.Reader) error {
 
 // Stream runs a remote command with output passed through.
 func (s *SSH) Stream(ctx context.Context, remote string) error {
-	cmd := exec.CommandContext(ctx, "ssh", s.sshArgs(remote)...)
-	cmd.Stdout, cmd.Stderr = s.Stdout, s.Stderr
-	return cmd.Run()
+	return s.runSSH(ctx, s.sshArgs(remote), nil, s.Stdout, s.Stderr)
 }
 
 // uploadRetryWait is how long upload waits before its second try.
@@ -262,9 +255,13 @@ func (s *SSH) upload(ctx context.Context, local, remote string) error {
 // WaitReachable polls until SSH accepts a command or the timeout passes.
 func (s *SSH) WaitReachable(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	probe := 20 * time.Second
+	if r, _ := ctx.Value(retryKey{}).(*sshRetry); r != nil {
+		probe += r.quiet
+	}
 	var last error
 	for time.Now().Before(deadline) {
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, probe)
 		_, err := s.Output(cctx, "true")
 		cancel()
 		if err == nil {
@@ -451,8 +448,7 @@ func ShipConfig(c *config.Config) (*config.Config, []Secret, error) {
 		secrets = append(secrets, Secret{Local: local, Remote: f.Staged})
 		*f.Path = f.Staged
 	}
-	r.Target = config.Target{Provider: config.ProviderLocal}
-	r.ApplyDefaults()
+	r.UseLocalTarget()
 	return r, secrets, nil
 }
 
@@ -516,21 +512,35 @@ sudo -n env "KEELBOX_SSH_CONNECTION=$SSH_CONNECTION" "$k" __keys %s`, shellQuote
 	})
 }
 
+// Share gives consecutive commands on this target a private control socket.
+// Call the returned function before testing a fresh login. Nested calls
+// leave the socket to the caller that created it.
+func (s *SSH) Share() (func(), error) {
+	if s.controlDir != "" {
+		return func() {}, nil
+	}
+	ctl, err := controlDir(os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	s.controlDir = ctl
+	return func() {
+		_ = exec.Command("ssh", append(s.baseOpts(), "-O", "exit", "-p", strconv.Itoa(s.Port), s.dest())...).Run()
+		s.controlDir = ""
+		_ = os.RemoveAll(ctl)
+	}, nil
+}
+
 // withBinary pins the host and shares one admin connection for the upload and run.
 func (s *SSH) withBinary(ctx context.Context, run func(string) error) error {
 	if err := s.TrustHost(ctx); err != nil {
 		return setupErr(err)
 	}
-	ctl, err := controlDir(os.TempDir())
+	done, err := s.Share()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(ctl)
-	s.controlDir = ctl
-	defer func() {
-		_ = exec.Command("ssh", append(s.baseOpts(), "-O", "exit", "-p", strconv.Itoa(s.Port), s.dest())...).Run()
-		s.controlDir = ""
-	}()
+	defer done()
 
 	uname, err := s.Output(ctx, "uname -m")
 	if err != nil {
@@ -768,9 +778,7 @@ func (s *SSH) interactive(ctx context.Context, remote string, mark bool, stdin, 
 	if remote != "" {
 		args = append(args, "--", remote)
 	}
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	err := cmd.Run()
+	err := s.runSSH(ctx, args, stdin, stdout, stderr)
 	return opened(), err
 }
 

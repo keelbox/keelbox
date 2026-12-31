@@ -3,6 +3,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,13 +98,27 @@ func verifyGitIdentity(ctx context.Context, e *engine.Env) engine.Finding {
 // write, and a scheduled doctor's findings go out as notifications. It is
 // marked flaky so that such a notification waits for two runs in a row:
 // work in progress is uncommitted most of the day.
-func verifyProjects(box string, p *snap.Projects) (engine.Finding, bool) {
+func verifyProjects(box string, p *snap.Projects) engine.Finding {
 	if p == nil {
-		return engine.Finding{}, false
+		return flaky(warn("runtime", "projects", "Could not check the projects directory. Check access as the agent with keelbox ssh "+box))
 	}
-	here := p.OnlyHere()
+	// Keep the full list for status and destroy.
+	visible := *p
+	visible.List = slices.DeleteFunc(slices.Clone(p.List), func(pr snap.Project) bool {
+		return pr.File || strings.HasPrefix(pr.Name, ".")
+	})
+	visible.Total -= len(p.List) - len(visible.List)
+	p = &visible
+	// Most projects keep an ignored .env file, so a warning about those
+	// would never clear. Status lists them and destroy stops for them.
+	here := slices.DeleteFunc(p.OnlyHere(), func(pr snap.Project) bool {
+		return pr.Repo && !pr.Unchecked && !pr.NoRemote && pr.Unpushed == 0 && pr.Uncommitted == pr.Ignored
+	})
 	if len(here) == 0 {
-		return ok("runtime", "projects", p.Summary()), true
+		if p.Unlisted() > 0 {
+			return ok("runtime", "projects", fmt.Sprintf("%s. %s not checked.", p.Summary(), plural(p.Unlisted(), "entry", "entries")))
+		}
+		return ok("runtime", "projects", p.Summary())
 	}
 	var norepo, unchecked, noremote, dirty, unpushed int
 	for _, pr := range here {
@@ -134,5 +149,5 @@ func verifyProjects(box string, p *snap.Projects) (engine.Finding, bool) {
 		of = fmt.Sprintf("the first %d of %d", len(p.List), p.Total)
 	}
 	return flaky(warn("runtime", "projects", fmt.Sprintf("%d of %s in %s hold work that exists only on this box (%s). "+
-		"List them with keelbox status %[5]s, then copy them off or commit and push from keelbox ssh %[5]s", len(here), of, p.Dir, strings.Join(parts, ", "), box))), true
+		"List them with keelbox status %[5]s, then copy them off or commit and push from keelbox ssh %[5]s", len(here), of, p.Dir, strings.Join(parts, ", "), box)))
 }

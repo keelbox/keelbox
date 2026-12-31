@@ -269,14 +269,10 @@ func ReleaseAddress(ctx context.Context, cl *Client, box string) (*Address, erro
 // which Ubuntu's image runs, replaces the SSH host keys on a VM's first
 // boot, after cloud-init has installed the one keelbox pinned. This turns
 // that off, before the agent starts, so the VM presents the pinned key.
-const guestAgentConfig = `write_files:
-- path: /etc/default/instance_configs.cfg
-  append: true
-  content: |
-    # Added by keelbox: the first host key is the one keelbox generated and
-    # pinned, so Google's guest agent must not replace it on first boot.
-    [InstanceSetup]
-    set_host_keys = false
+const guestAgentConfig = `# Added by keelbox: the first host key is the one keelbox generated and
+# pinned, so Google's guest agent must not replace it on first boot.
+[InstanceSetup]
+set_host_keys = false
 `
 
 // UserData is the cloud-config a box's VM boots with: the admin account
@@ -287,11 +283,8 @@ func UserData(c *config.Config, hk provider.HostKeyPair) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	doc, err := provider.AdminUserData(c.Box, c.Host.Hostname, c.Users.Admin.Name, keys, hk)
-	if err != nil {
-		return "", err
-	}
-	return doc + guestAgentConfig, nil
+	return provider.AdminUserData(c.Box, c.Host.Hostname, c.Users.Admin.Name, keys, hk,
+		provider.CloudFile{Path: "/etc/default/instance_configs.cfg", Append: true, Content: guestAgentConfig})
 }
 
 // writeUserData puts the user data in a mode 600 file for gcloud's

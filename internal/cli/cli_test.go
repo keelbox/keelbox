@@ -17,6 +17,7 @@ import (
 	"github.com/keelbox/keelbox/internal/engine"
 	"github.com/keelbox/keelbox/internal/logbook"
 	"github.com/keelbox/keelbox/internal/manifest"
+	"github.com/keelbox/keelbox/internal/modules"
 	"github.com/keelbox/keelbox/internal/snapshot"
 	"github.com/keelbox/keelbox/internal/system"
 	"github.com/keelbox/keelbox/internal/ui"
@@ -419,6 +420,21 @@ func TestStatusPrintsAgentOutputPlain(t *testing.T) {
 	}
 }
 
+func TestStatusRestrictedSSH(t *testing.T) {
+	cfg := labBox(t, "192.0.2.10", 22)
+	x := system.NewFake()
+	x.AddFile(modules.PublicSSHStatusPath, `{"state":"restricted","ports":[22]}`, 0644)
+	m, err := manifest.ForChannel("stable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	Status(t.Context(), &engine.Env{X: x, Cfg: cfg, M: m}, &out)
+	if !strings.Contains(out.String(), "ssh        restricted by UFW") {
+		t.Error(out.String())
+	}
+}
+
 // keelbox status, off the tailnet, names the command for where it is read:
 // keelbox login from another computer, tailscale's own only on the box.
 func TestStatusTailnetHintIsForWhereItIsRead(t *testing.T) {
@@ -511,5 +527,18 @@ func TestStatusListsProjects(t *testing.T) {
 	s, err := snapshot.Parse(out.Bytes())
 	if err != nil || s.Box != "acme" || s.Projects == nil || s.Projects.Total != 5 || len(s.Projects.OnlyHere()) != 4 || strings.Count(out.String(), "\n") != 1 {
 		t.Errorf("status --json: %v\n%s", err, out.String())
+	}
+
+	// The old destroy command treats a missing projects section as
+	// unknown. Check the wire bytes, before a new reader can filter them.
+	x.On("(as agent) sh -s -- /home/agent/projects", system.Result{ExitCode: 1})
+	out.Reset()
+	if StatusJSON(t.Context(), e, &out) != 0 || strings.Contains(out.String(), `"projects":`) {
+		t.Errorf("failed scan sent as projects: %s", out.String())
+	}
+	out.Reset()
+	Status(t.Context(), e, &out)
+	if !strings.Contains(out.String(), "projects   unknown") || !strings.Contains(out.String(), "keelbox ssh acme") || !strings.Contains(out.String(), "Docker volumes and databases") {
+		t.Errorf("failed scan: %s", out.String())
 	}
 }

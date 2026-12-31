@@ -12,7 +12,7 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 |---|---|---|
 | Your computer | the admin's SSH key, keelbox's `known_hosts`, the box config, the cloud sign-in | everything: it applies any config to the box |
 | `admin`, your account on the box | SSH login by key, passwordless sudo | everything on the box |
-| `agent`, which runs the agent CLIs | its home, projects, sign-ins and rootless Docker | It can send those files anywhere. keelbox grants sudo only in `full` and keeps the agent out of `docker` only where it manages Docker. |
+| `agent`, which runs the agent CLIs | its home, projects, sign-ins and rootless Docker | It can send those files anywhere. keelbox grants sudo only in `full`. |
 | Agent containers | the agent's subordinate user IDs | less than the agent |
 | The tailnet, your private Tailscale network | a way past the box's firewall, to every port and preview | what your Tailscale ACLs allow |
 | The cloud account | the server, its firewall and console, a parked box's snapshot | read the disk and replace the server, outside every limit here |
@@ -26,11 +26,11 @@ keelbox limits what code an agent runs can do to the box. It treats that code as
 
 | Control | Enforced by | Shown by |
 |---|---|---|
-| Root in an agent container is not root on the box | Where keelbox manages Docker, it configures rootless Docker and removes the agent from `docker`. | doctor: `docker-rootless`, `docker-system-socket`, `agent-sudo` |
-| keelbox gives the agent no sudo in `manual` or `auto`. | Apply removes keelbox's agent sudoers file and the agent's `sudo` membership. | Doctor checks membership (`agent-not-sudo`), sudo rules and running processes (`agent-sudo`). |
+| Agent containers run under the agent's UID range | Where keelbox manages Docker, it configures rootless Docker. | Doctor checks `docker-rootless`. |
+| Apply stops on privileged agent access in `manual` and `auto` | Checks sudo, groups and write access to the system Docker socket. | Doctor runs `agent-sudo`, `agent-groups` and `docker-system-socket`. |
 | Connections to the box's SSH port are refused to every account but root. So are link-local and cloud metadata addresses, bar four service accounts and those you name | an nftables table that matches the user ID owning a socket | doctor: `agent-net` |
-| SSH requires keys, refuses root and disables X11 forwarding. The agent gets no forwarded SSH agent. | sshd enforces the settings. tmux drops `SSH_AUTH_SOCK`. | Doctor checks `sshd -T`. Mismatches fail `ssh-password-auth`, `ssh-kbd-interactive`, `ssh-root-login`, `ssh-empty-passwords`, `ssh-pubkey`, `ssh-auth-methods` and `ssh-agent-forwarding`. Only `ssh-x11` warns. |
-| Inbound traffic is denied, except SSH, the tailnet and the ports you allow | UFW, a guard on system Docker's forwarding, and the cloud's firewall in front | doctor: `firewall-active`, `docker-inbound-guard` |
+| After an outside admin login, SSH requires keys, refuses root and disables X11 forwarding. The agent gets no forwarded SSH agent. | sshd enforces the settings. tmux drops `SSH_AUTH_SOCK`. | Doctor checks `sshd -T`. Mismatches fail `ssh-password-auth`, `ssh-kbd-interactive`, `ssh-root-login`, `ssh-empty-passwords`, `ssh-pubkey`, `ssh-auth-methods` and `ssh-agent-forwarding`. Only `ssh-x11` warns. |
+| New UFW policy denies inbound except SSH, the tailnet and allowed ports | UFW, a guard on system Docker's forwarding, and the cloud's firewall in front | doctor: `firewall-active`, `docker-inbound-guard` |
 | SSH from the internet closes once keelbox has logged in over the tailnet | UFW, sshd and the cloud's firewall | doctor: `public-ssh`, `public-ssh-firewall`, `public-ssh-sshd` |
 | Previews are served on the tailnet only | Caddy's listening addresses, its unit's IP policy, UFW | doctor: `binding`, `caddy-sandbox`, `firewall` |
 | Root reads the agent's files as the agent | a child process with the agent's UID, in apply, previews, events, package requests, backups, the watch run's reboot note and the note at shutdown | the end-to-end test; unit tests for package requests |
@@ -64,7 +64,7 @@ Each control ends with how it is checked: `keelbox doctor` on the running box, t
 
 An nftables table refuses two kinds of connection to every account but root. It matches the user ID that owns the socket, so it also covers the agent's containers and subordinate UIDs, services under their own accounts, and the admin, who needs `sudo` for `ssh localhost`.
 
-**SSH to the box.** Port 22 is refused on the box's own addresses and at each outside address on record, such as a cloud's translated public address or a router's forwarded port. keelbox commands from your computer report these, and apply keeps the 16 most recent in `/etc/keelbox/outside-addresses`. sshd also forwards no SSH agent to the agent, and tmux drops `SSH_AUTH_SOCK`. Checked by doctor, unit tests and the end-to-end test; the tmux change only by a unit test of the generated config.
+**SSH to the box.** All SSH ports are refused on the box's own addresses and at each outside address on record, such as a cloud's translated public address or a router's forwarded port. keelbox commands from your computer report these, and apply keeps the 16 most recent in `/etc/keelbox/outside-addresses`. sshd also forwards no SSH agent to the agent, and tmux drops `SSH_AUTH_SOCK`. Checked by doctor, unit tests and the end-to-end test; the tmux change only by a unit test of the generated config.
 
 **Cloud metadata.** Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and `fd00:ec2::254` are refused, so instance data and cloud-init user data stay root's. The agent's UID and `/etc/subuid` ranges are always refused; doctor fails on a range added since the last apply. `systemd-resolve`, `systemd-timesync`, `_chrony` and `systemd-network` pass for DNS, time and DHCP only. Accounts in `host.firewall.link_local_accounts` pass on every port, and each is a relay if the agent can drive its service. Checked by doctor, unit tests, tests against a simulated box and the end-to-end test, whose check that root still reaches each cloud's metadata service has run only on a local VM.
 
@@ -75,7 +75,7 @@ What the rule leaves open:
 - **Addresses keelbox was never told**: a forwarded port or load balancer in no config, a router's WAN address or a translated cloud address when `keelbox up` ran on the machine itself, and a new public address until the next `keelbox apply` from your computer. To cover one, add `ADDRESS:PORT` to `/etc/keelbox/outside-addresses` and run `keelbox apply`.
 - **SSH through another machine**: a connection forwarded back to the box arrives as an outside client's.
 - **The first minute after a resume on AWS and Google Cloud**: until the apply at the end of `keelbox resume`, the file has the old public address while the agent's services and containers already run. An AWS `resize` keeps its static IP.
-- **tailscaled before Tailscale 1.98**: its local API dials for any caller as root, so `tailscale nc` reaches port 22 and the metadata address. From 1.98 the client dials non-tailnet addresses itself. This is read from Tailscale's source. Apply does not upgrade a Tailscale already installed. unattended-upgrades does, from Tailscale's repository, at its next daily run ([updates between applies](reference/release.md#updates-between-applies)); with `host.unattended_upgrades: false`, run `sudo apt-get update && sudo apt-get install --only-upgrade tailscale`.
+- **tailscaled before Tailscale 1.98**: its local API dials for any caller as root, so `tailscale nc` reaches SSH and the metadata address. From 1.98 the client dials non-tailnet addresses itself. This is read from Tailscale's source. Apply does not upgrade a Tailscale already installed. unattended-upgrades does, from Tailscale's repository, at its next daily run ([updates between applies](reference/release.md#updates-between-applies)); with `host.unattended_upgrades: false`, run `sudo apt-get update && sudo apt-get install --only-upgrade tailscale`.
 - **Root services that connect for a caller**: a package's service under its own account is refused, one running as root is not. The package deny-list names known relays, not every one.
 
 In the first three cases the agent meets sshd as an internet client does: keys only, and once public SSH is closed only at a tailnet or loopback address (or the LAN, with `public_ssh: lan`). Give the agent its own key, never the admin's.
@@ -84,7 +84,7 @@ In the first three cases the agent meets sshd as an internet client does: keys o
 
 ### Agent to root through Docker
 
-Where keelbox manages Docker, the agent runs its own rootless daemon. Doctor and the end-to-end test check that the agent cannot use the system daemon's socket, which gives root access. Processes retaining the `docker` group can still open it.
+A process with access to the system Docker socket can get root. Even with `runtime.docker: false`, outside `full` apply and doctor test write access to `/var/run/docker.sock` as the agent. This covers socket ACLs. It does not check other endpoints.
 
 ### Agent to root through its own files
 
@@ -92,7 +92,7 @@ apply, previews, events, package requests, backups and the watch run read and wr
 
 ### Previews on a public address
 
-Caddy listens only on the box's tailnet addresses, its unit allows IP traffic only to loopback and the tailnet ranges, and UFW admits preview ports only on `tailscale0`. With nothing to serve, or the box off the tailnet, Caddy is stopped. Root reads the agent's preview file as the agent and keeps only valid names and ports, and Caddy's admin API is off. Checked by doctor (`binding`, `caddy-sandbox`, `firewall`), tests against a simulated box and the end-to-end test.
+Caddy listens only on the box's tailnet addresses, its unit allows IP traffic only to loopback and the tailnet ranges, and UFW admits preview ports from other computers only on `tailscale0`. Doctor excludes rules confined to loopback, local virtual interfaces or their subnets. With nothing to serve, or the box off the tailnet, Caddy is stopped. Root reads the agent's preview file as the agent and keeps only valid names and ports, and Caddy's admin API is off. Checked by doctor (`binding`, `caddy-sandbox`, `firewall`), tests against a simulated box and the end-to-end test.
 
 ### Forged alerts and the notification channels
 
@@ -104,15 +104,15 @@ Checked by unit tests and the end-to-end test, which forges lines and searches t
 
 ### Agent to root through package requests
 
-In `manual` and `auto`, apply removes `/etc/sudoers.d/91-keelbox-agent` even without a marker. Other files and groups can still grant access. Doctor fails on membership of the `sudo` group even if it grants nothing.
+In `manual` and `auto`, apply removes its own `/etc/sudoers.d/91-keelbox-agent` rule. Replacing local rules in keelbox's sudoers files or removing `sudo` or `docker` membership needs `--adopt`. Membership of `sudo`, `admin`, `root`, `docker`, `lxd`, `incus-admin`, `disk`, `libvirt` or `wheel` fails the check even when the service is stopped. Other local grants may exist.
 
 As root, doctor runs `sudo -n -l -U agent` with the configured account name. It checks `/usr/bin/sudo`, `/usr/bin/sudo.ws`, `/usr/bin/sudo-rs` and `/usr/lib/cargo/bin/sudo` once per distinct file. On Ubuntu 26.04, sudo-rs can skip a digest rule or use `/etc/sudoers-rs` while sudo.ws honours a grant in `/etc/sudoers`.
 
 A single listed rule, missing sudo or an unreadable answer fails `agent-sudo`. If every sudo doctor checked refuses the agent, a skipped line or another diagnostic gives a warning. Doctor ignores host name lookup messages.
 
-Classic sudo can honour supplementary groups a process holds even when `sudo -l -U` refuses the account. Doctor compares the process groups with the agent's current groups. It excludes containers in the system Docker daemon's cgroups and checks rootless processes. An extra `sudo` group, a group in a sudoers user list or, where keelbox manages Docker, `docker` fails `agent-sudo`.
+Classic sudo can honour supplementary groups a process holds even when `sudo -l -U` refuses the account. Doctor compares the process groups with the agent's current groups. It excludes system Docker, Kubernetes, containerd and rootful Podman cgroups and checks user slices. An extra privileged group or a group in a sudoers user list fails `agent-sudo`.
 
-Doctor looks for simple group names and numeric group IDs in `/etc/sudoers`, `/etc/sudoers-rs` and `/etc/sudoers.d`. It does not search files included from outside `/etc/sudoers.d` for group names. An unreadable policy or incomplete process check gives a warning. Apply reports failures as warnings. [What to do if a process keeps a group](guides/troubleshooting.md#a-running-process-keeps-a-group).
+Doctor looks for simple group names and numeric group IDs in `/etc/sudoers`, `/etc/sudoers-rs` and `/etc/sudoers.d`. It does not search files included from outside `/etc/sudoers.d` for group names. An unreadable policy or incomplete process check gives a warning. Apply checks before adding agent keys, again before agent installation or startup and at the end. A failure stops apply, records a failed run and exits 1. [What to do if a process keeps a group](guides/troubleshooting.md#a-running-process-keeps-a-group).
 
 For `keelbox install NAME`, root's service reads the request as the agent, at most 16 KiB and following no link, and:
 
@@ -128,21 +128,58 @@ With `manual` nothing is installed until you run `keelbox approve` from your com
 
 ### Unintended public ports
 
-UFW denies inbound traffic except SSH, the tailnet and the ports in `host.firewall.allow`, which it admits only from private ranges or the network the entry names. A cloud box also sits behind the cloud's firewall, which admits only SSH and Tailscale's UDP 41641: a Cloud Firewall on Hetzner and DigitalOcean, the instance firewall on AWS Lightsail, and two rules on the box's network tag on Google Cloud. System Docker's published ports bypass UFW, so a `DOCKER-USER` guard drops forwarded connections except from `tailscale0`, a Docker bridge, or an allowed network to an allowed port. Rootless ports are ordinary sockets behind UFW. Checked by doctor, including the cloud firewall when run from your computer, and the end-to-end test.
+A fresh UFW denies inbound traffic except SSH, the tailnet and the ports in `host.firewall.allow`, which it admits only from private ranges or the network the entry names. A cloud box also sits behind the cloud's firewall, which admits only SSH and Tailscale's UDP 41641: a Cloud Firewall on Hetzner and DigitalOcean, the instance firewall on AWS Lightsail, and two rules on the box's network tag on Google Cloud. Rootless ports are ordinary sockets behind UFW. Doctor checks UFW and, from your computer, the cloud firewall.
 
-An allowed port is open to everyone on that network. A range or a [service preset](reference/services.md) opens several ports, never SSH. On Google Cloud, a rule with a priority number below 901, or an organisation or network firewall policy, can admit more; doctor warns about rules, not policies. On DigitalOcean and AWS the cloud firewall arrives seconds after a new server starts ([below](#the-clouds-firewall-on-a-new-server)).
+**Docker's userland proxy** answers some published ports on the host. UFW's inbound rules filter these connections. The forwarding guard never sees them. A published port can be reachable while UFW is off. An IPv6 client reached a container on `docker0` during `ufw disable` and briefly during `ufw reload`.
+
+**Forwarded connections** to system containers bypass UFW's inbound rules. With Docker's iptables backend, `DOCKER-USER` jumps first to `KEELBOX-DOCKER`. The guard returns established and related traffic, arrivals on `tailscale0`, `docker0` or `br-+`, and sources, protocols and original ports in `host.firewall.allow`. For other new forwards it applies these rules in order. A trailing `+` matches any suffix.
+
+1. Return traffic between containers on the same named Docker bridge. Drop other traffic leaving through `docker+`, `br-+` or a discovered Docker bridge, even one called `lxdbr7`. The prefixes can match unrelated interfaces too.
+2. Return traffic whose destination was translated (DNAT) on these outgoing interfaces.
+   - Ethernet and bonds use `eno+`, `enp+`, `ens+`, `enx+`, `enP+`, `end+`, `enX+`, `enu+`, `eth0+` through `eth9+` and `bond+`.
+   - Wireless networks use `wlan+`, `wlp+`, `wlo+`, `wls+`, `wlx+`, `wwan+`, `wwp+`, `wwo+`, `wws+` and `wwx+`.
+   - Tunnels use `wg+`, `tun+`, `tap+`, `ppp+`, `tailscale+` and `zt+`.
+   - Container networks use `cni+`, `flannel+`, `cali+`, `vxlan.calico`, `vxlan-v6.calico`, `wireguard.cali`, `cilium+`, `lxc+` and `kube+`.
+   - Guest networks use `virbr+`, `vnet+`, `lxdbr+`, `incusbr+` and `vmbr+`.
+3. Drop remaining DNAT traffic. Other routing continues.
+
+Review lists DNAT forwards through `br0` and other unlisted bridges under **Cuts off**. RETURN hands traffic back to the remaining rules. Docker's chains, UFW's forwarding rules and the FORWARD policy still decide whether it passes.
+
+**Custom Docker bridges** need attention. A new bridge matching a return pattern can expose published ports until discovery. Direct routing to container addresses skips DNAT altogether. Use 1 to 15 ASCII letters, digits, dots, underscores or hyphens. Run `sudo systemctl restart keelbox-docker-guard` after creating a network and before publishing or enabling direct routes. Doctor names a bridge missing its drop. The next apply refreshes the guard.
+
+Before Docker starts, the guard uses the last successful bridge list. It refreshes the list afterwards, keeping the old one if discovery fails. Without a saved list only the prefixes and DNAT rules apply. Docker 29 reinstalls its jump from FORWARD before restarting containers. This leaves a gap for containers kept running with live restore. An early failure lets Docker start and can leave ports open until the second pass.
+
+Doctor checks for early failure, the jumps and the drops, reading each chain separately. Native rules in unrelated chains can prevent a whole-table listing. Lock timeouts and incompatible chains fail the check. If the guard skips unavailable IPv6 filtering, doctor warns unless the host disables IPv6 or Docker disables `ip6tables`. Doctor reports `iptables` or `ip6tables` set to false in `/etc/docker/daemon.json`. With Docker's [native nftables backend](https://docs.docker.com/engine/network/firewall-nftables/), supply your own forwarding rules.
+
+With `runtime.docker: false`, apply still updates the guard while its unit is enabled, and doctor checks it. A unit you disabled stays off. If you remove Docker, follow doctor's command to disable both guard units, clear the rules and delete the script.
+
+With Ubuntu's defaults, UFW reload, disable and enable keep the guard. In `/etc/default/ufw`, `MANAGE_BUILTINS=yes` can flush both families and `IPV6=no` can replace IPv6 rules. After a flush, run `sudo systemctl restart docker` to rebuild the chains. Containers without a restart policy stay stopped.
+
+keelbox checks ordered inbound UFW rules for the client's address family, including interface prefixes. Forwarding rules cannot admit logins. SSH limits and source or interface restrictions stay. Rules without ports count except on loopback, local virtual interfaces and their subnets. `ip -o addr show` includes the owner's `tailscale0`. Restricted outbound defaults or persistent firewall packages stop setup. Disabling UFW management skips installation. Ranges and [service presets](reference/services.md) exclude SSH.
+
+Enabling UFW or switching to default deny requires consent for lost SSH access. With global IPv6 outside local virtual interfaces, local setup checks both families on each SSH port, even at the console. It reports disabled IPv6 or a missing owner rule and restores missing keelbox rules. UFW admits loopback. Remote setup stops for a blocked client or IPv6 without `IPV6=yes`.
+
+On Google Cloud, rules with a priority number below 901 and organisation or network policies can admit more. Doctor checks rules only. On DigitalOcean and AWS the cloud firewall arrives seconds after a new server starts ([below](#the-clouds-firewall-on-a-new-server)).
 
 ### SSH
 
-sshd takes keys only and refuses root. Doctor reads `sshd -T`, so a drop-in that overrides keelbox's is caught.
+Before reusing an account, keelbox asks for [separate approval](guides/machine-in-use.md#existing-accounts). It reads `~/.ssh/authorized_keys` and `authorized_keys2` as that account, up to 256 KiB each. Check other key sources, certificates and custom SSH paths yourself. Anyone who can log in as the admin gets passwordless sudo. Local setup lists the login and fingerprints when copying keys to both accounts.
 
-Public SSH closes once keelbox has logged in over the tailnet as the admin, which the box confirms from the session's own addresses. keelbox then removes the public `22/tcp` UFW rule and the cloud firewall's SSH rule, and sshd refuses logins at any address that is not the tailnet's or loopback. Without that proof SSH stays open, so a broken tailnet does not lock you out. `host.firewall.public_ssh: open` keeps it open, and `lan` keeps it for private ranges. Checked by doctor and the end-to-end test on a local VM and Hetzner; on AWS, DigitalOcean and Google Cloud the firewall step is tested against a fake CLI only.
+Root records each approved or created account by role, name and UID. For upgrades it checks root's applied config. Without either record it accepts exact root-owned 0.7.0 sudoers or agent SSH settings. Recreating an account with the same name and UID can inherit that choice.
+
+keelbox checks login lists and authentication for the admin and agents with SSH keys. Remote runs use `sshd -T -C` with session addresses and port. Local runs and scheduled doctor use global settings. Omission from `AllowUsers` stops setup for the admin and warns for the agent. Required challenges stop batch SSH even with `--adopt`. Dropping an optional second factor needs consent.
+
+Local `SSH_CONNECTION` serves only UFW checks. It proves no outside admin or tailnet login. Without it, incomplete ancestry or root's sshd as an ancestor leaves the client unknown. So does tmux, screen, mosh or an editor's Node.js process even with it, since the address may be old. If tightening UFW or removing managed rules would restrict SSH or close public SSH, setup stops for an unknown client. Neither the review nor `--adopt` overrides this stop.
+
+Local setup checks `ssh.socket`, `ssh.service` and listening sshd processes. With no listener, it writes key-only settings before apt can start OpenSSH Server, including after an interrupted installation. The marked file persists across retries. If `/etc/ssh/sshd_config` remains, setup checks that its first directive is `Include /etc/ssh/sshd_config.d/*.conf`. Before first start, setup stops for additional includes or password settings that could override the drop-in. On an existing server, password and root logins can continue until an apply over SSH as the admin with sudo. The configured login stays. Switch it to the admin to retire it. Doctor checks effective settings with `sshd -T`. An active `ssh.socket` supplies the listening ports. Otherwise keelbox uses the expanded `ListenAddress` or `Port` values. It includes the incoming port and stops on unreadable settings.
+
+After an admin apply over Tailscale, keelbox can remove its public UFW and cloud SSH rules. In `auto` and `closed`, sshd then allows only the tailnet and loopback. In `lan`, private sources can also log in. An apply outside the tailnet reopens SSH in `auto` and `lan`. In `lan` the restriction stays when both ends use private addresses, the tailnet proof still holds and the remaining firewall rules admit this client and port. In `closed` a valid proof keeps SSH closed. `open` removes that restriction. Your UFW rules still apply. Doctor warns when they admit traffic where sshd refuses logins. Local VM and Hetzner tests exercise closure. AWS, DigitalOcean and Google Cloud tests use a fake CLI.
 
 The admin can grant SSH access with [keys](reference/cli.md#keys). Root records managed keys separately. The agent can edit its own files and restore access. The listing checks `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` as each owner, up to 256 KiB per file. It escapes control characters, flags missing keys and shows up to 64 extra keys per file, including those inside the block. It reports matches for removed keys even beyond that limit and counts lines it cannot parse.
 
 `keys add` and `keys remove` copy missing managed keys from root's record into this computer's config. This can restore a key you deleted locally. A compromised root could supply a key too. For each extra key, keelbox shows the account, fingerprint, escaped comment and removal command. Check the fingerprint before applying or sharing the config.
 
-`keys remove` covers only the admin and agent, so with `users.lock_cloud_user: false` the image's account may retain the same key and passwordless sudo. On the box, keelbox refuses to remove an admin key from SSH, tmux or screen if it cannot identify the login key. File checks match the type and encoded key as written, ignoring comments. A different encoding of an RSA key can have the same OpenSSH fingerprint and go unmatched. Embedded vertical tabs, form feeds, carriage returns or NUL bytes in a key line prevent keelbox from confirming removal. It still removes exact matches from the affected agent file.
+`keys remove` covers only the admin and agent, so with `users.lock_cloud_user: false` or the image account as `target.ssh.user` the image's account may retain the same key and passwordless sudo. On the box, keelbox refuses to remove an admin key from SSH, tmux or screen if it cannot identify the login key. File checks match the type and encoded key as written, ignoring comments. A different encoding of an RSA key can have the same OpenSSH fingerprint and go unmatched. Embedded vertical tabs, form feeds, carriage returns or NUL bytes in a key line prevent keelbox from confirming removal. It still removes exact matches from the affected agent file.
 
 After checking the admin files, `keys remove` asks sshd to end other connections it can match to the fingerprint in this boot's journal. It checks again after editing both agent files. Unidentified connections and tmux sessions continue. A failure cleaning either agent file leaves admin revocation in place and exits 1. Apply and rollback check root's list of removed keys. Older versions ignore it. Use a current keelbox on each computer. Unit tests cover interrupted writes and account failures. The end-to-end test checks agent-only access, closing a live SSH connection and keeping tmux running.
 
@@ -176,11 +213,11 @@ Cloud and LXD images create a default account, usually `ubuntu`, with your SSH k
 
 ### Your sudo password
 
-When the first login's sudo asks for a password, `keelbox up` runs over `ssh -t` and sudo reads it from your terminal; keelbox never sees it. Programs run as the agent start without the terminal, so they cannot read what you type. apply removes `/etc/sudoers.d/90-keelbox-bootstrap`, and doctor fails while it exists; a passwordless rule under another name is yours and stays. Checked by the end-to-end test, which searches the box for the password and runs an agent program that tries to open `/dev/tty`.
+When the first login's sudo asks for a password, `keelbox up` runs over `ssh -t` and sudo reads it from your terminal; keelbox never sees it. Programs run as the agent start without the terminal, so they cannot read what you type. apply removes `/etc/sudoers.d/90-keelbox-bootstrap` once the admin connects and the configured login no longer needs it, and doctor fails while it exists; a passwordless rule under another name is yours and stays. Checked by the end-to-end test, which searches the box for the password and runs an agent program that tries to open `/dev/tty`.
 
 ### Commands root runs as the agent
 
-Root runs every command by absolute path with a fixed `PATH` and none of the caller's environment. Commands as the agent go through `runuser` and `env -i`, without a terminal, in the agent's slice, under a time limit that kills their whole process group. At shutdown, when systemd refuses a new scope, the note of the agent's conversations runs `tmux list-panes`, `tmux has-session` and `tmux show-options` as the agent without one, and has the agent's tmux server run the session save, so the save runs in the agent's slice. The agent can change its own `claude`, `codex`, tmux helper, Resurrect scripts and layouts. They run or are read with the agent's rights. The config and helper restrict recovery to `/tmp/tmux-UID/default`. Doctor reads the managed config, checks the server options and counts kept layouts as the agent. The watch run asks the helper to start a missed restore or copy a failed layout before saving again. A failed copy holds saves. Unit and end-to-end tests check these paths.
+Root runs commands by absolute path with a fixed `PATH`, `LC_ALL=C.UTF-8` and empty `LANGUAGE`. This preserves tabs and UTF-8 session names in tmux listings. An unreadable listing leaves the previous conversation note intact. Commands as the agent go through `runuser` and `env -i`, without a terminal, in the agent's slice, under a time limit that kills their whole process group. At shutdown, when systemd refuses a new scope, the note of the agent's conversations runs `tmux list-panes`, `tmux has-session` and `tmux show-options` as the agent without one, and has the agent's tmux server run the session save, so the save runs in the agent's slice. The agent can change its own `claude`, `codex`, tmux helper, Resurrect scripts and layouts. They run or are read with the agent's rights. The config and helper restrict recovery to `/tmp/tmux-UID/default`. Doctor reads the managed config, checks the server options and counts kept layouts as the agent. The watch run asks the helper to start a missed restore or copy a failed layout before saving again. A failed copy holds saves. Unit and end-to-end tests check these paths.
 
 The watch run acts on the agent's sessions only through fixed `systemctl --user` verbs and programs run as the agent. It never stops a running tmux or Remote Control server; a tmux server the agent keeps killing is restarted 3 times an hour, then hourly, with one alert. After an orderly reboot it waits for the restore hold to end, then types `claude --resume ID` or `codex resume --last` into each restored pane from notes the agent controls, so the agent decides what is typed, as itself. A process that says it is busy postpones the reboot for as long as it looks busy; the weekly `updates-pending` event says one waits, and `keelbox reboot BOX` runs it.
 
@@ -206,7 +243,7 @@ The agent can raise the `MemoryHigh` slow-down mark below a configured ceiling, 
 
 ### Tampered downloads
 
-Docker, Tailscale and GitHub CLI come from apt repositories whose signing keys are pinned by fingerprint in the release manifest. mise, Caddy and restic are checked against checksums in the manifest, taken from Caddy's Sigstore-signed checksums, restic's GPG-signed `SHA256SUMS` and mise's GPG-signed `SHASUMS256.asc`. Node and pnpm are pinned by version and come through mise, which checks Node's signed `SHASUMS256` and pnpm's GitHub attestations. Claude Code and Codex come from their vendors' installers over HTTPS, checked only against checksums from the same vendor host; keelbox does not pin them.
+Docker, Tailscale and GitHub CLI come from apt repositories whose signing keys are pinned by fingerprint in the release manifest. keelbox requires the current primary key and rejects any unlisted primary, on disk and in a download. GitHub's previous key may accompany its current one. mise, Caddy and restic are checked against checksums in the manifest, taken from Caddy's Sigstore-signed checksums, restic's GPG-signed `SHA256SUMS` and mise's GPG-signed `SHASUMS256.asc`. Node and pnpm are pinned by version and come through mise, which checks Node's signed `SHASUMS256` and pnpm's GitHub attestations. Claude Code and Codex come from their vendors' installers over HTTPS, checked only against checksums from the same vendor host; keelbox does not pin them.
 
 The installer and CLI accept automatic downloads of keelbox only when `SHA256SUMS` carries the release key's signature, the binary matches it, and the channel index lists the same checksum. They come only from keelbox's GitHub release hosts, whatever the index says. `KEELBOX_INDEX_URL` can name an HTTPS mirror of the index, but not another release host or key. Checked by unit tests and the installer's test. [Installing and updating keelbox](reference/release.md#installing-and-updating-keelbox) lists each check.
 
@@ -214,7 +251,7 @@ You choose which local files to trust. A release checks the command, platform an
 
 ### Silent downgrades
 
-`keelbox apply` and `keelbox self-update` refuse an older release unless you pass `--allow-downgrade`. Removing an existing `docker.io` needs `--adopt`. On a machine in use, the first apply stops before any change if it would cut off a listening service, a Docker-published port or a password SSH login, or leave software stopped; `keelbox plan --impact` lists these, and the config or `--adopt` resolves them. Checked by the end-to-end test and unit tests.
+`keelbox apply` and `keelbox self-update` refuse an older release unless you pass `--allow-downgrade`. Removing an existing `docker.io` needs `--adopt`. A new `up` config inherits the same box's `host.firewall.allow` entries from root's applied config. Review compares the live managed rules with the proposed permissions and asks before removing access. On a machine in use, the first apply stops before any change if it would cut off a listening service, a Docker-published port, a DNAT forward or a password SSH login, or leave software stopped; `keelbox plan --impact` lists these, and the config or `--adopt` resolves them. Checked by the end-to-end test and unit tests.
 
 ## Compromised download hosts
 
@@ -239,7 +276,7 @@ A CLI's sandbox works inside the agent account, one command at a time. It runs t
 
 | What | keelbox, for every process the agent runs | A CLI's sandbox, for the commands it covers |
 |---|---|---|
-| sudo, the system Docker socket, writing root's files | Without root access the agent cannot write root's files. sudo is refused unless `full` or another rule grants it. keelbox restricts the socket where it manages Docker. A process retaining `docker` can still open it. Doctor checks sudo, the socket and retained groups. | A command keeps the agent's rights or fewer. |
+| sudo, the system Docker socket, writing root's files | Outside `full`, apply and doctor check sudo grants, privileged groups and socket access whether or not keelbox manages Docker. A process retaining `docker` can still open the socket. | A later grant can change the agent's rights. |
 | SSH to the box, cloud metadata | refused by the [network rule](#the-agents-network-rule) | as the CLI's network setting decides |
 | Other outbound traffic | open | as the CLI's network setting decides |
 | Writes in the agent's home outside the project | allowed | refused in the sandbox's default settings |
@@ -322,7 +359,7 @@ The network rule's gaps are listed [with the rule](#the-agents-network-rule).
 - **Kernel bugs.** A kernel bug that gets past Linux users, user namespaces or netfilter gets past keelbox. Rootless Docker relies on unprivileged user namespaces, which have had such bugs.
 - **bwrap.** On Ubuntu 24.04 keelbox loads Ubuntu's `bwrap-userns-restrict` AppArmor profile so the Codex and Claude Code sandboxes work. Programs bwrap runs get no capabilities, and `kernel.apparmor_restrict_unprivileged_userns` stays 1. But the agent can run bwrap itself, which widens its reach into the kernel's namespace, mount and network setup to what 26.04 allows every account. Claude Code's socket filter needs `sandbox.network.allowAllUnixSockets`, which keelbox leaves to you; it lets commands in the sandbox reach the agent's Unix sockets, its rootless Docker socket included. Doctor and the end-to-end test run bwrap as the agent.
 - **The agent CLIs.** The agent can replace them, and a compromised vendor release reaches a box as it reaches a laptop.
-- **Unsaved work.** `keelbox status`, doctor and `keelbox destroy` check the agent's projects with git, as the agent, to catch accidents. An agent can make a project look pushed, and files outside the projects, ignored files and volumes are not checked.
+- **Unsaved work.** `keelbox status`, doctor and `keelbox destroy` check the agent's projects with git, as the agent, to catch accidents. An agent can make a project look pushed. Git reports ignored paths, stashes and other worktrees. The check skips symlinks, worktrees outside the scan, files elsewhere, volumes and databases. Remote-tracking refs can be stale or refer to another directory on the box.
 - **Its own setup.** An agent can break files in its home so apply fails there. apply skips that account's remaining steps, still applies the rest of the box, security steps included, and exits 1. Doctor fails until the home is fixed.
 - **Reports.** A report the agent writes stays in root's inbox until you run `keelbox reports BOX --send N`, which redacts common secret shapes and shows you the text first. Redaction misses other secrets: your review is the control. The agent can fill the inbox, 5 drafts a day and 30 in all.
 - **ntfy.sh's limit.** The agent shares the box's IP address and can use up its ntfy.sh allowance, delaying keelbox's messages. Add a second channel for urgent events, or use an ntfy token.

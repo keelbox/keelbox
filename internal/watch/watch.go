@@ -224,7 +224,7 @@ func collect(ctx context.Context, e *engine.Env, now time.Time, host *snapshot.H
 	}
 	if e.Cfg.BackupEnabled() {
 		if b, found := backup.ReadStatus(e); found {
-			s.Backup = &snapshot.Backup{LastFailed: b.Error != ""}
+			s.Backup = &snapshot.Backup{LastFailed: b.Error != "", Skipped: b.Skipped}
 			if !b.LastSuccess.IsZero() {
 				t := b.LastSuccess
 				s.Backup.LastSuccess = &t

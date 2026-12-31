@@ -18,19 +18,19 @@ var stable []byte
 
 // Manifest pins tool versions for one release channel.
 type Manifest struct {
-	Manifest  int    `yaml:"manifest"`
-	Channel   string `yaml:"channel"`
-	Release   string `yaml:"release"`
-	OS        OS     `yaml:"os"`
-	Docker    Docker `yaml:"docker"`
-	Tailscale Key    `yaml:"tailscale"`
-	GitHubCLI Key    `yaml:"github_cli"`
-	Mise      Mise   `yaml:"mise"`
-	Node      string `yaml:"node"`
-	Pnpm      string `yaml:"pnpm"`
-	Tmux      Tmux   `yaml:"tmux"`
-	Caddy     Caddy  `yaml:"caddy"`
-	Restic    Restic `yaml:"restic"`
+	Manifest  int       `yaml:"manifest"`
+	Channel   string    `yaml:"channel"`
+	Release   string    `yaml:"release"`
+	OS        OS        `yaml:"os"`
+	Docker    Docker    `yaml:"docker"`
+	Tailscale Key       `yaml:"tailscale"`
+	GitHubCLI GitHubKey `yaml:"github_cli"`
+	Mise      Mise      `yaml:"mise"`
+	Node      string    `yaml:"node"`
+	Pnpm      string    `yaml:"pnpm"`
+	Tmux      Tmux      `yaml:"tmux"`
+	Caddy     Caddy     `yaml:"caddy"`
+	Restic    Restic    `yaml:"restic"`
 	// Lima and UbuntuImage are fetched on the VM host,
 	// never on a box.
 	Lima        Lima        `yaml:"lima"`
@@ -81,6 +81,12 @@ type Key struct {
 	GPGFingerprint string `yaml:"gpg_fingerprint"`
 }
 
+// GitHubKey allows the previous primary to accompany the current one.
+type GitHubKey struct {
+	Key                    `yaml:",inline"`
+	PreviousGPGFingerprint string `yaml:"previous_gpg_fingerprint,omitempty"`
+}
+
 // Mise pins the mise release and its tarball checksums per architecture.
 type Mise struct {
 	Version string            `yaml:"version"`
@@ -129,6 +135,9 @@ func (m *Manifest) Validate() error {
 	check(fprRe.MatchString(m.Docker.GPGFingerprint), "docker.gpg_fingerprint: 40 upper-case hex characters")
 	check(fprRe.MatchString(m.Tailscale.GPGFingerprint), "tailscale.gpg_fingerprint: 40 upper-case hex characters")
 	check(fprRe.MatchString(m.GitHubCLI.GPGFingerprint), "github_cli.gpg_fingerprint: 40 upper-case hex characters")
+	if prev := m.GitHubCLI.PreviousGPGFingerprint; prev != "" {
+		check(fprRe.MatchString(prev) && prev != m.GitHubCLI.GPGFingerprint, "github_cli.previous_gpg_fingerprint: a different key, 40 upper-case hex characters")
+	}
 	check(regexp.MustCompile(`^[0-9]{4}\.[0-9]+\.[0-9]+$`).MatchString(m.Mise.Version), "mise.version: CalVer like 2026.11.2")
 	for _, arch := range m.OS.Arch {
 		check(shaRe.MatchString(m.Mise.SHA256[arch]), "mise.sha256."+arch+": 64 hex characters")
