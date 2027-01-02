@@ -9,7 +9,7 @@
 #   exact     lima, ubuntu_image: fetched on the computer running the VM.
 manifest: 1
 channel: stable
-release: "2026.12.8"
+release: "2027.1.0"
 
 os:
   ubuntu: ["24.04", "26.04"]
@@ -33,14 +33,14 @@ github_cli:
 # Checksums from the release's SHASUMS256.asc, whose GPG signature was
 # verified against mise's release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D.
 mise:
-  version: 2026.12.17
+  version: 2026.12.22
   sha256:
-    amd64: 1329f4460fb0b3cb086a9ed41d638bc962061e2830371bbc2d3e2e9828c12da6
-    arm64: c7d8159bbfa8539d91153066784d19de8f7c204f870dd2ad11f1bb12590dfb6a
+    amd64: e810b35ce0d97bb8c8d06c4f2eff8561c3106086d95dc910f9da4f1c4c85a991
+    arm64: 095acb0362c8f4170fb629baf2526bcb27fe3d26d330fbd6f1d903722ff704c8
 
 # Versions only: mise installs these and checks the downloads itself.
 node: 24.24.0
-pnpm: 12.30.1
+pnpm: 12.31.0
 
 tmux:
   resurrect: cff343cf9e81983d3da0c8562b01616f12e8d548
